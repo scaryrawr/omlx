@@ -406,7 +406,8 @@ def fused_topk_logprobs(
         return out_ids.reshape(*lead, k), out_vals.reshape(*lead, k)
 
     source = (
-        values.astype(mx.float32) - mx.logsumexp(values.astype(mx.float32), axis=-1, keepdims=True)
+        values.astype(mx.float32)
+        - mx.logsumexp(values.astype(mx.float32), axis=-1, keepdims=True)
         if normalize
         else values
     )
@@ -663,9 +664,7 @@ def _fused_topk(
         output_dtypes=[mx.uint32, mx.float32],
     )
     density = mx.full(logprobs.shape, -float("inf"), dtype=mx.float32)
-    density = mx.put_along_axis(
-        density, idx, density_k.reshape(*lead, top_k), axis=-1
-    )
+    density = mx.put_along_axis(density, idx, density_k.reshape(*lead, top_k), axis=-1)
     return out.reshape(lead), density
 
 
@@ -693,7 +692,9 @@ def make_sampler(
     if xtc_special_tokens is None:
         xtc_special_tokens = []
     if temp == 0:
-        sampler = lambda x: mx.argmax(x, axis=-1)
+
+        def sampler(x):
+            return mx.argmax(x, axis=-1)
     else:
         sampling_methods = []
         if 0 < top_p < 1.0 and top_k > 0 and min_p == 0.0 and xtc_probability <= 0.0:
@@ -715,9 +716,7 @@ def make_sampler(
                 sampling_methods.append(lambda x: apply_top_k(x, top_k))
 
         use_fused_topk = (
-            0 < top_k <= 64
-            and xtc_probability <= 0.0
-            and min_tokens_to_keep == 1
+            0 < top_k <= 64 and xtc_probability <= 0.0 and min_tokens_to_keep == 1
         )
         fused_params = mx.array(
             [float(temp), float(top_p), float(min_p)], dtype=mx.float32

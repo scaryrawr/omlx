@@ -431,7 +431,6 @@ class TestBinary:
 
 
 class TestCompatibility:
-
     def test_qwen4_uses_radixark_draft_and_native_1m_context_on_splash_1_7_6(
         self, tmp_path, launchers
     ):
@@ -691,7 +690,6 @@ def _qwen38_gguf(vocab: list[str]) -> dict:
 
 
 class TestGguf:
-
     @pytest.mark.parametrize("arch, layers", [("inkling2", 48), ("inkling2_loop", 24)])
     def test_inkling2_gguf_discovers_and_resolves(
         self, tmp_path, launchers, write_gguf, arch, layers
@@ -1825,7 +1823,6 @@ def _pool(tmp_path, with_draft=True) -> tuple[EnginePool, EngineEntry]:
 
 
 class TestEnginePool:
-
     async def test_cancelled_start_stops_splash_without_waiting_for_readiness(
         self, tmp_path, lifecycle, monkeypatch
     ):
