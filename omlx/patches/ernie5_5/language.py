@@ -69,7 +69,9 @@ def _fields(cache):
         k: (
             list(v)
             if isinstance(v, list)
-            else mx.array(v) if isinstance(v, mx.array) else v
+            else mx.array(v)
+            if isinstance(v, mx.array)
+            else v
         )
         for k, v in vars(cache).items()
         if k != "_ernie_verify_undo"
@@ -718,7 +720,7 @@ class Indexer(nn.Module):
         B, L, _ = x.shape
         q, k, weights = self._project(x, qr, cache)
         S = k.shape[2]
-        if S <= self.topk + self.window:
+        if self.topk + self.window >= S:
             return mask, None
         # Invariant: cache columns include batch left padding.
         # - The causal diagonal of query row j stays at column S-L+j.
