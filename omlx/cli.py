@@ -737,11 +737,11 @@ def launch_command(args, extra_args: list[str] | None = None):
             model = integration.select_model(models_info_list, integration.display_name)
 
     if not model and integration.requires_model_selection:
-        if tool_name == "opencode" and not models_discovery_succeeded:
-            print("No model selected; OpenCode will use its existing configuration.")
-        else:
+        if tool_name != "opencode":
             print("No models available. Load a model first.")
             sys.exit(1)
+        if not models_discovery_succeeded:
+            print("No model selected; OpenCode will use its existing configuration.")
 
     # Check if tool is installed
     if not integration.is_installed():
@@ -829,7 +829,7 @@ def launch_command(args, extra_args: list[str] | None = None):
         host=connect_host,
         port=port,
         api_key=api_key,
-        model=model,
+        model=model or "",
         default_model=default_model,
         opus_model=opus_model if tool_name == "claude" else None,
         sonnet_model=sonnet_model if tool_name == "claude" else None,
@@ -860,7 +860,11 @@ def launch_command(args, extra_args: list[str] | None = None):
                     ),
                     reasoning_effort_default=info.get("reasoning_effort_default"),
                 )
-                for info in models_info_list
+                for info in (
+                    model_inventory.values()
+                    if tool_name == "opencode"
+                    else models_info_list
+                )
             )
             if native_model_picker
             else ()

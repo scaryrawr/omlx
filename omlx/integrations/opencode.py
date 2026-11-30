@@ -22,6 +22,19 @@ from omlx.integrations.base import (
 from omlx.integrations.codex import is_codex_chat_model
 from omlx.utils.install import get_cli_command_prefix
 
+_NON_CHAT_MODELS = {
+    "decision": ("decision", ["text"], ["text"]),
+    "image": ("image", ["text"], ["image"]),
+    "video": ("video", ["text"], ["video"]),
+    "embedding": ("embedding", ["text"], []),
+    "audio_stt": ("transcription", ["audio"], ["text"]),
+    "audio_sts": ("realtime", ["audio"], ["audio"]),
+}
+_MODEL_OUTPUTS = {
+    "chat": ["text"],
+    **{kind: outputs for kind, _, outputs in _NON_CHAT_MODELS.values()},
+}
+
 
 def _major_version() -> int:
     try:
@@ -54,13 +67,7 @@ def _config_path() -> Path:
 
 
 def opencode_provider_config(ctx: IntegrationContext) -> dict:
-    models = {
-        model.id: model
-        for model in ctx.models
-        if is_codex_chat_model(
-            {"model_type": model.model_type, **ctx.models_status_map.get(model.id, {})}
-        )
-    }
+    models = {model.id: model for model in ctx.models}
     if (
         ctx.model
         and ctx.model not in models
@@ -76,17 +83,44 @@ def opencode_provider_config(ctx: IntegrationContext) -> dict:
         )
     entries = {}
     for model in models.values():
-        inputs = ["text", "image"] if model.model_type == "vlm" else ["text"]
-        if ctx.models_status_map.get(model.id, {}).get("supports_audio_input") is True:
+        info = {
+            "model_type": model.model_type,
+            **ctx.models_status_map.get(model.id, {}),
+        }
+        model_type = info["model_type"]
+        if isinstance(model_type, str) and model_type in _NON_CHAT_MODELS:
+            if (
+                info.get("is_hidden")
+                or info.get("is_helper")
+                or info.get("unavailable_reason")
+            ):
+                continue
+            kind, inputs, outputs = _NON_CHAT_MODELS[model_type]
+            if kind == "realtime" and info.get("realtime_voice") is not True:
+                continue
+            entry = {
+                "name": model.id,
+                "type": kind,
+                "capabilities": {"input": inputs, "output": outputs, "tools": False},
+            }
+            if kind == "transcription":
+                entry["package"] = "@opencode/ai/protocols/openai-transcription"
+            entries[model.id] = entry
+            continue
+        if not is_codex_chat_model(info):
+            continue
+        inputs = ["text", "image"] if model_type == "vlm" else ["text"]
+        if info.get("supports_audio_input") is True:
             inputs.append("audio")
         entry: dict = {
             "name": model.id,
+            "type": "chat",
             "capabilities": {"input": inputs, "output": ["text"], "tools": True},
         }
         if model.reasoning is not None:
             entry["capabilities"]["reasoning"] = {"supported": model.reasoning}
         window = model.context_window
-        max_tokens = ctx.models_status_map.get(model.id, {}).get("max_tokens")
+        max_tokens = info.get("max_tokens")
         if model.id == ctx.model and ctx.max_tokens is not None:
             max_tokens = ctx.max_tokens
         if isinstance(window, int) and not isinstance(window, bool) and window > 1:
@@ -124,6 +158,34 @@ def _merge_config(existing: dict, updates: dict) -> dict:
         else:
             merged[key] = value
     return merged
+
+
+def _is_generated_model(model_id: str, entry: object) -> bool:
+    # OpenCode configs have no ownership marker for generated entries.
+    if (
+        not isinstance(entry, dict)
+        or entry.get("name") != model_id
+        or "modelID" in entry
+    ):
+        return False
+    capabilities = entry.get("capabilities")
+    kind = entry.get("type", "chat")
+    return (
+        isinstance(capabilities, dict)
+        and isinstance(kind, str)
+        and kind in _MODEL_OUTPUTS
+        and capabilities.get("output") == _MODEL_OUTPUTS[kind]
+        and isinstance(capabilities.get("tools"), bool)
+    )
+
+
+def _prune_stale_models(config: dict, current_models: dict) -> None:
+    models = config["providers"]["omlx"]["models"]
+    for model_id in models.keys() - current_models.keys():
+        if _is_generated_model(model_id, models[model_id]):
+            del models[model_id]
+            if config.get("model") == f"omlx/{model_id}":
+                del config["model"]
 
 
 def _read_config(path: Path) -> str | None:
@@ -168,6 +230,20 @@ def _preserve_model_metadata(
     for model_id, update in provider["models"].items():
         old = old_models.get(model_id)
         if not isinstance(old, dict):
+            continue
+        if old.get("type", "chat") != update["type"]:
+            if ctx.models_discovery_succeeded is False:
+                provider["models"][model_id] = old
+                continue
+            if _is_generated_model(model_id, old):
+                del old_models[model_id]
+                if (
+                    update["type"] != "chat"
+                    and existing.get("model") == f"omlx/{model_id}"
+                ):
+                    del existing["model"]
+                continue
+        if update["type"] != "chat":
             continue
         capabilities = update["capabilities"]
         previous = old.get("capabilities")
@@ -250,17 +326,14 @@ class OpenCodeIntegration(Integration):
                 raise ValueError("config must contain one JSON object")
             provider = opencode_provider_config(ctx)
             updates: dict[str, object] = {"providers": {"omlx": provider}}
-            if ctx.model and ctx.model in provider["models"]:
-                updates["model"] = f"omlx/{ctx.model}"
             _preserve_model_metadata(existing, provider, ctx)
-            updated = (
-                json.dumps(
-                    _merge_config(existing, updates),
-                    indent=2,
-                    allow_nan=False,
-                )
-                + "\n"
-            )
+            selected = provider["models"].get(ctx.model)
+            if selected and selected.get("type", "chat") == "chat":
+                updates["model"] = f"omlx/{ctx.model}"
+            merged = _merge_config(existing, updates)
+            if ctx.models_discovery_succeeded:
+                _prune_stale_models(merged, provider["models"])
+            updated = json.dumps(merged, indent=2, allow_nan=False) + "\n"
         except ValueError as exc:
             raise ValueError(
                 f"Cannot update {path}: {exc}. Config was not changed."
@@ -269,7 +342,7 @@ class OpenCodeIntegration(Integration):
             print(
                 "Warning: model discovery failed; preserving existing OpenCode models."
             )
-        elif ctx.model and ctx.model not in {model.id for model in ctx.models}:
+        elif selected and ctx.model not in {model.id for model in ctx.models}:
             print(
                 f"Warning: model '{ctx.model}' was not in the chat catalog; "
                 "registering it with available metadata."
