@@ -24,13 +24,18 @@ from omlx.integrations.base import (
 from omlx.integrations.codex import is_codex_chat_model
 from omlx.utils.install import get_cli_command_prefix
 
+_OPENAI_COMPATIBLE = "@opencode/ai/providers/openai-compatible"
 _NON_CHAT_MODELS = {
-    "decision": ("decision", ["text"], ["text"]),
-    "image": ("image", ["text"], ["image"]),
-    "video": ("video", ["text"], ["video"]),
-    "embedding": ("embedding", ["text"], []),
-    "audio_stt": ("transcription", ["audio"], ["text"]),
-    "audio_sts": ("realtime", ["audio"], ["audio"]),
+    "decision": ("decision", ["text"], ["text"], f"{_OPENAI_COMPATIBLE}/decisions"),
+    "image": ("image", ["text"], ["image"], f"{_OPENAI_COMPATIBLE}/images"),
+    "embedding": ("embedding", ["text"], [], f"{_OPENAI_COMPATIBLE}/embeddings"),
+    "audio_stt": (
+        "transcription",
+        ["audio"],
+        ["text"],
+        "@opencode/ai/protocols/openai-transcription",
+    ),
+    "audio_sts": ("realtime", ["audio"], ["audio"], None),
 }
 
 
@@ -94,7 +99,7 @@ def opencode_provider_config(ctx: IntegrationContext) -> dict:
                 or info.get("unavailable_reason")
             ):
                 continue
-            kind, inputs, outputs = _NON_CHAT_MODELS[model_type]
+            kind, inputs, outputs, package = _NON_CHAT_MODELS[model_type]
             if kind == "realtime" and info.get("realtime_voice") is not True:
                 continue
             entry = {
@@ -102,8 +107,8 @@ def opencode_provider_config(ctx: IntegrationContext) -> dict:
                 "type": kind,
                 "capabilities": {"input": inputs, "output": outputs, "tools": False},
             }
-            if kind == "transcription":
-                entry["package"] = "@opencode/ai/protocols/openai-transcription"
+            if package is not None:
+                entry["package"] = package
             entries[model.id] = entry
             continue
         if not is_codex_chat_model(info):
@@ -140,7 +145,7 @@ def opencode_provider_config(ctx: IntegrationContext) -> dict:
         entries[model.id] = entry
     return {
         "name": "oMLX",
-        "package": "@opencode/ai/providers/openai-compatible",
+        "package": _OPENAI_COMPATIBLE,
         "settings": {"baseURL": ctx.openai_base_url, "apiKey": ctx.auth_token},
         "models": entries,
     }

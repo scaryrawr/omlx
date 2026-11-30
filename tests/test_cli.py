@@ -478,12 +478,18 @@ class TestLaunchCommandFunction:
                 "voice-model": "realtime",
                 "decider": "decision",
                 "image-alias": "image",
-                "video-model": "video",
                 "transcriber": "transcription",
             }
-            assert models["transcriber"]["package"] == (
-                "@opencode/ai/protocols/openai-transcription"
-            )
+            assert {
+                model_id: entry["package"]
+                for model_id, entry in models.items()
+                if "package" in entry
+            } == {
+                "decider": "@opencode/ai/providers/openai-compatible/decisions",
+                "image-alias": "@opencode/ai/providers/openai-compatible/images",
+                "embedding-model": "@opencode/ai/providers/openai-compatible/embeddings",
+                "transcriber": "@opencode/ai/protocols/openai-transcription",
+            }
         else:
             assert set(catalog) == {"vision-alias", "text-model"}
         assert catalog["vision-alias"].model_type == "vlm"

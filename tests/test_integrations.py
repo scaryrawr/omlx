@@ -1124,6 +1124,7 @@ class TestOpenCodeIntegration:
           "capabilities": {"input": ["text"], "output": ["text"], "tools": true},
           "settings": {"baseURL": "https://example.invalid/v1"},
         },
+        "manual-video": {"type": "video", "package": "file:///video-adapter.mjs"},
         "vision": {"custom": 7},
       },
     },
@@ -1138,6 +1139,7 @@ class TestOpenCodeIntegration:
                 id="vision", context_window=8192, model_type="vlm", reasoning=True
             ),
             IntegrationModel(id="embedding", model_type="embedding"),
+            IntegrationModel(id="manual-video", model_type="video"),
         )
         context = ctx(
             model="text",
@@ -1169,12 +1171,17 @@ class TestOpenCodeIntegration:
         assert set(provider["models"]) == {
             "manual",
             "manual-direct",
+            "manual-video",
             "text",
             "vision",
             "embedding",
         }
         assert provider["models"]["manual-direct"]["settings"] == {
             "baseURL": "https://example.invalid/v1"
+        }
+        assert provider["models"]["manual-video"] == {
+            "type": "video",
+            "package": "file:///video-adapter.mjs",
         }
         assert provider["models"]["embedding"]["type"] == "embedding"
         assert provider["models"]["text"]["limit"] == {"context": 32768, "output": 2048}
@@ -1301,6 +1308,7 @@ class TestOpenCodeIntegration:
             "model": {
                 "name": "model",
                 "type": "image",
+                "package": "@opencode/ai/providers/openai-compatible/images",
                 "capabilities": {
                     "input": ["text"],
                     "output": ["image"],

@@ -306,11 +306,13 @@ Install [Mistral Vibe](https://github.com/mistralai/mistral-vibe) 2.26.0 or newe
 #### OpenCode model switching
 
 OpenCode 2 is required. Run `omlx launch opencode` to register available chat,
-decision, image, video, embedding, transcription, and supported realtime-only
+decision, image, embedding, transcription, and supported realtime-only
 voice models in its global configuration. OpenCode uses only chat models for
 sessions. Use `/models` to switch chat models, or pass `--model <model-id>` to
 choose the initial default. Without that flag, oMLX uses the saved OpenCode
 model, the server default, or the first available chat model, in that order.
+Video models are not auto-registered because OpenCode does not have a built-in
+adapter for oMLX's `/v1/videos` job API.
 
 The launcher updates `opencode.jsonc` if it exists, otherwise `opencode.json`
 under `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`. It reads comments and
