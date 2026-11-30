@@ -72,8 +72,18 @@ export default Plugin.define({
   id: "omlx.stop-check",
   async setup(ctx) {
     const active = new Set<string>()
+    const queuedInputs = new Map<string, string[]>()
+    const pendingInitial = new Map<string, string>()
     const chains = new Map<string, Promise<void>>()
     const controller = new AbortController()
+
+    const forgetInput = (sessionID: string, inboxID: string) => {
+      const items = queuedInputs.get(sessionID)
+      if (!items) return
+      const remaining = items.filter((id) => id !== inboxID)
+      if (remaining.length) queuedInputs.set(sessionID, remaining)
+      else queuedInputs.delete(sessionID)
+    }
 
     const isRelevantSession = async (sessionID: string) => {
       const session = await ctx.session.get({ sessionID })
@@ -148,7 +158,10 @@ export default Plugin.define({
       withState(sessionID, async () => {
         const item = await loadItem(sessionID, inboxID)
         await ctx.storage.remove(itemKey(sessionID, inboxID))
-        if (!item || item.type !== "user" || item.handback || active.has(sessionID)) return
+        forgetInput(sessionID, inboxID)
+        if (pendingInitial.get(sessionID) !== inboxID) return
+        pendingInitial.delete(sessionID)
+        if (!item || item.type !== "user" || item.handback) return
         await ctx.storage.set(stateKey(sessionID), { origin: inboxID, handbacks: 0, capped: false })
       })
 
@@ -161,6 +174,7 @@ export default Plugin.define({
         "session.execution.interrupted",
         "session.inbox.enqueued",
         "session.inbox.delivered",
+        "session.inbox.cancelled",
       ],
     })
     const consume = (async () => {
@@ -169,6 +183,13 @@ export default Plugin.define({
           try {
             if (event.type === "session.execution.started") {
               active.add(event.data.sessionID)
+              const sessionID = event.data.sessionID
+              const items = queuedInputs.get(sessionID)
+              const initial = items?.shift()
+              if (items?.length) queuedInputs.set(sessionID, items)
+              else queuedInputs.delete(sessionID)
+              if (initial) pendingInitial.set(sessionID, initial)
+              else pendingInitial.delete(sessionID)
               continue
             }
             if (
@@ -177,16 +198,30 @@ export default Plugin.define({
               event.type === "session.execution.interrupted"
             ) {
               active.delete(event.data.sessionID)
+              pendingInitial.delete(event.data.sessionID)
               continue
             }
             if (!(await isRelevantSession(event.data.sessionID))) continue
             if (event.type === "session.inbox.enqueued") {
               const { item } = event.data
               const metadata = item.type === "synthetic" || item.type === "user" ? item.payload.metadata : undefined
+              const handback = markOf({ metadata })?.handback === true
               await ctx.storage.set(itemKey(event.data.sessionID, event.data.inboxID), {
                 type: item.type,
-                handback: markOf({ metadata })?.handback === true,
+                handback,
               })
+              if (item.type === "user" && !handback) {
+                const items = queuedInputs.get(event.data.sessionID) ?? []
+                items.push(event.data.inboxID)
+                queuedInputs.set(event.data.sessionID, items)
+              }
+              continue
+            }
+            if (event.type === "session.inbox.cancelled") {
+              forgetInput(event.data.sessionID, event.data.inboxID)
+              if (pendingInitial.get(event.data.sessionID) === event.data.inboxID) {
+                pendingInitial.delete(event.data.sessionID)
+              }
               continue
             }
             await handleDelivery(event.data.sessionID, event.data.inboxID)
