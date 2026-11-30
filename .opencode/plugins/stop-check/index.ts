@@ -120,7 +120,7 @@ export default Plugin.define({
         const inboxID = items.shift()
         if (!inboxID) continue
         const item = await loadItem(sessionID, inboxID)
-        if (item?.fresh && item.type === "user" && !item.handback && item.delivery === "steer") {
+        if (item?.fresh && item.type === "user" && !item.handback) {
           if (items.length) queuedInputs.set(sessionID, items)
           else queuedInputs.delete(sessionID)
           pendingInitial.set(sessionID, inboxID)
@@ -184,7 +184,7 @@ export default Plugin.define({
         forgetInput(sessionID, inboxID)
         if (pendingInitial.get(sessionID) !== inboxID) return
         pendingInitial.delete(sessionID)
-        if (!item?.fresh || item.type !== "user" || item.handback || item.delivery !== "steer") return
+        if (!item?.fresh || item.type !== "user" || item.handback) return
         await ctx.storage.set(stateKey(sessionID), { origin: inboxID, handbacks: 0, capped: false })
       })
 
@@ -248,7 +248,7 @@ export default Plugin.define({
             }
             if (event.type === "session.inbox.delivery.changed") {
               const item = await loadItem(event.data.sessionID, event.data.inboxID)
-              if (!item) continue
+              if (!item || item.delivery === event.data.delivery) continue
               await ctx.storage.set(itemKey(event.data.sessionID, event.data.inboxID), {
                 ...item,
                 delivery: event.data.delivery,
