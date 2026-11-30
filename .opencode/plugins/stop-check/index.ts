@@ -48,16 +48,17 @@ export default Plugin.define({
     const controller = new AbortController()
     const stepped = new Set<string>()
     const seen = new Set<string>()
+    const originKey = (sessionID: string) => `omlx-stop-check/origin/${sessionID}`
+    const countKey = (sessionID: string, origin: string) =>
+      `omlx-stop-check/count/${sessionID}/${origin}`
 
     const prompt = await ctx.session.hook(
       "prompt",
       async ({ sessionID, messageID, metadata }) => {
         const mark = metadata as TurnMark | undefined
-        const origin = mark?.omlxStopCheck?.origin ?? messageID
-        await ctx.storage.set(`omlx-stop-check/origin/${sessionID}`, origin)
-        if (!mark?.omlxStopCheck?.origin) {
-          await ctx.storage.set(`omlx-stop-check/count/${sessionID}`, 0)
-        }
+        if (mark?.omlxStopCheck?.origin) return
+        await ctx.storage.set(originKey(sessionID), messageID)
+        await ctx.storage.set(countKey(sessionID, messageID), 0)
       },
     )
 
@@ -102,21 +103,10 @@ export default Plugin.define({
             continue
           }
 
-          const origin = await ctx.storage.get(`omlx-stop-check/origin/${sessionID}`)
+          const origin = await ctx.storage.get(originKey(sessionID))
           if (typeof origin !== "string") continue
-          const storedCount = await ctx.storage.get(`omlx-stop-check/count/${sessionID}`)
-          const count = typeof storedCount === "number" ? storedCount : 0
-
-          if (count >= maxHandbacks) {
-            await ctx.storage.set(`omlx-stop-check/count/${sessionID}`, 0)
-            await ctx.session.synthetic({
-              description: "Stop validation still failing",
-              resume: false,
-              sessionID,
-              text: `Stop validation still had findings after ${maxHandbacks} hand-backs. OpenCode stopped retrying to avoid a loop. Run the checks manually and fix the remaining findings before continuing.`,
-            })
-            continue
-          }
+          const storedCount = await ctx.storage.get(countKey(sessionID, origin))
+          const handbacks = typeof storedCount === "number" ? storedCount : 0
 
           let verdict: Verdict
           try {
@@ -128,12 +118,25 @@ export default Plugin.define({
             }
           }
 
+          if ((await ctx.storage.get(originKey(sessionID))) !== origin) continue
+
           if (verdict.decision !== "block" || !verdict.reason) {
-            await ctx.storage.set(`omlx-stop-check/count/${sessionID}`, 0)
+            await ctx.storage.set(countKey(sessionID, origin), 0)
             continue
           }
 
-          await ctx.storage.set(`omlx-stop-check/count/${sessionID}`, count + 1)
+          if (handbacks >= maxHandbacks) {
+            await ctx.session.synthetic({
+              description: "Stop validation still failing",
+              resume: false,
+              sessionID,
+              text: `Stop validation still had findings after ${maxHandbacks} hand-backs. OpenCode stopped retrying to avoid a loop. Run the checks manually and fix the remaining findings before continuing.`,
+            })
+            continue
+          }
+
+          await ctx.storage.set(countKey(sessionID, origin), handbacks + 1)
+          if ((await ctx.storage.get(originKey(sessionID))) !== origin) continue
           await ctx.session.prompt({
             delivery: "queue",
             id: hashID(eventID, "handback"),

@@ -20,17 +20,31 @@ def stop_check():
 
 
 @pytest.mark.parametrize(
-    ("ruff_code", "format_code", "diff_code"),
-    [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1), (1, 1, 1)],
+    ("ruff_code", "format_code", "diff_code", "cached_diff_code"),
+    [
+        (0, 0, 0, 0),
+        (1, 0, 0, 0),
+        (0, 1, 0, 0),
+        (0, 0, 1, 0),
+        (0, 0, 0, 1),
+        (1, 1, 1, 1),
+    ],
 )
 def test_stop_check_verdict(
-    stop_check, monkeypatch, capsys, ruff_code, format_code, diff_code
+    stop_check, monkeypatch, capsys, ruff_code, format_code, diff_code, cached_diff_code
 ):
     run = Mock(
         side_effect=[
             (ruff_code == 0, 'F401 "unused"\n' if ruff_code else ""),
             (format_code == 0, "Would reformat: file.py\n" if format_code else ""),
-            (diff_code == 0, "file.py:1: trailing whitespace\n" if diff_code else ""),
+            (
+                diff_code == 0,
+                "worktree.py:1: trailing whitespace\n" if diff_code else "",
+            ),
+            (
+                cached_diff_code == 0,
+                "index.py:1: trailing whitespace\n" if cached_diff_code else "",
+            ),
         ]
     )
     monkeypatch.setattr(stop_check, "_run", run)
@@ -53,14 +67,20 @@ def test_stop_check_verdict(
             ".",
         ],
         ["git", "diff", "--check"],
+        ["git", "diff", "--cached", "--check"],
     ]
-    if not ruff_code and not format_code and not diff_code:
+    if not ruff_code and not format_code and not diff_code and not cached_diff_code:
         assert verdict == {"decision": "allow"}
         return
     assert verdict["decision"] == "block"
     assert ('F401 "unused"' in verdict["reason"]) == bool(ruff_code)
     assert ("Would reformat: file.py" in verdict["reason"]) == bool(format_code)
-    assert ("trailing whitespace" in verdict["reason"]) == bool(diff_code)
+    assert ("worktree.py:1: trailing whitespace" in verdict["reason"]) == bool(
+        diff_code
+    )
+    assert ("index.py:1: trailing whitespace" in verdict["reason"]) == bool(
+        cached_diff_code
+    )
 
 
 @pytest.mark.parametrize(

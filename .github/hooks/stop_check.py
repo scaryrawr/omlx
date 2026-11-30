@@ -46,9 +46,13 @@ def main() -> None:
         if not passed:
             failures.append(output)
 
-    passed, output = _run(["git", "diff", "--check"])
-    if not passed:
-        failures.append(output)
+    for command in (
+        ["git", "diff", "--check"],
+        ["git", "diff", "--cached", "--check"],
+    ):
+        passed, output = _run(command)
+        if not passed:
+            failures.append(output)
 
     passed, output = _check_i18n_json()
     if not passed:
