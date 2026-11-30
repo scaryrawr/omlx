@@ -318,9 +318,10 @@ trailing commas but rewrites the file as plain JSON with two-space indentation.
 The launcher attempts to back up the original file, including comments and
 formatting, before writing. An existing `.jsonc` filename is retained; plain JSON
 is valid JSONC. After successful discovery, the launcher removes stale entries
-that match its generated model format. It preserves other providers and manual
-entries such as aliases defined with `modelID`. If the removed model was the
-default and there is no replacement, OpenCode chooses its own default. If
+that it recorded in the adjacent `opencode.json(c).omlx-models.json` file.
+It preserves other providers, manual entries, and older entries that predate
+ownership tracking. If the removed model was the default and there is no
+replacement, OpenCode chooses its own default. If
 discovery fails, the existing model list is preserved and an explicitly requested
 chat model is added as the default. The output limit leaves at least one quarter
 of the context window for input. When a refreshed model has no usable context,

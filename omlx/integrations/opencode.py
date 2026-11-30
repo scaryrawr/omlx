@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import stat
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
 import json5
@@ -29,10 +31,6 @@ _NON_CHAT_MODELS = {
     "embedding": ("embedding", ["text"], []),
     "audio_stt": ("transcription", ["audio"], ["text"]),
     "audio_sts": ("realtime", ["audio"], ["audio"]),
-}
-_MODEL_OUTPUTS = {
-    "chat": ["text"],
-    **{kind: outputs for kind, _, outputs in _NON_CHAT_MODELS.values()},
 }
 
 
@@ -71,6 +69,7 @@ def opencode_provider_config(ctx: IntegrationContext) -> dict:
     if (
         ctx.model
         and ctx.model not in models
+        and ctx.models_discovery_succeeded is not True
         and is_codex_chat_model(
             {"model_type": ctx.model_type, **ctx.models_status_map.get(ctx.model, {})}
         )
@@ -160,32 +159,16 @@ def _merge_config(existing: dict, updates: dict) -> dict:
     return merged
 
 
-def _is_generated_model(model_id: str, entry: object) -> bool:
-    # OpenCode configs have no ownership marker for generated entries.
-    if (
-        not isinstance(entry, dict)
-        or entry.get("name") != model_id
-        or "modelID" in entry
-    ):
-        return False
-    capabilities = entry.get("capabilities")
-    kind = entry.get("type", "chat")
-    return (
-        isinstance(capabilities, dict)
-        and isinstance(kind, str)
-        and kind in _MODEL_OUTPUTS
-        and capabilities.get("output") == _MODEL_OUTPUTS[kind]
-        and isinstance(capabilities.get("tools"), bool)
-    )
+def _model_fingerprint(entry: object) -> str:
+    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
 
 
-def _prune_stale_models(config: dict, current_models: dict) -> None:
+def _prune_stale_models(config: dict, stale_ids: set[str]) -> None:
     models = config["providers"]["omlx"]["models"]
-    for model_id in models.keys() - current_models.keys():
-        if _is_generated_model(model_id, models[model_id]):
-            del models[model_id]
-            if config.get("model") == f"omlx/{model_id}":
-                del config["model"]
+    for model_id in stale_ids:
+        del models[model_id]
+        if config.get("model") == f"omlx/{model_id}":
+            del config["model"]
 
 
 def _read_config(path: Path) -> str | None:
@@ -215,27 +198,60 @@ def _write_config(path: Path, text: str, original: str | None) -> None:
     path.chmod(0o600)
 
 
+def _write_model_ownership(path: Path, ownership: dict[str, set[str]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, delete=False
+    ) as file:
+        temporary = Path(file.name)
+        try:
+            json.dump(
+                {key: sorted(versions) for key, versions in ownership.items()},
+                file,
+                sort_keys=True,
+            )
+            file.close()
+            temporary.replace(path)
+        finally:
+            temporary.unlink(missing_ok=True)
+
+
 def _preserve_model_metadata(
-    existing: dict, provider: dict, ctx: IntegrationContext
+    existing: dict, provider: dict, ctx: IntegrationContext, owned_ids: set[str]
 ) -> None:
-    providers = existing.get("providers")
-    if not isinstance(providers, dict) or not isinstance(providers.get("omlx"), dict):
-        return
-    old_models = providers["omlx"].get("models")
-    if not isinstance(old_models, dict):
-        return
-    model_types = {model.id: model.model_type for model in ctx.models}
+    old_models = existing["providers"]["omlx"]["models"]
+    model_types = {
+        model.id: ctx.models_status_map.get(model.id, {}).get(
+            "model_type", model.model_type
+        )
+        for model in ctx.models
+    }
     if ctx.model and ctx.model not in model_types:
-        model_types[ctx.model] = ctx.model_type
+        model_types[ctx.model] = ctx.models_status_map.get(ctx.model, {}).get(
+            "model_type", ctx.model_type
+        )
+    for model in ctx.models:
+        old = old_models.get(model.id)
+        status = ctx.models_status_map.get(model.id, {})
+        if (
+            model_types[model.id] == "audio_sts"
+            and status.get("realtime_voice") is None
+            and isinstance(old, dict)
+            and old.get("type") == "realtime"
+        ):
+            provider["models"][model.id] = old
     for model_id, update in provider["models"].items():
         old = old_models.get(model_id)
         if not isinstance(old, dict):
             continue
         if old.get("type", "chat") != update["type"]:
-            if ctx.models_discovery_succeeded is False:
+            if (
+                ctx.models_discovery_succeeded is False
+                or model_types.get(model_id) is None
+            ):
                 provider["models"][model_id] = old
                 continue
-            if _is_generated_model(model_id, old):
+            if model_id in owned_ids:
                 del old_models[model_id]
                 if (
                     update["type"] != "chat"
@@ -318,21 +334,50 @@ class OpenCodeIntegration(Integration):
             )
         path = self.CONFIG_PATH or _config_path()
         original = _read_config(path)
+        ownership_path = path.with_name(f"{path.name}.omlx-models.json")
+        original_ownership = _read_config(ownership_path)
         try:
             existing = json5.loads(
                 original if original is not None else "{}", allow_duplicate_keys=False
             )
             if not isinstance(existing, dict):
                 raise ValueError("config must contain one JSON object")
+            existing = _merge_config(existing, {"providers": {"omlx": {"models": {}}}})
+            old_models = existing["providers"]["omlx"]["models"]
+            tracked = json.loads(
+                original_ownership if original_ownership is not None else "{}"
+            )
+            if not isinstance(tracked, dict) or any(
+                not isinstance(versions, list)
+                or not all(isinstance(value, str) for value in versions)
+                for versions in tracked.values()
+            ):
+                raise ValueError(f"invalid model ownership in {ownership_path}")
+            owned: dict[str, set[str]] = {}
+            for model_id in old_models.keys() & tracked.keys():
+                fingerprint = _model_fingerprint(old_models[model_id])
+                if fingerprint in tracked[model_id]:
+                    owned[model_id] = {fingerprint}
             provider = opencode_provider_config(ctx)
             updates: dict[str, object] = {"providers": {"omlx": provider}}
-            _preserve_model_metadata(existing, provider, ctx)
-            selected = provider["models"].get(ctx.model)
-            if selected and selected.get("type", "chat") == "chat":
-                updates["model"] = f"omlx/{ctx.model}"
+            new_ids = provider["models"].keys() - old_models.keys()
+            _preserve_model_metadata(existing, provider, ctx, set(owned))
+            model = ctx.model
+            selected = provider["models"].get(model)
+            if selected and selected.get("type", "chat") != "chat":
+                model = next(
+                    (
+                        model_id
+                        for model_id, entry in provider["models"].items()
+                        if entry.get("type", "chat") == "chat"
+                    ),
+                    "",
+                )
+            if selected and model:
+                updates["model"] = f"omlx/{model}"
             merged = _merge_config(existing, updates)
             if ctx.models_discovery_succeeded:
-                _prune_stale_models(merged, provider["models"])
+                _prune_stale_models(merged, owned.keys() - provider["models"].keys())
             updated = json.dumps(merged, indent=2, allow_nan=False) + "\n"
         except ValueError as exc:
             raise ValueError(
@@ -357,6 +402,14 @@ class OpenCodeIntegration(Integration):
                 "capabilities. Restart it with the updated oMLX code, then run "
                 "'omlx launch opencode' again; updating the launcher alone is not enough."
             )
+        merged_models = merged["providers"]["omlx"]["models"]
+        for model_id in (owned.keys() | new_ids) & merged_models.keys():
+            owned.setdefault(model_id, set()).add(
+                _model_fingerprint(merged_models[model_id])
+            )
+        # A retry must recognize either version if the config write is interrupted.
+        if {key: set(versions) for key, versions in tracked.items()} != owned:
+            _write_model_ownership(ownership_path, owned)
         _write_config(path, updated, original)
         options = (
             ctx.extra_args[: ctx.extra_args.index("--")]

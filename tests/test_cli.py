@@ -512,10 +512,18 @@ class TestLaunchCommandFunction:
             (None, None, "raw-model", False, "served-alias"),
             (None, None, None, False, ""),
             (None, "raw-model", "raw-model", True, ""),
+            ("removed", None, None, True, ""),
         ],
     )
     def test_opencode_launches_without_discovered_chat_models(
-        self, capsys, requested, saved_model, default_model, discovered, expected
+        self,
+        capsys,
+        requested,
+        saved_model,
+        default_model,
+        discovered,
+        expected,
+        mock_model_load,
     ):
         import requests
 
@@ -570,6 +578,8 @@ class TestLaunchCommandFunction:
         assert context.models_discovery_succeeded is discovered
         warned = "could not list oMLX models" in capsys.readouterr().out
         assert warned == (not discovered)
+        if discovered:
+            mock_model_load.assert_not_called()
 
     def test_opencode_rejects_non_chat_model_from_inventory_without_status(self):
         from omlx.cli import launch_command

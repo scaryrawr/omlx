@@ -626,6 +626,7 @@ def launch_command(args, extra_args: list[str] | None = None):
     # These integrations use their native selector with a launch-time catalog.
     native_model_picker = tool_name in ("codex", "codex_app", "copilot", "opencode")
     model = args.model
+    explicit_model = bool(model)
     if not model and not integration.requires_model_selection:
         # The integration registers the server's whole model catalog, so
         # there is nothing to pick here; the optional per-tool default (or
@@ -692,6 +693,10 @@ def launch_command(args, extra_args: list[str] | None = None):
                 or any(info["id"] == alias for info in models_info_list)
             ):
                 model = alias
+            if models_discovery_succeeded and model not in model_inventory:
+                print(f"Warning: OpenCode model '{model}' is not in the oMLX catalog.")
+                model = ""
+                explicit_model = False
         if not model and models_info_list:
             settings_name = (
                 "codex_model" if tool_name == "codex_app" else f"{tool_name}_model"
@@ -875,7 +880,7 @@ def launch_command(args, extra_args: list[str] | None = None):
     # default may never be used once the user switches models in the client.
     if (
         native_model_picker
-        and args.model
+        and explicit_model
         and not (model_info.get("loaded") or model_info.get("is_loading"))
     ):
         load_model_id = (
