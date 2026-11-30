@@ -18,14 +18,24 @@ interface Verdict {
 }
 
 interface TurnMark {
-  omlxStopCheck?: { origin?: string }
+  origin?: string
+  handback?: boolean
+  final?: boolean
 }
 
-const errorText = (cause: unknown) =>
-  cause instanceof Error ? cause.message : String(cause)
+interface Marked {
+  metadata?: Record<string, unknown>
+}
 
-const hashID = (eventID: string, kind: string) =>
-  `msg_${createHash("sha256").update(`${eventID}\0${kind}`).digest("hex").slice(0, 32)}`
+interface TurnMessage extends Marked {
+  id: string
+  type: string
+}
+
+const errorText = (cause: unknown) => (cause instanceof Error ? cause.message : String(cause))
+
+const hashID = (origin: string, kind: string) =>
+  `msg_${createHash("sha256").update(`${origin}\0${kind}`).digest("hex").slice(0, 32)}`
 
 const runStopCheck = async (): Promise<Verdict> => {
   const { stdout } = await execFileAsync(
@@ -42,117 +52,78 @@ const runStopCheck = async (): Promise<Verdict> => {
   return JSON.parse(stdout.trim()) as Verdict
 }
 
+const currentTurn = (messages: readonly TurnMessage[]) => {
+  let start = 0
+  for (let i = messages.length - 1; i >= 0; i--) {
+    if (messages[i].type === "idle") {
+      start = i + 1
+      break
+    }
+  }
+  return messages.slice(start)
+}
+
+const markOf = (message: Marked, origin: string): TurnMark | undefined => {
+  const value = message.metadata?.omlxStopCheck
+  if (typeof value !== "object" || value === null) return undefined
+  const mark = value as TurnMark
+  return mark.origin === origin ? mark : undefined
+}
+
 export default Plugin.define({
   id: "omlx.stop-check",
   async setup(ctx) {
-    const controller = new AbortController()
-    const stepped = new Set<string>()
-    const seen = new Set<string>()
-    const originKey = (sessionID: string) => `omlx-stop-check/origin/${sessionID}`
-    const countKey = (sessionID: string, origin: string) =>
-      `omlx-stop-check/count/${sessionID}/${origin}`
+    const idle = await ctx.session.hook("experimental.idle", async ({ sessionID }) => {
+      try {
+        const session = await ctx.session.get({ sessionID })
+        if (session.parentID || session.time.archived || session.projectID !== ctx.location.project.id) return
 
-    const prompt = await ctx.session.hook(
-      "prompt",
-      async ({ sessionID, messageID, metadata }) => {
-        const mark = metadata as TurnMark | undefined
-        if (mark?.omlxStopCheck?.origin) return
-        await ctx.storage.set(originKey(sessionID), messageID)
-        await ctx.storage.set(countKey(sessionID, messageID), 0)
-      },
-    )
+        const turn = currentTurn(await ctx.session.context({ sessionID }))
+        const origin = turn.find((message) => message.type === "user" || message.type === "synthetic")?.id
+        if (!origin) return
 
-    void (async () => {
-      for await (const event of ctx.event.subscribe({
-        signal: controller.signal,
-        types: [
-          "session.execution.started",
-          "session.step.ended",
-          "session.execution.succeeded",
-          "session.execution.failed",
-          "session.execution.interrupted",
-        ],
-      })) {
-        const { sessionID } = event.data
+        const marks = turn.flatMap((message) => {
+          const mark = markOf(message, origin)
+          return mark ? [mark] : []
+        })
+        if (marks.some((mark) => mark.final)) return
+        const handbacks = marks.filter((mark) => mark.handback).length
 
-        if (event.type === "session.execution.started") {
-          stepped.delete(sessionID)
-          continue
-        }
-        if (event.type === "session.step.ended") {
-          stepped.add(sessionID)
-          continue
-        }
-        if (event.type !== "session.execution.succeeded") {
-          stepped.delete(sessionID)
-          continue
-        }
-        if (!stepped.delete(sessionID)) continue
-
-        const eventID = String(event.id)
-        if (seen.has(eventID)) continue
-        seen.add(eventID)
-
+        let verdict: Verdict
         try {
-          const session = await ctx.session.get({ sessionID })
-          if (
-            session.parentID ||
-            session.time.archived ||
-            session.projectID !== ctx.location.project.id
-          ) {
-            continue
-          }
-
-          const origin = await ctx.storage.get(originKey(sessionID))
-          if (typeof origin !== "string") continue
-          const storedCount = await ctx.storage.get(countKey(sessionID, origin))
-          const handbacks = typeof storedCount === "number" ? storedCount : 0
-
-          let verdict: Verdict
-          try {
-            verdict = await runStopCheck()
-          } catch (cause) {
-            verdict = {
-              decision: "block",
-              reason: `Stop validation could not run: ${errorText(cause)}`,
-            }
-          }
-
-          if ((await ctx.storage.get(originKey(sessionID))) !== origin) continue
-
-          if (verdict.decision !== "block" || !verdict.reason) {
-            await ctx.storage.set(countKey(sessionID, origin), 0)
-            continue
-          }
-
-          if (handbacks >= maxHandbacks) {
-            await ctx.session.synthetic({
-              description: "Stop validation still failing",
-              resume: false,
-              sessionID,
-              text: `Stop validation still had findings after ${maxHandbacks} hand-backs. OpenCode stopped retrying to avoid a loop. Run the checks manually and fix the remaining findings before continuing.`,
-            })
-            continue
-          }
-
-          await ctx.storage.set(countKey(sessionID, origin), handbacks + 1)
-          if ((await ctx.storage.get(originKey(sessionID))) !== origin) continue
-          await ctx.session.prompt({
-            delivery: "queue",
-            id: hashID(eventID, "handback"),
-            metadata: { omlxStopCheck: { origin } },
-            sessionID,
-            text: verdict.reason,
-          })
+          verdict = await runStopCheck()
         } catch (cause) {
-          console.error(`omlx stop check failed for ${sessionID}: ${errorText(cause)}`)
+          verdict = {
+            decision: "block",
+            reason: `Stop validation could not run: ${errorText(cause)}`,
+          }
         }
+
+        if (verdict.decision !== "block" || !verdict.reason) return
+
+        if (handbacks >= maxHandbacks) {
+          await ctx.session.synthetic({
+            id: hashID(origin, "final"),
+            metadata: { omlxStopCheck: { origin, final: true } },
+            sessionID,
+            text: `Stop validation still had findings after ${maxHandbacks} hand-backs. OpenCode stopped retrying to avoid a loop. Run the checks manually and fix the remaining findings before continuing.`,
+          })
+          return
+        }
+
+        await ctx.session.synthetic({
+          id: hashID(origin, `handback-${handbacks + 1}`),
+          metadata: { omlxStopCheck: { origin, handback: true } },
+          sessionID,
+          text: verdict.reason,
+        })
+      } catch (cause) {
+        console.error(`omlx stop check failed for ${sessionID}: ${errorText(cause)}`)
       }
-    })()
+    })
 
     return async () => {
-      controller.abort()
-      await prompt.dispose()
+      await idle.dispose()
     }
   },
 })
