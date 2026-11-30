@@ -33,6 +33,8 @@ interface Marked {
 }
 
 interface ItemState {
+  delivery: "steer" | "queue"
+  fresh: boolean
   handback: boolean
   type: string
 }
@@ -104,8 +106,29 @@ export default Plugin.define({
       const value = await ctx.storage.get(itemKey(sessionID, inboxID))
       if (typeof value !== "object" || value === null) return undefined
       const candidate: Record<string, unknown> = value as Record<string, unknown>
-      if (typeof candidate["type"] !== "string") return undefined
-      return { type: candidate["type"], handback: candidate["handback"] === true }
+      const type = candidate["type"]
+      const delivery = candidate["delivery"]
+      const fresh = candidate["fresh"]
+      if (typeof type !== "string" || typeof fresh !== "boolean") return undefined
+      if (delivery !== "steer" && delivery !== "queue") return undefined
+      return { type, delivery, fresh, handback: candidate["handback"] === true }
+    }
+
+    const takeInitial = async (sessionID: string) => {
+      const items = queuedInputs.get(sessionID) ?? []
+      while (items.length) {
+        const inboxID = items.shift()
+        if (!inboxID) continue
+        const item = await loadItem(sessionID, inboxID)
+        if (item?.fresh && item.type === "user" && !item.handback && item.delivery === "steer") {
+          if (items.length) queuedInputs.set(sessionID, items)
+          else queuedInputs.delete(sessionID)
+          pendingInitial.set(sessionID, inboxID)
+          return
+        }
+      }
+      queuedInputs.delete(sessionID)
+      pendingInitial.delete(sessionID)
     }
 
     const withState = (sessionID: string, task: (state: StopState | undefined) => Promise<void>) => {
@@ -161,7 +184,7 @@ export default Plugin.define({
         forgetInput(sessionID, inboxID)
         if (pendingInitial.get(sessionID) !== inboxID) return
         pendingInitial.delete(sessionID)
-        if (!item || item.type !== "user" || item.handback) return
+        if (!item?.fresh || item.type !== "user" || item.handback || item.delivery !== "steer") return
         await ctx.storage.set(stateKey(sessionID), { origin: inboxID, handbacks: 0, capped: false })
       })
 
@@ -175,6 +198,7 @@ export default Plugin.define({
         "session.inbox.enqueued",
         "session.inbox.delivered",
         "session.inbox.cancelled",
+        "session.inbox.delivery.changed",
       ],
     })
     const consume = (async () => {
@@ -183,13 +207,7 @@ export default Plugin.define({
           try {
             if (event.type === "session.execution.started") {
               active.add(event.data.sessionID)
-              const sessionID = event.data.sessionID
-              const items = queuedInputs.get(sessionID)
-              const initial = items?.shift()
-              if (items?.length) queuedInputs.set(sessionID, items)
-              else queuedInputs.delete(sessionID)
-              if (initial) pendingInitial.set(sessionID, initial)
-              else pendingInitial.delete(sessionID)
+              await takeInitial(event.data.sessionID)
               continue
             }
             if (
@@ -206,11 +224,14 @@ export default Plugin.define({
               const { item } = event.data
               const metadata = item.type === "synthetic" || item.type === "user" ? item.payload.metadata : undefined
               const handback = markOf({ metadata })?.handback === true
+              const fresh = item.type === "user" && !handback && !active.has(event.data.sessionID)
               await ctx.storage.set(itemKey(event.data.sessionID, event.data.inboxID), {
                 type: item.type,
                 handback,
+                delivery: item.delivery,
+                fresh,
               })
-              if (item.type === "user" && !handback) {
+              if (fresh) {
                 const items = queuedInputs.get(event.data.sessionID) ?? []
                 items.push(event.data.inboxID)
                 queuedInputs.set(event.data.sessionID, items)
@@ -219,8 +240,22 @@ export default Plugin.define({
             }
             if (event.type === "session.inbox.cancelled") {
               forgetInput(event.data.sessionID, event.data.inboxID)
+              await ctx.storage.remove(itemKey(event.data.sessionID, event.data.inboxID))
               if (pendingInitial.get(event.data.sessionID) === event.data.inboxID) {
-                pendingInitial.delete(event.data.sessionID)
+                await takeInitial(event.data.sessionID)
+              }
+              continue
+            }
+            if (event.type === "session.inbox.delivery.changed") {
+              const item = await loadItem(event.data.sessionID, event.data.inboxID)
+              if (!item) continue
+              await ctx.storage.set(itemKey(event.data.sessionID, event.data.inboxID), {
+                ...item,
+                delivery: event.data.delivery,
+                fresh: item.fresh && !active.has(event.data.sessionID),
+              })
+              if (pendingInitial.get(event.data.sessionID) === event.data.inboxID) {
+                await takeInitial(event.data.sessionID)
               }
               continue
             }
