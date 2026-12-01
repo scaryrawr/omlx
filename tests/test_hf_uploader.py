@@ -507,7 +507,9 @@ class TestHFUploaderValidateToken:
 class TestXetProgressUpload:
     """Byte-level progress via the xet upload path."""
 
-    def _setup_xet_fakes(self, monkeypatch, oq_path, *, regular_names=(), unchanged=False):
+    def _setup_xet_fakes(
+        self, monkeypatch, oq_path, *, regular_names=(), unchanged=False
+    ):
         """Patch the xet upload path; return the recorder with ops, callbacks, posts."""
         from unittest.mock import MagicMock
 
@@ -527,7 +529,9 @@ class TestXetProgressUpload:
 
         def fake_fetch_upload_modes(*, additions, **kwargs):
             for op in additions:
-                op._upload_mode = "regular" if op.path_in_repo in regular_names else "lfs"
+                op._upload_mode = (
+                    "regular" if op.path_in_repo in regular_names else "lfs"
+                )
                 op._should_ignore = False
                 op._remote_oid = op._local_oid if unchanged else None
 
@@ -594,7 +598,9 @@ class TestXetProgressUpload:
 
         return recorder, fake_session, fake_prepare
 
-    async def _run_fake_upload(self, model_dirs, monkeypatch, oq_path, recorder, fake_prepare, **fake_kwargs):
+    async def _run_fake_upload(
+        self, model_dirs, monkeypatch, oq_path, recorder, fake_prepare, **fake_kwargs
+    ):
         uploader = HFUploader(model_dirs=model_dirs)
         with patch("huggingface_hub.HfApi") as mock_api_cls:
             mock_api = mock_api_cls.return_value
@@ -625,7 +631,9 @@ class TestXetProgressUpload:
 
         assert len(recorder["callbacks"]) == 1
         assert len(recorder["payloads"]) == 1
-        assert recorder["payloads"][0]["commit_message"] == "Upload Llama-3B-oQ4 via oMLX"
+        assert (
+            recorder["payloads"][0]["commit_message"] == "Upload Llama-3B-oQ4 via oMLX"
+        )
         assert fake_session.commit.started == len(recorder["payloads"][0]["operations"])
         assert task.progress_available is True
         assert task.status == UploadStatus.COMPLETED
