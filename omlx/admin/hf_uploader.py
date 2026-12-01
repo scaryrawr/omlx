@@ -367,6 +367,7 @@ class UploadTask:
     completed_at: float = 0.0
     total_size: int = 0
     repo_url: str = ""
+    progress_available: bool = False
 
     def to_dict(self) -> dict:
         """Serialize task to a JSON-compatible dict."""
@@ -386,6 +387,7 @@ class UploadTask:
             if self.total_size
             else "",
             "repo_url": self.repo_url,
+            "progress_available": self.progress_available,
         }
 
 
@@ -420,7 +422,8 @@ def _upload_folder_with_progress(
     # Private-module imports; the pyproject floor (huggingface-hub>=1.19.0)
     # guarantees them. Re-verify when bumping the hub.
     import hf_xet
-    from huggingface_hub._commit_api import _fetch_upload_modes, _send_commit
+    from huggingface_hub._commit_api import _fetch_upload_modes, _prepare_commit_payload
+    from huggingface_hub.utils import get_session, hf_raise_for_status
     from huggingface_hub.utils._paths import DEFAULT_IGNORE_PATTERNS
     from huggingface_hub.utils._xet import (
         XetTokenType,
@@ -428,6 +431,8 @@ def _upload_folder_with_progress(
         xet_connection_info_refresh_url,
         xet_headers_without_auth,
     )
+
+    task.progress_available = True
 
     revision = "main"
     headers = api._build_hf_headers(token=token)
@@ -465,7 +470,7 @@ def _upload_folder_with_progress(
         return
 
     xet_ops = [op for op in add_operations if op._upload_mode != "regular"]
-    total_size = task.total_size or sum(op.upload_info.size for op in add_operations)
+    total_size = sum(op.upload_info.size for op in xet_ops)
 
     refresh_url = xet_connection_info_refresh_url(
         token_type=XetTokenType.WRITE,
@@ -519,20 +524,20 @@ def _upload_folder_with_progress(
     if not ops_to_commit:
         return
 
-    _send_commit(
+    payload = _prepare_commit_payload(
         operations=ops_to_commit,
         files_to_copy={},
         commit_message=commit_message,
         commit_description="",
-        repo_type="model",
-        repo_id=repo_id,
-        headers=headers,
-        revision=revision,
-        endpoint=api.endpoint,
         parent_commit=None,
-        create_pr=False,
-        retry_on_error=True,
     )
+    data = b"".join(json.dumps(item).encode() + b"\n" for item in payload)
+    commit_url = f"{api.endpoint}/api/models/{repo_id}/commit/{revision}"
+    commit_headers = {"Content-Type": "application/x-ndjson", **headers}
+    response = get_session().post(
+        commit_url, headers=commit_headers, content=data, params={}
+    )
+    hf_raise_for_status(response, endpoint_name="commit")
 
 
 class HFUploader:
@@ -899,8 +904,6 @@ class HFUploader:
 
                 # Upload the entire model folder
                 # upload is blocking; run in thread
-                task.progress = 10.0  # Signal that upload has started
-
                 await asyncio.to_thread(
                     _upload_folder_with_progress,
                     api,

@@ -2032,10 +2032,10 @@
                                         <div x-show="task.status === 'uploading' || task.status === 'pending'" class="mt-2">
                                             <div class="w-full bg-neutral-100 rounded-full h-1.5 overflow-hidden">
                                                 <div class="h-full rounded-full"
-                                                     :class="task.status === 'pending' ? 'bg-amber-400 animate-pulse w-full' : 'bg-blue-500'"
-                                                     :style="task.status === 'pending' ? '' : 'width: ' + task.progress + '%'"></div>
+                                                     :class="task.status === 'pending' ? 'bg-amber-400 animate-pulse w-full' : task.progress_available ? 'bg-blue-500' : 'bg-blue-500 animate-pulse w-full'"
+                                                     :style="task.status === 'pending' || !task.progress_available ? '' : 'width: ' + task.progress + '%'"></div>
                                             </div>
-                                            <p x-show="task.status === 'uploading'" class="mt-1 text-xs text-neutral-400">
+                                            <p x-show="task.status === 'uploading' && task.progress_available" class="mt-1 text-xs text-neutral-400">
                                                 <span x-text="task.progress.toFixed(1) + '%'"></span>
                                                 <span x-show="task.total_size_formatted" x-text="' · ' + task.total_size_formatted"></span>
                                             </p>
