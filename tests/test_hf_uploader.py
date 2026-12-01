@@ -20,6 +20,7 @@ from omlx.admin.hf_uploader import (
     _format_size,
     _generate_model_card,
     _has_meaningful_readme,
+    _is_hashed,
     _is_oq_model,
 )
 
@@ -502,6 +503,21 @@ class TestHFUploaderValidateToken:
             mock_api_cls.return_value.whoami.side_effect = Exception("Unauthorized")
             with pytest.raises(ValueError, match="Invalid token"):
                 await HFUploader.validate_token("bad_token")
+
+
+class TestIsHashed:
+    """UploadInfo.is_hashed only exists in huggingface_hub >= 2.x."""
+
+    def test_eager_upload_info_is_always_hashed(self):
+        # 1.x UploadInfo computes sha256 eagerly at construction.
+        class EagerUploadInfo:
+            def __init__(self):
+                self.sha256 = b"\x01" * 32
+
+        class Op:
+            upload_info = EagerUploadInfo()
+
+        assert _is_hashed(Op()) is True
 
 
 class TestXetProgressUpload:

@@ -391,6 +391,15 @@ class UploadTask:
         }
 
 
+def _is_hashed(op) -> bool:
+    """Whether op's sha256 is already known without a file read.
+
+    UploadInfo.is_hashed only exists in huggingface_hub >= 2.x; in 1.x the
+    sha256 is computed eagerly at construction, so the file is always hashed.
+    """
+    return getattr(op.upload_info, "is_hashed", True)
+
+
 def _upload_folder_with_progress(
     api,
     model_path: Path,
@@ -501,7 +510,7 @@ def _upload_folder_with_progress(
             for op in xet_ops:
                 sha_arg = (
                     op.upload_info.sha256.hex()
-                    if op.upload_info.is_hashed
+                    if _is_hashed(op)
                     else hf_xet.COMPUTE_SHA256
                 )
                 handle = commit.start_upload_file(
@@ -511,7 +520,7 @@ def _upload_folder_with_progress(
 
         # hf_xet computed sha256s during chunking; backfill them for the commit payload.
         for op, handle in handles:
-            if not op.upload_info.is_hashed:
+            if not _is_hashed(op):
                 op.upload_info.sha256 = bytes.fromhex(handle.result().xet_info.sha256)
 
     # Skip files that have not changed since the last commit (their chunks were
