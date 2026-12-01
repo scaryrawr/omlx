@@ -20,6 +20,7 @@ from omlx.admin.hf_uploader import (
     _format_size,
     _generate_model_card,
     _has_meaningful_readme,
+    _is_hashed,
     _is_oq_model,
 )
 
@@ -342,6 +343,14 @@ class TestUploadTask:
 # =============================================================================
 
 
+@pytest.fixture(autouse=True)
+def _force_legacy_upload_path(monkeypatch):
+    """Force the legacy upload_folder fallback unless a test opts in."""
+    monkeypatch.setattr(
+        "huggingface_hub.utils._runtime.is_xet_available", lambda: False
+    )
+
+
 @pytest.fixture
 def model_dirs(tmp_path):
     """Create temp model directories with oQ and non-oQ models."""
@@ -494,6 +503,255 @@ class TestHFUploaderValidateToken:
             mock_api_cls.return_value.whoami.side_effect = Exception("Unauthorized")
             with pytest.raises(ValueError, match="Invalid token"):
                 await HFUploader.validate_token("bad_token")
+
+
+class TestIsHashed:
+    """UploadInfo.is_hashed only exists in huggingface_hub >= 2.x."""
+
+    def test_eager_upload_info_is_always_hashed(self):
+        # 1.x UploadInfo computes sha256 eagerly at construction.
+        class EagerUploadInfo:
+            def __init__(self):
+                self.sha256 = b"\x01" * 32
+
+        class Op:
+            upload_info = EagerUploadInfo()
+
+        assert _is_hashed(Op()) is True
+
+
+class TestXetProgressUpload:
+    """Byte-level progress via the xet upload path."""
+
+    def _setup_xet_fakes(
+        self, monkeypatch, oq_path, *, regular_names=(), unchanged=False
+    ):
+        """Patch the xet upload path; return the recorder with ops, callbacks, posts."""
+        from unittest.mock import MagicMock
+
+        from huggingface_hub._commit_api import CommitOperationAdd
+
+        recorder = {"ops": [], "callbacks": [], "payloads": [], "posts": []}
+
+        def fake_prepare(folder_path, path_in_repo, **kwargs):
+            folder = Path(folder_path)
+            ops = [
+                CommitOperationAdd(path_in_repo=f.name, path_or_fileobj=str(f))
+                for f in sorted(folder.rglob("*"))
+                if f.is_file()
+            ]
+            recorder["ops"] = ops
+            return ops
+
+        def fake_fetch_upload_modes(*, additions, **kwargs):
+            for op in additions:
+                op._upload_mode = (
+                    "regular" if op.path_in_repo in regular_names else "lfs"
+                )
+                op._should_ignore = False
+                op._remote_oid = op._local_oid if unchanged else None
+
+        def fake_prepare_commit_payload(**kwargs):
+            recorder["payloads"].append(kwargs)
+            return [{"key": "header", "value": {"summary": kwargs["commit_message"]}}]
+
+        class FakeSession:
+            def __init__(self):
+                self.commit = None
+
+            def new_upload_commit(self, **kwargs):
+                recorder["callbacks"].append(kwargs.get("progress_callback"))
+
+                class FakeCommit:
+                    def __init__(self):
+                        self.started = 0
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *args):
+                        return False
+
+                    def start_upload_file(self, path, sha256=None):
+                        self.started += 1
+                        handle = MagicMock()
+                        handle.result.return_value.xet_info.sha256 = "ab" * 32
+                        return handle
+
+                self.commit = FakeCommit()
+                return self.commit
+
+        fake_session = FakeSession()
+
+        class FakeResponse:
+            pass
+
+        class FakeHttpSession:
+            def post(self, url, headers=None, content=None, params=None):
+                recorder["posts"].append({"url": url, "content": content})
+                return FakeResponse()
+
+        monkeypatch.setattr(
+            "huggingface_hub.utils._runtime.is_xet_available", lambda: True
+        )
+        monkeypatch.setattr(
+            "huggingface_hub.utils._xet.get_xet_session", lambda: fake_session
+        )
+        monkeypatch.setattr(
+            "huggingface_hub._commit_api._fetch_upload_modes",
+            fake_fetch_upload_modes,
+        )
+        monkeypatch.setattr(
+            "huggingface_hub._commit_api._prepare_commit_payload",
+            fake_prepare_commit_payload,
+        )
+        monkeypatch.setattr(
+            "huggingface_hub.utils.get_session", lambda: FakeHttpSession()
+        )
+        monkeypatch.setattr(
+            "huggingface_hub.utils.hf_raise_for_status", lambda *a, **k: None
+        )
+
+        return recorder, fake_session, fake_prepare
+
+    async def _run_fake_upload(
+        self, model_dirs, monkeypatch, oq_path, recorder, fake_prepare, **fake_kwargs
+    ):
+        uploader = HFUploader(model_dirs=model_dirs)
+        with patch("huggingface_hub.HfApi") as mock_api_cls:
+            mock_api = mock_api_cls.return_value
+            mock_api.create_repo.return_value = None
+            mock_api.endpoint = "https://huggingface.co"
+            mock_api._build_hf_headers = lambda token=None: {}
+            mock_api._prepare_upload_folder_additions = fake_prepare
+
+            task = await uploader.start_upload(
+                model_path=str(oq_path),
+                repo_id="user/Llama-3B-oQ4",
+                token="hf_token",
+            )
+            await _wait_for_upload_status(task, UploadStatus.COMPLETED)
+        return task
+
+    @pytest.mark.asyncio
+    async def test_progress_callback_drives_task_progress(
+        self, model_dirs, monkeypatch
+    ):
+        oq_path = Path(model_dirs[0]) / "Llama-3B-oQ4"
+        recorder, fake_session, fake_prepare = self._setup_xet_fakes(
+            monkeypatch, oq_path
+        )
+        task = await self._run_fake_upload(
+            model_dirs, monkeypatch, oq_path, recorder, fake_prepare
+        )
+
+        assert len(recorder["callbacks"]) == 1
+        assert len(recorder["payloads"]) == 1
+        assert (
+            recorder["payloads"][0]["commit_message"] == "Upload Llama-3B-oQ4 via oMLX"
+        )
+        assert fake_session.commit.started == len(recorder["payloads"][0]["operations"])
+        assert task.progress_available is True
+        assert task.status == UploadStatus.COMPLETED
+        assert task.progress == 100.0
+
+        # The callback writes real progress into the task.
+        callback = recorder["callbacks"][0]
+        assert callback is not None
+
+        xet_total = sum(op.upload_info.size for op in recorder["ops"])
+
+        class PartialReport:
+            total_bytes_completed = max(1, xet_total // 2)
+
+        callback(PartialReport(), {})
+        assert 0.0 < task.progress <= 99.0
+
+        class FullReport:
+            total_bytes_completed = xet_total * 2
+
+        callback(FullReport(), {})
+        assert task.progress == 99.0
+
+    @pytest.mark.asyncio
+    async def test_progress_denominator_excludes_regular_files(
+        self, model_dirs, monkeypatch
+    ):
+        oq_path = Path(model_dirs[0]) / "Llama-3B-oQ4"
+        # config.json is a small regular (git blob) file, the safetensors is xet.
+        recorder, fake_session, fake_prepare = self._setup_xet_fakes(
+            monkeypatch, oq_path, regular_names={"config.json"}
+        )
+        task = await self._run_fake_upload(
+            model_dirs, monkeypatch, oq_path, recorder, fake_prepare
+        )
+
+        xet_total = sum(
+            op.upload_info.size
+            for op in recorder["ops"]
+            if op._upload_mode != "regular"
+        )
+        regular_total = sum(
+            op.upload_info.size
+            for op in recorder["ops"]
+            if op._upload_mode == "regular"
+        )
+        assert xet_total > 0
+        assert regular_total > 0
+
+        callback = recorder["callbacks"][0]
+
+        class FullReport:
+            total_bytes_completed = xet_total
+
+        callback(FullReport(), {})
+        assert task.progress == 99.0
+
+        # A report that covers every local file would over-report without the
+        # transfer-set denominator.
+        class WholeFolderReport:
+            total_bytes_completed = xet_total + regular_total
+
+        callback(WholeFolderReport(), {})
+        assert task.progress == 99.0
+
+        assert len(recorder["payloads"][0]["operations"]) == len(recorder["ops"])
+
+    @pytest.mark.asyncio
+    async def test_unchanged_files_skip_commit(self, model_dirs, monkeypatch):
+        oq_path = Path(model_dirs[0]) / "Llama-3B-oQ4"
+        recorder, fake_session, fake_prepare = self._setup_xet_fakes(
+            monkeypatch, oq_path, unchanged=True
+        )
+        task = await self._run_fake_upload(
+            model_dirs, monkeypatch, oq_path, recorder, fake_prepare
+        )
+
+        assert recorder["payloads"] == []
+        assert recorder["posts"] == []
+        assert task.status == UploadStatus.COMPLETED
+        assert task.progress == 100.0
+
+    @pytest.mark.asyncio
+    async def test_legacy_fallback_calls_upload_folder(self, model_dirs):
+        oq_path = str(Path(model_dirs[0]) / "Llama-3B-oQ4")
+        uploader = HFUploader(model_dirs=model_dirs)
+
+        with patch("huggingface_hub.HfApi") as mock_api_cls:
+            mock_api = mock_api_cls.return_value
+            mock_api.create_repo.return_value = None
+            mock_api.upload_folder.return_value = None
+
+            task = await uploader.start_upload(
+                model_path=oq_path,
+                repo_id="user/Llama-3B-oQ4",
+                token="hf_token",
+            )
+            await _wait_for_upload_status(task, UploadStatus.COMPLETED)
+
+            mock_api.upload_folder.assert_called_once()
+            assert task.progress_available is False
+            assert task.progress == 100.0
 
 
 class TestHFUploaderTaskLifecycle:
