@@ -753,7 +753,6 @@ def _is_token_embedding_tensor(path: str) -> bool:
             ".wte.weight",
             "backbone.embeddings.weight",
             f"{inkling2_layout.EMBED_PATH}.weight",
-            ".backbone.embeddings.weight",
         )
     )
 
@@ -11467,7 +11466,13 @@ def _streamed_hy_v4_hc_head(plan, config: dict):
 def _collect_streamed_untied_lm_head(source, config, collector, working) -> int:
     """Streamed counterpart of _collect_untied_lm_head_imatrix."""
     plan = _streamed_source_plan(source, config)
-    norm_key = "language_model.model.norm.weight"
+    if is_nemotron_omni(config.get("model_type")):
+        norm_key = "language_model.backbone.norm_f.weight"
+        norm_eps = float(config["text_config"]["layer_norm_epsilon"])
+    else:
+        norm_key = "language_model.model.norm.weight"
+        text_config = config.get("text_config") or config
+        norm_eps = float(text_config.get("rms_norm_eps") or 1e-6)
     head_key = "language_model.lm_head.weight"
     if head_key not in plan or norm_key not in plan:
         return 0
@@ -11476,9 +11481,8 @@ def _collect_streamed_untied_lm_head(source, config, collector, working) -> int:
         collapse = _streamed_hy_v4_hc_head(plan, config)
     head_weight = plan.pop(head_key)
     norm_weight = plan.pop(norm_key)
-    text_config = config.get("text_config") or config
     hidden_size = int(head_weight.shape[1])
-    norm = nn.RMSNorm(hidden_size, eps=float(text_config.get("rms_norm_eps") or 1e-6))
+    norm = nn.RMSNorm(hidden_size, eps=norm_eps)
     norm.weight = norm_weight
     head = nn.Linear(hidden_size, int(head_weight.shape[0]), bias=False)
     head.weight = head_weight
@@ -11698,6 +11702,7 @@ def _collect_imatrix_streaming(
         _qwen4_exp_apply_compat_patch()
 
     is_hy_v4 = _is_hy_v4_config(config)
+    is_nemotron = is_nemotron_omni(config.get("model_type"))
 
     def embed_rows(weight, lo: int, hi: int):
         """Layer-0 inputs for draw rows [lo, hi)."""
@@ -11761,7 +11766,7 @@ def _collect_imatrix_streaming(
     elif _stream_source_model_type(config) == "flint":
         mask = None
         position_ids = {"kind": _FLINT_LAYER_STATE_KIND}
-    elif is_nemotron_omni(config.get("model_type")):
+    elif is_nemotron:
         native_state = _nemotron_streamed_state(embedded[:1])
         mask = native_state["mask"]
         position_ids = native_state["position_ids"]
@@ -11944,7 +11949,12 @@ def _collect_imatrix_streaming(
                 },
             )
 
-        if is_glm5_next or is_hy_v4 or _stream_source_model_type(config) == "flint":
+        if (
+            is_glm5_next
+            or is_hy_v4
+            or is_nemotron
+            or _stream_source_model_type(config) == "flint"
+        ):
             head_entries = _collect_streamed_untied_lm_head(
                 source, config, collector, working
             )
