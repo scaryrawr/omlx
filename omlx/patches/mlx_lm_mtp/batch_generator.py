@@ -658,6 +658,11 @@ def _mtp_common_eligible(gen_batch: Any) -> bool:
         and not native_mtp_allowed(list(uids))
     ):
         return False
+    # Uniform verification cannot advance per-position grammar state.
+    if getattr(
+        gen_batch.model, "_omlx_native_mtp_full_prompt", False
+    ) is True and _has_grammar_processors(gen_batch):
+        return False
     # XTC changes the target distribution but is absent from acceptance math.
     # Resolve each active row's sampler because the generator is reused.
     return not _has_xtc_sampler(gen_batch)

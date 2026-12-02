@@ -218,6 +218,9 @@ def test_native_mtp_ineligible_late_join_preserves_live_cache(
             self._pending = True
             return mx.where(mx.arange(logits.shape[-1]) == 12, logits, -mx.inf)
 
+        def sync(self, tokens):
+            assert tokens[len(tokens) - len(self.accepted) :].tolist() == self.accepted
+
         def accept_token(self, token):
             self._pending = False
             self.accepted.append(token)
