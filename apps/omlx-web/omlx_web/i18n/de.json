@@ -1,6 +1,4 @@
 {
-  "chat.image_download": "Herunterladen",
-  "chat.image_reuse": "Zum Bearbeiten verwenden",
   "cluster.device.ssh_user": "SSH-Benutzername",
   "cluster.device.ssh_user_help": "Geben Sie den Kurznamen des Benutzerkontos auf dem entfernten Computer ein. Lassen Sie das Feld leer, um den bei der Registrierung hinterlegten Benutzernamen oder die SSH-Konfiguration zu verwenden.",
   "cluster.device.ssh_user_save": "SSH-Benutzernamen speichern",
@@ -2535,6 +2533,8 @@
   "modal.model_settings.moe_expert_offload_resident_50": "50 % resident",
   "modal.model_settings.moe_expert_offload_resident_75": "75 % resident",
   "modal.model_settings.model_type_image": "Bild",
+  "chat.image_download": "Herunterladen",
+  "chat.image_reuse": "Zum Bearbeiten verwenden",
   "chat.video.job": "Videogenerierung",
   "chat.video.queued": "In der Warteschlange",
   "chat.video.in_progress": "Wird generiert",

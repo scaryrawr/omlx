@@ -17,6 +17,7 @@ from omlx.lora_adapter import (
     bind_adapter,
     parse_adapter,
 )
+from omlx.model_settings import ModelSettings
 
 pytestmark = pytest.mark.asyncio
 
@@ -35,6 +36,9 @@ class Settings:
     def __init__(self):
         self.bases = {}
         self.deleted = []
+
+    def get_settings(self, model_id):
+        return ModelSettings()
 
     def get_adapter_bases(self):
         return self.bases.copy()

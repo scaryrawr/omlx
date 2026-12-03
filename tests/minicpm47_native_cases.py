@@ -801,7 +801,9 @@ def test_real_generation_sampler_failure_aborts_verify_and_cancellation_releases
     with (
         patch.object(bg, "_call_backbone_captured", side_effect=snapshot_forward),
         patch.object(
-            bg, "_stochastic_verify_tokens", side_effect=RuntimeError("fixture sampler")
+            bg,
+            "_stochastic_verify_tokens_sparse",
+            side_effect=RuntimeError("fixture sampler"),
         ),
         pytest.raises(RuntimeError, match="fixture sampler"),
     ):
