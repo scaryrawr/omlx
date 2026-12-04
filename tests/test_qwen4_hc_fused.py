@@ -119,6 +119,60 @@ def test_fused_matches_canonical_path(bits, rows, use_combine, group_size, dtype
     )
 
 
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_inject_reduction_barrier_includes_every_simdgroup():
+    module = _module(6)
+    down = module.input_mix_weight_down
+    inject = module.block_inject_weight
+    barrier = "threadgroup_barrier(mem_flags::mem_threadgroup);"
+    source = hc_fused._D_SOURCE.replace(
+        barrier,
+        "if (lane == 0) arrived[tg * 8 + sg] = 1;\n" + barrier,
+    )
+    _, _, arrived = mx.fast.metal_kernel(
+        name="test_hc_down_barrier_participation",
+        input_names=[
+            "xn",
+            "down_w",
+            "down_s",
+            "down_b",
+            "inject_w",
+            "inject_s",
+            "inject_b",
+        ],
+        output_names=["act", "inj", "arrived"],
+        header=hc_fused._HEADER,
+        source=source,
+    )(
+        inputs=[
+            mx.ones((1, WIDTH), dtype=mx.bfloat16),
+            down.weight,
+            down.scales,
+            down.biases,
+            inject.weight,
+            inject.scales,
+            inject.biases,
+        ],
+        template=[
+            ("T", mx.bfloat16),
+            ("BITS_D", 6),
+            ("BITS_I", 6),
+            ("GS_D", 64),
+            ("GS_I", 64),
+            ("K", WIDTH),
+            ("R", LOWRANK),
+            ("HC", HC),
+            ("INJ", 1),
+        ],
+        grid=(32, 8 * (LOWRANK // 8 + 1), 1),
+        threadgroup=(32, 8, 1),
+        output_shapes=[(1, LOWRANK), (1, HC), (LOWRANK // 8 + 1, 8)],
+        output_dtypes=[mx.bfloat16, mx.bfloat16, mx.int32],
+        init_value=0,
+    )
+    assert arrived[-1].tolist() == [1] * 8
+
+
 # Sizes the checkpoint never has, chosen so every kernel sees a partial final block:
 #   768  -> down tail 256 for 4/5-bit;                          norm and inject loops exact
 #   1152 -> down tail 128 (all bits), inject tail 128 (4/5-bit), norm tail 128
