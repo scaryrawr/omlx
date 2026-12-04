@@ -93,7 +93,7 @@ def test_native_mxfp4_ple_matches_mlx_embedding(tmp_path, ple, prefix, spelling)
     oracles = _checkpoint(tmp_path, prefix=prefix, spelling=spelling)
     with ple_load_resources():
         embedding = ple.DiskBackedShardedEmbedding(
-            tmp_path, SOURCE_PREFIX, num_embeddings=11, dims=160, num_shards=3
+            tmp_path, SOURCE_PREFIX, shard_sizes=(4, 4, 3), dims=160
         )
     try:
         host = [10, 0, 4, 3, 8, 4]
@@ -132,7 +132,9 @@ def test_mxfp4_lookup_and_prefetch_only_process_selected_rows(
 
     monkeypatch.setattr(ple._SafeTensorMMap, "rows_np", record_read)
     with ple_load_resources():
-        embedding = ple.DiskBackedShardedEmbedding(tmp_path, SOURCE_PREFIX, 11, 160, 3)
+        embedding = ple.DiskBackedShardedEmbedding(
+            tmp_path, SOURCE_PREFIX, (4, 4, 3), 160
+        )
     try:
         assert reads == []
         assert list(embedding.parameters()) == ["weight_scale"]
@@ -186,7 +188,9 @@ def test_mixed_shards_match_native_oracles_exactly(tmp_path, ple, modes):
         )
     )
     with ple_load_resources():
-        embedding = ple.DiskBackedShardedEmbedding(tmp_path, SOURCE_PREFIX, 11, 160, 3)
+        embedding = ple.DiskBackedShardedEmbedding(
+            tmp_path, SOURCE_PREFIX, (4, 4, 3), 160
+        )
     try:
         embedding.weight_scale = mx.array([0.75], dtype=mx.bfloat16)
         host = [10, 0, 4, 3, 8, 4]
@@ -209,7 +213,9 @@ def test_mixed_shards_match_native_oracles_exactly(tmp_path, ple, modes):
 def test_mxfp4_boundaries_and_empty_ids(tmp_path, ple, host):
     oracles = _checkpoint(tmp_path)
     with ple_load_resources():
-        embedding = ple.DiskBackedShardedEmbedding(tmp_path, SOURCE_PREFIX, 11, 160, 3)
+        embedding = ple.DiskBackedShardedEmbedding(
+            tmp_path, SOURCE_PREFIX, (4, 4, 3), 160
+        )
     try:
         indices = mx.array(host, dtype=mx.int32)
         actual = embedding(indices)
@@ -225,7 +231,9 @@ def test_mxfp4_boundaries_and_empty_ids(tmp_path, ple, host):
 def test_mxfp4_out_of_range_rejected_before_row_read(tmp_path, ple, monkeypatch, host):
     _checkpoint(tmp_path)
     with ple_load_resources():
-        embedding = ple.DiskBackedShardedEmbedding(tmp_path, SOURCE_PREFIX, 11, 160, 3)
+        embedding = ple.DiskBackedShardedEmbedding(
+            tmp_path, SOURCE_PREFIX, (4, 4, 3), 160
+        )
     try:
 
         def unexpected_read(*args):
@@ -292,7 +300,7 @@ def test_malformed_or_unsupported_packed_shards_fail_explicitly(
         json.dumps({"weight_map": dict.fromkeys(tensors, "model.safetensors")})
     )
     with pytest.raises(exception, match=message), ple_load_resources():
-        ple.DiskBackedShardedEmbedding(tmp_path, SOURCE_PREFIX, 4, 160, 1)
+        ple.DiskBackedShardedEmbedding(tmp_path, SOURCE_PREFIX, (4,), 160)
 
 
 @pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16, mx.float32, "fp8"])
@@ -313,7 +321,7 @@ def test_dense_storage_keeps_selected_row_behavior(tmp_path, ple, dtype):
         json.dumps({"weight_map": {key: path.name}})
     )
     with ple_load_resources():
-        embedding = ple.DiskBackedShardedEmbedding(tmp_path, SOURCE_PREFIX, 4, 160, 1)
+        embedding = ple.DiskBackedShardedEmbedding(tmp_path, SOURCE_PREFIX, (4,), 160)
     try:
         indices = mx.array([3, 0, 3])
         expected = (
@@ -355,7 +363,7 @@ def test_affine_preserves_mixed_float_parameter_precision(
         json.dumps({"weight_map": dict.fromkeys(tensors, "model.safetensors")})
     )
     with ple_load_resources():
-        embedding = ple.DiskBackedShardedEmbedding(tmp_path, SOURCE_PREFIX, 4, 160, 1)
+        embedding = ple.DiskBackedShardedEmbedding(tmp_path, SOURCE_PREFIX, (4,), 160)
     if per_shard:
         monkeypatch.setattr(embedding, "_plan", lambda _indices: None)
     try:
