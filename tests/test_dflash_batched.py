@@ -1121,7 +1121,13 @@ def test_fused_selector_maps_selected_rows_back_to_token_ids():
     )
     assert tokens.tolist() == expected.tolist()
     ((tokens, _),) = selection.select_fused(
-        selector, states, logits[..., ids], anchors, [None], valid_vocab_size=8, rows=rows
+        selector,
+        states,
+        logits[..., ids],
+        anchors,
+        [None],
+        valid_vocab_size=8,
+        rows=rows,
     )
     assert tokens.tolist() == expected.tolist()
 
@@ -1172,9 +1178,7 @@ def test_wide_block_is_drafted_only_with_the_default_block_size():
     assert not dd.reports_confidence(model)
 
     drafter = _tiny_drafter()
-    gen_batch = SimpleNamespace(
-        samplers=[None], fallback_sampler=None, prompt_cache=[]
-    )
+    gen_batch = SimpleNamespace(samplers=[None], fallback_sampler=None, prompt_cache=[])
     assert drafter.fixed_block == drafter.block_size == BLOCK
     assert drafter.depth_sizer(gen_batch, drafter.depth) is None
 
@@ -1231,11 +1235,16 @@ def test_block_attention_kernel_matches_the_stock_op(ring, block):
 
     queries = draw(1, heads, block, dim)
     ring_keys, ring_values = draw(1, kv_heads, ring, dim), draw(1, kv_heads, ring, dim)
-    block_keys, block_values = draw(1, kv_heads, block, dim), draw(1, kv_heads, block, dim)
+    block_keys, block_values = (
+        draw(1, kv_heads, block, dim),
+        draw(1, kv_heads, block, dim),
+    )
     slots = mx.arange(ring)
     history = mx.broadcast_to(((slots >= 9) & (slots < ring - 13))[None], (block, ring))
     steps = mx.arange(block)
-    mask = mx.concatenate([history, steps[None, :] <= steps[:, None]], axis=1)[None, None]
+    mask = mx.concatenate([history, steps[None, :] <= steps[:, None]], axis=1)[
+        None, None
+    ]
     assert kernels.block_attention_eligible(queries, mask)
     got = kernels.block_attention(
         queries, ring_keys, ring_values, block_keys, block_values, mask[0, 0], dim**-0.5
@@ -1555,9 +1564,11 @@ def test_drafter_kept_for_mxfp4_target():
 def _as_dtype(drafter, dtype):
     drafter.model.update(
         nn.utils.tree_map(
-            lambda p: p.astype(dtype)
-            if isinstance(p, mx.array) and mx.issubdtype(p.dtype, mx.floating)
-            else p,
+            lambda p: (
+                p.astype(dtype)
+                if isinstance(p, mx.array) and mx.issubdtype(p.dtype, mx.floating)
+                else p
+            ),
             drafter.model.parameters(),
         )
     )
@@ -1751,9 +1762,7 @@ def test_load_inkling2_casts_only_the_drafter_weights(tmp_path, monkeypatch):
 
 def test_drafter_without_a_wide_block_reads_confidences_when_asked():
     drafter = _tiny_drafter()
-    gen_batch = SimpleNamespace(
-        samplers=[None], fallback_sampler=None, prompt_cache=[]
-    )
+    gen_batch = SimpleNamespace(samplers=[None], fallback_sampler=None, prompt_cache=[])
     reader = dd.DFlashDrafter(
         drafter.model, block_size=BLOCK, sizes_verify=True, source_path="tiny"
     )
@@ -1774,9 +1783,7 @@ def test_reading_drafter_drafts_its_wide_block_only_when_the_sizer_asks():
         sizes_verify=True,
         source_path="tiny",
     )
-    gen_batch = SimpleNamespace(
-        samplers=[None], fallback_sampler=None, prompt_cache=[]
-    )
+    gen_batch = SimpleNamespace(samplers=[None], fallback_sampler=None, prompt_cache=[])
     sizer = reader.depth_sizer(gen_batch, BLOCK - 1)
     assert sizer.reads and (sizer.max_depth, sizer.base_depth) == (
         2 * BLOCK - 1,
@@ -1799,4 +1806,3 @@ def test_reading_drafter_drafts_its_wide_block_only_when_the_sizer_asks():
     assert drafted() == BLOCK - 1
     sizer.wide_block = True
     assert drafted() == 2 * BLOCK - 1
-

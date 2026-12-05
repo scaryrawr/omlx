@@ -152,7 +152,9 @@ class DFlashDrafter:
         causal_dflash2 = self.kind == "dflash2" and getattr(
             model.config, "is_causal", False
         )
-        self.causal = causal_dflash2 or bool(getattr(attn, "causal", getattr(attn, "is_causal", False)))
+        self.causal = causal_dflash2 or bool(
+            getattr(attn, "causal", getattr(attn, "is_causal", False))
+        )
         self.reads_block = self.sizes_verify and not causal_dflash2
         self.depth = (self.fixed_block if self.reads_block else self.block_size) - 1
         self._rows: dict[Any, _RowContext] = {}
@@ -673,9 +675,7 @@ class DFlashDrafter:
         """Commit the queued block: ``count`` verify rows entered the context."""
         self.adopt_predraft_batch([state], [count])
 
-    def predraft_batch(
-        self, items: Sequence[tuple]
-    ) -> bool:
+    def predraft_batch(self, items: Sequence[tuple]) -> bool:
         """Queue the next block for a multi-row cohort before host sync."""
         if not items:
             return False
@@ -689,9 +689,7 @@ class DFlashDrafter:
             if row.restored is not None:
                 return False
             unfed = row.pending_len
-            context = mx.concatenate(
-                [*row.pending, _concat_captured(captured)], axis=1
-            )
+            context = mx.concatenate([*row.pending, _concat_captured(captured)], axis=1)
             if int(context.shape[1]) > self.ring_slots:
                 return False
             sampler = None
@@ -739,9 +737,7 @@ class DFlashDrafter:
             self._take_pending(row)
             if row.end is not None:
                 row.end += int(count)
-            self._remember(
-                row, pre.contexts[idx][:, : pre.unfed[idx] + int(count)]
-            )
+            self._remember(row, pre.contexts[idx][:, : pre.unfed[idx] + int(count)])
             tokens, accept_lps = pre.proposals[idx]
             self._commit_proposals(state, tokens, accept_lps)
 
@@ -969,7 +965,9 @@ class DFlashDrafter:
             if self.causal:
                 block_mask = positions[None, :] <= positions[:, None]
                 if self.query_windows:
-                    block_mask = block_mask & (positions[None, :] >= positions[:, None] - slots)
+                    block_mask = block_mask & (
+                        positions[None, :] >= positions[:, None] - slots
+                    )
             mask = mx.concatenate(
                 [history, mx.broadcast_to(block_mask, (batch, block, block))], axis=2
             )[:, None]

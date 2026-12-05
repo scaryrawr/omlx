@@ -58,13 +58,16 @@ TINY_WAV = _make_wav_bytes()
 def _make_mock_stt_engine(transcript: str = "hello world") -> MagicMock:
     """Build a mock STTEngine that returns the given transcript."""
     from omlx.engine.stt import STTEngine
+
     engine = MagicMock(spec=STTEngine)
-    engine.transcribe = AsyncMock(return_value={
-        "text": transcript,
-        "language": "en",
-        "duration": 0.1,
-        "segments": [],
-    })
+    engine.transcribe = AsyncMock(
+        return_value={
+            "text": transcript,
+            "language": "en",
+            "duration": 0.1,
+            "segments": [],
+        }
+    )
     return engine
 
 
@@ -74,10 +77,12 @@ def _make_mock_pool(stt_engine=None, model_id: str = "whisper-tiny") -> MagicMoc
     # A mock cache dir makes lifespan create MagicMock/ dirs in CWD.
     pool._scheduler_config.paged_ssd_cache_dir = None
     pool.get_engine = AsyncMock(return_value=stt_engine or _make_mock_stt_engine())
-    pool.get_entry = MagicMock(return_value=MagicMock(
-        model_type="audio_stt",
-        engine_type="stt",
-    ))
+    pool.get_entry = MagicMock(
+        return_value=MagicMock(
+            model_type="audio_stt",
+            engine_type="stt",
+        )
+    )
     pool.get_model_ids.return_value = [model_id]
     pool.preload_pinned_models = AsyncMock()
     pool.check_ttl_expirations = AsyncMock()
@@ -255,7 +260,9 @@ class TestSTTEngineLanguageForwarding:
         class FakeCohereV2:
             def generate(self, audio_path, *, language="en", **kwargs):
                 generate_kwargs["language"] = language
-                return SimpleNamespace(text="안녕하세요", language=language, segments=[])
+                return SimpleNamespace(
+                    text="안녕하세요", language=language, segments=[]
+                )
 
         FakeCohereV2.__module__ = "mlx_audio.stt.models.cohere_asr_v2.cohere_asr_v2"
         audio_path = tmp_path / "sample.wav"
@@ -450,7 +457,12 @@ class TestSTTEndpointBasic:
         """Response text matches what the engine returned."""
         client, mock_pool = server_audio_client
         mock_pool.get_engine.return_value.transcribe = AsyncMock(
-            return_value={"text": "test transcription", "language": "en", "duration": 0.5, "segments": []}
+            return_value={
+                "text": "test transcription",
+                "language": "en",
+                "duration": 0.5,
+                "segments": [],
+            }
         )
 
         response = client.post(
@@ -699,7 +711,10 @@ class TestSTTEnginePromptBiasing:
                 generate_kwargs["system_prompt"] = system_prompt
                 generate_kwargs.update(kwargs)
                 return SimpleNamespace(
-                    text="ok", language=None, segments=[], total_time=0.1,
+                    text="ok",
+                    language=None,
+                    segments=[],
+                    total_time=0.1,
                 )
 
         engine = STTEngine("qwen3-asr")
@@ -727,7 +742,10 @@ class TestSTTEnginePromptBiasing:
                 generate_kwargs["initial_prompt"] = initial_prompt
                 generate_kwargs.update(kwargs)
                 return SimpleNamespace(
-                    text="ok", language=None, segments=[], total_time=0.1,
+                    text="ok",
+                    language=None,
+                    segments=[],
+                    total_time=0.1,
                 )
 
         engine = STTEngine("whisper-large")
@@ -750,7 +768,10 @@ class TestSTTEnginePromptBiasing:
             def generate(self, audio_path, **kwargs):
                 generate_kwargs.update(kwargs)
                 return SimpleNamespace(
-                    text="ok", language=None, segments=[], total_time=0.1,
+                    text="ok",
+                    language=None,
+                    segments=[],
+                    total_time=0.1,
                 )
 
         engine = STTEngine("plain-asr")
@@ -775,7 +796,10 @@ class TestSTTEnginePromptBiasing:
                 generate_kwargs["system_prompt"] = system_prompt
                 generate_kwargs.update(kwargs)
                 return SimpleNamespace(
-                    text="ok", language=None, segments=[], total_time=0.1,
+                    text="ok",
+                    language=None,
+                    segments=[],
+                    total_time=0.1,
                 )
 
         engine = STTEngine("qwen3-asr")
@@ -796,7 +820,10 @@ class TestSTTEnginePromptBiasing:
             def generate(self, audio_path, *, system_prompt=None, **kwargs):
                 generate_kwargs["system_prompt"] = system_prompt
                 return SimpleNamespace(
-                    text="ok", language=None, segments=[], total_time=0.1,
+                    text="ok",
+                    language=None,
+                    segments=[],
+                    total_time=0.1,
                 )
 
         engine = STTEngine("qwen3-asr")
@@ -1036,6 +1063,7 @@ class TestSTTEndpointErrors:
         """Requesting an unknown model returns 4xx error."""
         client, mock_pool = server_audio_client
         from omlx.exceptions import ModelNotFoundError
+
         mock_pool.get_engine.side_effect = ModelNotFoundError(
             model_id="nonexistent-model",
             available_models=["whisper-tiny"],
@@ -1078,19 +1106,31 @@ class TestSTTEngineStreaming:
 
         class FakeModel:
             def generate(self, audio_path, *, stream=False, **kwargs):
-                calls.append({
-                    "audio_path": audio_path, "stream": stream, "kwargs": kwargs,
-                })
-                return iter([
-                    SimpleNamespace(
-                        text="hello ", is_final=False, language="en",
-                        prompt_tokens=0, generation_tokens=0,
-                    ),
-                    SimpleNamespace(
-                        text="world", is_final=True, language="en",
-                        prompt_tokens=5, generation_tokens=2,
-                    ),
-                ])
+                calls.append(
+                    {
+                        "audio_path": audio_path,
+                        "stream": stream,
+                        "kwargs": kwargs,
+                    }
+                )
+                return iter(
+                    [
+                        SimpleNamespace(
+                            text="hello ",
+                            is_final=False,
+                            language="en",
+                            prompt_tokens=0,
+                            generation_tokens=0,
+                        ),
+                        SimpleNamespace(
+                            text="world",
+                            is_final=True,
+                            language="en",
+                            prompt_tokens=5,
+                            generation_tokens=2,
+                        ),
+                    ]
+                )
 
         audio_path = tmp_path / "sample.wav"
         audio_path.write_bytes(TINY_WAV)
@@ -1119,12 +1159,17 @@ class TestSTTEngineStreaming:
 
             def generate(self, audio_path, *, stream=False, **kwargs):
                 generate_kwargs.update(kwargs)
-                return iter([
-                    SimpleNamespace(
-                        text="你好", is_final=True, language="zh",
-                        prompt_tokens=0, generation_tokens=0,
-                    ),
-                ])
+                return iter(
+                    [
+                        SimpleNamespace(
+                            text="你好",
+                            is_final=True,
+                            language="zh",
+                            prompt_tokens=0,
+                            generation_tokens=0,
+                        ),
+                    ]
+                )
 
         audio_path = tmp_path / "sample.wav"
         audio_path.write_bytes(TINY_WAV)
@@ -1133,9 +1178,7 @@ class TestSTTEngineStreaming:
         engine._model = FakeModel()
 
         chunks = [
-            c async for c in engine.transcribe_stream(
-                str(audio_path), language="zh"
-            )
+            c async for c in engine.transcribe_stream(str(audio_path), language="zh")
         ]
 
         assert generate_kwargs["language"] == "chinese"
@@ -1200,12 +1243,17 @@ class TestSTTEngineStreaming:
             ):
                 generate_kwargs["system_prompt"] = system_prompt
                 generate_kwargs.update(kwargs)
-                return iter([
-                    SimpleNamespace(
-                        text="ok", is_final=True, language="en",
-                        prompt_tokens=0, generation_tokens=0,
-                    ),
-                ])
+                return iter(
+                    [
+                        SimpleNamespace(
+                            text="ok",
+                            is_final=True,
+                            language="en",
+                            prompt_tokens=0,
+                            generation_tokens=0,
+                        ),
+                    ]
+                )
 
         audio_path = tmp_path / "sample.wav"
         audio_path.write_bytes(TINY_WAV)
@@ -1214,7 +1262,8 @@ class TestSTTEngineStreaming:
         engine._model = FakeModel()
 
         chunks = [
-            c async for c in engine.transcribe_stream(
+            c
+            async for c in engine.transcribe_stream(
                 str(audio_path), prompt="Vocabulary: Kubernetes, omlx."
             )
         ]
@@ -1235,7 +1284,10 @@ class TestSTTEngineStreaming:
                 generate_kwargs["system_prompt"] = system_prompt
                 generate_kwargs.update(kwargs)
                 return SimpleNamespace(
-                    text="ok", language="en", segments=[], total_time=0.1,
+                    text="ok",
+                    language="en",
+                    segments=[],
+                    total_time=0.1,
                 )
 
         audio_path = tmp_path / "sample.wav"
@@ -1245,7 +1297,8 @@ class TestSTTEngineStreaming:
         engine._model = FakeModel()
 
         chunks = [
-            c async for c in engine.transcribe_stream(
+            c
+            async for c in engine.transcribe_stream(
                 str(audio_path), prompt="Vocabulary: omlx."
             )
         ]
@@ -1265,7 +1318,7 @@ def _sse_events(body: str) -> list[dict]:
     events = []
     for line in body.splitlines():
         if line.startswith("data: "):
-            events.append(json.loads(line[len("data: "):]))
+            events.append(json.loads(line[len("data: ") :]))
     return events
 
 
@@ -1292,12 +1345,23 @@ class TestSTTEndpointStreaming:
     def test_stream_true_returns_sse_deltas_and_done(self, server_audio_client):
         client, mock_pool = server_audio_client
         engine = mock_pool.get_engine.return_value
-        _set_stream_chunks(engine, [
-            {"text": "hello ", "language": "en",
-             "prompt_tokens": 0, "generation_tokens": 0},
-            {"text": "world", "language": "en",
-             "prompt_tokens": 5, "generation_tokens": 2},
-        ])
+        _set_stream_chunks(
+            engine,
+            [
+                {
+                    "text": "hello ",
+                    "language": "en",
+                    "prompt_tokens": 0,
+                    "generation_tokens": 0,
+                },
+                {
+                    "text": "world",
+                    "language": "en",
+                    "prompt_tokens": 5,
+                    "generation_tokens": 2,
+                },
+            ],
+        )
 
         response = client.post(
             "/v1/audio/transcriptions",
@@ -1327,12 +1391,23 @@ class TestSTTEndpointStreaming:
     ):
         client, mock_pool = server_audio_client
         engine = mock_pool.get_engine.return_value
-        _set_stream_chunks(engine, [
-            {"text": "", "language": None,
-             "prompt_tokens": 0, "generation_tokens": 0},
-            {"text": "hi", "language": None,
-             "prompt_tokens": 0, "generation_tokens": 0},
-        ])
+        _set_stream_chunks(
+            engine,
+            [
+                {
+                    "text": "",
+                    "language": None,
+                    "prompt_tokens": 0,
+                    "generation_tokens": 0,
+                },
+                {
+                    "text": "hi",
+                    "language": None,
+                    "prompt_tokens": 0,
+                    "generation_tokens": 0,
+                },
+            ],
+        )
 
         response = client.post(
             "/v1/audio/transcriptions",
@@ -1348,10 +1423,17 @@ class TestSTTEndpointStreaming:
     def test_stream_forwards_transcribe_kwargs(self, server_audio_client):
         client, mock_pool = server_audio_client
         engine = mock_pool.get_engine.return_value
-        calls = _set_stream_chunks(engine, [
-            {"text": "ok", "language": "zh",
-             "prompt_tokens": 0, "generation_tokens": 0},
-        ])
+        calls = _set_stream_chunks(
+            engine,
+            [
+                {
+                    "text": "ok",
+                    "language": "zh",
+                    "prompt_tokens": 0,
+                    "generation_tokens": 0,
+                },
+            ],
+        )
 
         response = client.post(
             "/v1/audio/transcriptions",
@@ -1410,19 +1492,26 @@ class TestSTTEndpointStreaming:
 class TestVideoContainerRemap:
     """Video container extensions are remapped to .m4a for ffmpeg routing."""
 
-    @pytest.mark.parametrize("filename,expected_suffix", [
-        ("video.mp4", ".m4a"),
-        ("video.mkv", ".m4a"),
-        ("video.mov", ".m4a"),
-        ("video.m4v", ".m4a"),
-        ("video.webm", ".m4a"),
-        ("video.avi", ".m4a"),
-        ("audio.wav", ".wav"),
-        ("audio.m4a", ".m4a"),
-        ("audio.mp3", ".mp3"),
-    ])
+    @pytest.mark.parametrize(
+        "filename,expected_suffix",
+        [
+            ("video.mp4", ".m4a"),
+            ("video.mkv", ".m4a"),
+            ("video.mov", ".m4a"),
+            ("video.m4v", ".m4a"),
+            ("video.webm", ".m4a"),
+            ("video.avi", ".m4a"),
+            ("audio.wav", ".wav"),
+            ("audio.m4a", ".m4a"),
+            ("audio.mp3", ".mp3"),
+        ],
+    )
     def test_video_container_suffix_remap(
-        self, server_audio_client, filename, expected_suffix, tmp_path,
+        self,
+        server_audio_client,
+        filename,
+        expected_suffix,
+        tmp_path,
     ):
         """Temp file suffix should be .m4a for video containers, unchanged otherwise."""
         client, mock_pool = server_audio_client
@@ -1456,16 +1545,20 @@ class TestVideoContainerRemap:
 class TestSTTModelAliasResolution:
     """Verify that STT endpoint resolves model aliases (#489)."""
 
-    def test_transcription_resolves_alias(self):
-        """POST /v1/audio/transcriptions with alias resolves to real model ID."""
+    @pytest.mark.parametrize(
+        "requested_model",
+        [
+            pytest.param("whisper", id="alias"),
+            pytest.param("Qwen3-ASR-1.7B-bf16", id="direct-model-id"),
+        ],
+    )
+    def test_transcription_resolves_model(self, requested_model):
         from omlx.server import app
 
         _ensure_audio_routes(app)
 
         mock_pool = _make_mock_pool(model_id="Qwen3-ASR-1.7B-bf16")
-        mock_pool.resolve_model_id = MagicMock(
-            return_value="Qwen3-ASR-1.7B-bf16"
-        )
+        mock_pool.resolve_model_id = MagicMock(return_value="Qwen3-ASR-1.7B-bf16")
 
         with patch("omlx.server._server_state") as mock_state:
             mock_state.engine_pool = mock_pool
@@ -1481,47 +1574,11 @@ class TestSTTModelAliasResolution:
             with TestClient(app, raise_server_exceptions=False) as client:
                 response = client.post(
                     "/v1/audio/transcriptions",
-                    data={"model": "whisper"},
+                    data={"model": requested_model},
                     files={"file": ("test.wav", TINY_WAV, "audio/wav")},
                 )
                 assert response.status_code == 200
-                mock_pool.get_engine.assert_awaited_once_with(
-                    "Qwen3-ASR-1.7B-bf16"
-                )
-
-    def test_transcription_direct_model_id(self):
-        """POST /v1/audio/transcriptions with direct model ID works without alias."""
-        from omlx.server import app
-
-        _ensure_audio_routes(app)
-
-        mock_pool = _make_mock_pool(model_id="Qwen3-ASR-1.7B-bf16")
-        # resolve_model_id returns the same ID when no alias matches
-        mock_pool.resolve_model_id = MagicMock(
-            return_value="Qwen3-ASR-1.7B-bf16"
-        )
-
-        with patch("omlx.server._server_state") as mock_state:
-            mock_state.engine_pool = mock_pool
-            mock_state.global_settings = None
-            mock_state.distributed_inference_enabled = False
-            mock_state.process_memory_enforcer = None
-            mock_state.gpu_power_limiter = None
-            mock_state.hf_downloader = None
-            mock_state.ms_downloader = None
-            mock_state.mcp_manager = None
-            mock_state.api_key = None
-            mock_state.settings_manager = MagicMock()
-            with TestClient(app, raise_server_exceptions=False) as client:
-                response = client.post(
-                    "/v1/audio/transcriptions",
-                    data={"model": "Qwen3-ASR-1.7B-bf16"},
-                    files={"file": ("test.wav", TINY_WAV, "audio/wav")},
-                )
-                assert response.status_code == 200
-                mock_pool.get_engine.assert_awaited_once_with(
-                    "Qwen3-ASR-1.7B-bf16"
-                )
+                mock_pool.get_engine.assert_awaited_once_with("Qwen3-ASR-1.7B-bf16")
 
 
 # ---------------------------------------------------------------------------
@@ -1569,9 +1626,12 @@ class TestSTTProcessorErrors:
 
         import sys
         import types
+
         fake_utils = types.ModuleType("mlx_audio.stt.utils")
         fake_utils.load_model = _failing_load
-        fake_stt = sys.modules.setdefault("mlx_audio.stt", types.ModuleType("mlx_audio.stt"))
+        fake_stt = sys.modules.setdefault(
+            "mlx_audio.stt", types.ModuleType("mlx_audio.stt")
+        )
         fake_audio = sys.modules.setdefault("mlx_audio", types.ModuleType("mlx_audio"))
         monkeypatch.setitem(sys.modules, "mlx_audio", fake_audio)
         monkeypatch.setitem(sys.modules, "mlx_audio.stt", fake_stt)
@@ -1598,6 +1658,7 @@ class TestSTTProcessorErrors:
         # (missing _processor => None).
         class FakeWhisperModel:
             """Masquerade as mlx_audio.stt.models.whisper.whisper.Model."""
+
             _processor = None
 
             def generate(self, *args, **kwargs):  # pragma: no cover
@@ -1611,7 +1672,9 @@ class TestSTTProcessorErrors:
 
         fake_utils = types.ModuleType("mlx_audio.stt.utils")
         fake_utils.load_model = _load_returning_no_processor
-        fake_stt = sys.modules.setdefault("mlx_audio.stt", types.ModuleType("mlx_audio.stt"))
+        fake_stt = sys.modules.setdefault(
+            "mlx_audio.stt", types.ModuleType("mlx_audio.stt")
+        )
         fake_audio = sys.modules.setdefault("mlx_audio", types.ModuleType("mlx_audio"))
         monkeypatch.setitem(sys.modules, "mlx_audio", fake_audio)
         monkeypatch.setitem(sys.modules, "mlx_audio.stt", fake_stt)
@@ -1642,7 +1705,9 @@ class TestSTTProcessorErrors:
 
         fake_utils = types.ModuleType("mlx_audio.stt.utils")
         fake_utils.load_model = lambda *a, **kw: FakeWhisperModel()
-        fake_stt = sys.modules.setdefault("mlx_audio.stt", types.ModuleType("mlx_audio.stt"))
+        fake_stt = sys.modules.setdefault(
+            "mlx_audio.stt", types.ModuleType("mlx_audio.stt")
+        )
         fake_audio = sys.modules.setdefault("mlx_audio", types.ModuleType("mlx_audio"))
         monkeypatch.setitem(sys.modules, "mlx_audio", fake_audio)
         monkeypatch.setitem(sys.modules, "mlx_audio.stt", fake_stt)
@@ -1670,7 +1735,9 @@ class TestSTTProcessorErrors:
 
         fake_utils = types.ModuleType("mlx_audio.stt.utils")
         fake_utils.load_model = lambda *a, **kw: FakeParakeetModel()
-        fake_stt = sys.modules.setdefault("mlx_audio.stt", types.ModuleType("mlx_audio.stt"))
+        fake_stt = sys.modules.setdefault(
+            "mlx_audio.stt", types.ModuleType("mlx_audio.stt")
+        )
         fake_audio = sys.modules.setdefault("mlx_audio", types.ModuleType("mlx_audio"))
         monkeypatch.setitem(sys.modules, "mlx_audio", fake_audio)
         monkeypatch.setitem(sys.modules, "mlx_audio.stt", fake_stt)
@@ -1693,7 +1760,9 @@ class TestSTTProcessorErrors:
 
         fake_utils = types.ModuleType("mlx_audio.stt.utils")
         fake_utils.load_model = _failing_load
-        fake_stt = sys.modules.setdefault("mlx_audio.stt", types.ModuleType("mlx_audio.stt"))
+        fake_stt = sys.modules.setdefault(
+            "mlx_audio.stt", types.ModuleType("mlx_audio.stt")
+        )
         fake_audio = sys.modules.setdefault("mlx_audio", types.ModuleType("mlx_audio"))
         monkeypatch.setitem(sys.modules, "mlx_audio", fake_audio)
         monkeypatch.setitem(sys.modules, "mlx_audio.stt", fake_stt)
@@ -1803,6 +1872,7 @@ class TestSTTIntegration:
 
         try:
             import asyncio
+
             engine = STTEngine(model_name)
             asyncio.run(engine.start())
             result = asyncio.run(engine.transcribe(wav_path))

@@ -366,7 +366,10 @@ def test_packed_prefill_ced_and_dspark_priming_match_single_chunks(mtp):
             prompt_priming.activate_request(adapter, f"ref-{rid}")
             ctx = model.language_model._omlx_mtp_prime_ctx
             ref_prime.append(
-                (ctx.expected_target_offset, [np.asarray(k.keys.astype(mx.float32)) for k in ctx.caches])
+                (
+                    ctx.expected_target_offset,
+                    [np.asarray(k.keys.astype(mx.float32)) for k in ctx.caches],
+                )
             )
             prompt_priming.release_request(adapter, f"ref-{rid}")
         dec = adapter(mx.array([[30]], dtype=mx.int32), cache=ca)
@@ -383,9 +386,24 @@ def test_packed_prefill_ced_and_dspark_priming_match_single_chunks(mtp):
     run_packed_prefill(
         adapter,
         [
-            PackedRow("pack-a", mx.array([seq_a[:7]], dtype=mx.int32), ca_a, next_prefill_tokens=7),
-            PackedRow("pack-b", mx.array([seq_b[:2]], dtype=mx.int32), ca_b, next_prefill_tokens=7),
-            PackedRow("pack-c", mx.array([seq_c[:7]], dtype=mx.int32), ca_c, next_prefill_tokens=7),
+            PackedRow(
+                "pack-a",
+                mx.array([seq_a[:7]], dtype=mx.int32),
+                ca_a,
+                next_prefill_tokens=7,
+            ),
+            PackedRow(
+                "pack-b",
+                mx.array([seq_b[:2]], dtype=mx.int32),
+                ca_b,
+                next_prefill_tokens=7,
+            ),
+            PackedRow(
+                "pack-c",
+                mx.array([seq_c[:7]], dtype=mx.int32),
+                ca_c,
+                next_prefill_tokens=7,
+            ),
         ],
     )
     mx.eval([x.state for ca in (ca_a, ca_b, ca_c) for x in ca])
@@ -394,13 +412,32 @@ def test_packed_prefill_ced_and_dspark_priming_match_single_chunks(mtp):
     run_packed_prefill(
         adapter,
         [
-            PackedRow("pack-a", mx.array([seq_a[7:]], dtype=mx.int32), ca_a, next_prefill_tokens=0),
-            PackedRow("pack-b", mx.array([seq_b[2:]], dtype=mx.int32), ca_b, next_prefill_tokens=0),
-            PackedRow("pack-c", mx.array([seq_c[7:]], dtype=mx.int32), ca_c, next_prefill_tokens=0),
+            PackedRow(
+                "pack-a",
+                mx.array([seq_a[7:]], dtype=mx.int32),
+                ca_a,
+                next_prefill_tokens=0,
+            ),
+            PackedRow(
+                "pack-b",
+                mx.array([seq_b[2:]], dtype=mx.int32),
+                ca_b,
+                next_prefill_tokens=0,
+            ),
+            PackedRow(
+                "pack-c",
+                mx.array([seq_c[7:]], dtype=mx.int32),
+                ca_c,
+                next_prefill_tokens=0,
+            ),
         ],
     )
     mx.eval([x.state for ca in (ca_a, ca_b, ca_c) for x in ca])
-    assert not ca_a[3].has_pending() and not ca_b[3].has_pending() and not ca_c[3].has_pending()
+    assert (
+        not ca_a[3].has_pending()
+        and not ca_b[3].has_pending()
+        and not ca_c[3].has_pending()
+    )
 
     for idx, (rid, ca, ref_ca, ref_dec) in enumerate(
         zip(("pack-a", "pack-b", "pack-c"), (ca_a, ca_b, ca_c), ref_caches, ref_logits)
@@ -411,7 +448,9 @@ def test_packed_prefill_ced_and_dspark_priming_match_single_chunks(mtp):
             exp_off, exp_keys = ref_prime[idx]
             assert ctx.expected_target_offset == exp_off
             for actual_k, exp_k in zip(ctx.caches, exp_keys):
-                np.testing.assert_array_equal(np.asarray(actual_k.keys.astype(mx.float32)), exp_k)
+                np.testing.assert_array_equal(
+                    np.asarray(actual_k.keys.astype(mx.float32)), exp_k
+                )
             prompt_priming.release_request(adapter, rid)
         for a, b in zip(ca, ref_ca):
             assert a.size() == b.size() - 1
@@ -456,8 +495,12 @@ def test_packed_prefill_packs_moe_above_min_row_tokens_and_requires_skip_logits(
     seq_a = [3 + (i * 7) % 50 for i in range(len_a)]
     seq_b = [5 + (i * 11) % 50 for i in range(len_b)]
     ref_a, ref_b = adapter.make_cache(), adapter.make_cache()
-    adapter._omlx_prefill(mx.array([seq_a], dtype=mx.int32), cache=ref_a, skip_lm_head=True)
-    adapter._omlx_prefill(mx.array([seq_b], dtype=mx.int32), cache=ref_b, skip_lm_head=True)
+    adapter._omlx_prefill(
+        mx.array([seq_a], dtype=mx.int32), cache=ref_a, skip_lm_head=True
+    )
+    adapter._omlx_prefill(
+        mx.array([seq_b], dtype=mx.int32), cache=ref_b, skip_lm_head=True
+    )
     mx.eval([x.state for x in ref_a], [x.state for x in ref_b])
 
     seen_moe_widths = []

@@ -31,8 +31,6 @@ from omlx.models.vlm import VLMModelAdapter
 from omlx.oqh import format as oqh_format
 from omlx.oqh.loading import install_load_hook
 from omlx.patches import fp4_expert_rows
-from omlx.patches.moe_expert_offload import apply_moe_expert_offload
-from omlx.patches.moe_offload_compat import moe_offload_compatibility
 from omlx.patches.deepseek_v4 import apply_pooling_cache_support
 from omlx.patches.ernie5_5 import kernels, language, loading, sparse_prefill_available
 from omlx.patches.ernie5_5 import oq as ernie_oq
@@ -47,6 +45,8 @@ from omlx.patches.mimo_v2.decode_fast import combine_rms
 from omlx.patches.mlx_lm_mtp import apply_mlx_lm_mtp_patch, cache_rollback
 from omlx.patches.mlx_lm_mtp import batch_generator as mtp_batch_generator
 from omlx.patches.mlx_lm_mtp.deepseek_v4_dspark import _PRIME_CTX_ATTR
+from omlx.patches.moe_expert_offload import apply_moe_expert_offload
+from omlx.patches.moe_offload_compat import moe_offload_compatibility
 from omlx.scheduler import _patched_merge_caches
 from omlx.utils.sampling import make_sampler
 
@@ -872,8 +872,9 @@ def _logits(model, tokens):
 def _kl(reference, actual):
     total = 0.0
     for p, q in zip(reference, actual):
-        log_p, log_q = p - mx.logsumexp(p, -1, keepdims=True), q - mx.logsumexp(
-            q, -1, keepdims=True
+        log_p, log_q = (
+            p - mx.logsumexp(p, -1, keepdims=True),
+            q - mx.logsumexp(q, -1, keepdims=True),
         )
         total += (mx.exp(log_p) * (log_p - log_q)).sum(-1).mean().item()
     return total / len(reference)
@@ -1455,7 +1456,10 @@ def test_long_prefill_queries_and_groups_follow_gpu_gate(monkeypatch, gpu_genera
     )
     attn = _real_shape_layer(HCAAttention(config, 0))
     nn.quantize(
-        attn, group_size=32, bits=8, mode="mxfp8",
+        attn,
+        group_size=32,
+        bits=8,
+        mode="mxfp8",
         class_predicate=lambda path, _: path in ("wo_a", "wq_b"),
     )
     rows = language._DENSE_PREFILL_ROWS
@@ -1466,7 +1470,10 @@ def test_long_prefill_queries_and_groups_follow_gpu_gate(monkeypatch, gpu_genera
         qr[:, None],
         wq_b.weight.reshape(attn.n_heads, attn.head_dim, -1),
         wq_b.scales.reshape(attn.n_heads, attn.head_dim, -1),
-        transpose=True, group_size=32, bits=8, mode="mxfp8",
+        transpose=True,
+        group_size=32,
+        bits=8,
+        mode="mxfp8",
     )
     g_ref = attn.wo_a(grouped.reshape(2, 1, rows, 2048).swapaxes(0, 1)).swapaxes(1, 2)
     dense = _count_dense(monkeypatch, gpu_generation)

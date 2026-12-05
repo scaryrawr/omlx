@@ -23,6 +23,12 @@ from mlx_vlm.speculative.ops import linear as linear_ops
 
 from omlx.patches import live_rows, qwen35_verify_qmm
 from omlx.patches import qwen35_gdn_prework as prework_mod
+from omlx.patches.qwen35_gdn_prework import (
+    gdn_prework_fused,
+    qwen4_decode_norm_gate_fused,
+    qwen4_decode_prework_fused,
+)
+from omlx.patches.qwen35_q4_mlp import _VLMQuantizedPrefillLinear
 from omlx.utils.hardware import get_apple_gpu_generation
 from tests.test_qwen4_hc_fused import _trellis_linear
 
@@ -46,13 +52,6 @@ def restore_hooks(monkeypatch):
     )
     prework_mod.apply_qwen35_vlm_qk_norm_patch()
 
-
-from omlx.patches.qwen35_gdn_prework import (
-    gdn_prework_fused,
-    qwen4_decode_norm_gate_fused,
-    qwen4_decode_prework_fused,
-)
-from omlx.patches.qwen35_q4_mlp import _VLMQuantizedPrefillLinear
 
 HK, HV, DK, DV = 16, 48, 128, 128
 C = 2 * HK * DK + HV * DV
@@ -377,16 +376,37 @@ def test_qwen4_verify_prework_rows_equal_serial_decode_steps(seq):
     q_scale = mx.array(DK**-0.5, dtype=mx.bfloat16)
 
     verify = gdn_prework_fused(
-        qkv, state, conv_w, q_scale, mx.array(1.0, dtype=mx.bfloat16), HK, HV, DK, DV, l2=True
+        qkv,
+        state,
+        conv_w,
+        q_scale,
+        mx.array(1.0, dtype=mx.bfloat16),
+        HK,
+        HV,
+        DK,
+        DV,
+        l2=True,
     )
     serial_state = state
     for row in range(seq):
         q, k, v, serial_state, _, _ = qwen4_decode_prework_fused(
-            qkv[:, row : row + 1], serial_state, conv_w, q_scale, b, a, A_log, dt_bias,
-            HK, HV, DK, DV,
+            qkv[:, row : row + 1],
+            serial_state,
+            conv_w,
+            q_scale,
+            b,
+            a,
+            A_log,
+            dt_bias,
+            HK,
+            HV,
+            DK,
+            DV,
         )
         for name, step, window in zip(("q", "k", "v"), (q, k, v), verify[:3]):
-            assert mx.array_equal(step[:, 0], window[:, row]).item(), f"{name} row {row}"
+            assert mx.array_equal(step[:, 0], window[:, row]).item(), (
+                f"{name} row {row}"
+            )
     assert mx.array_equal(serial_state, verify[3]).item()
 
 
@@ -446,8 +466,22 @@ def test_qwen4_decode_step_kernel_equals_its_three_launches(dtype):
         y, state_ref = prework_mod._qwen4_decode_recurrence(q, k, v, g, beta, state_ref)
         gated_ref = prework_mod._qwen4_norm_gate(y, z, norm_w, eps, HV, DV)
         conv_new, state_new, gated_new = prework_mod.qwen4_decode_step_fused(
-            qkv, z, b, a, conv_new, conv_w, q_scale, A_log, dt_bias, state_new, norm_w,
-            eps, HK, HV, DK, DV,
+            qkv,
+            z,
+            b,
+            a,
+            conv_new,
+            conv_w,
+            q_scale,
+            A_log,
+            dt_bias,
+            state_new,
+            norm_w,
+            eps,
+            HK,
+            HV,
+            DK,
+            DV,
         )
         for name, expected, observed in (
             ("conv_state", conv_ref, conv_new),
@@ -493,9 +527,7 @@ def test_qwen4_prefill_route_is_bit_exact_across_chunks(
         hidden_act="silu",
     )
     module = Qwen4ExpGatedDeltaNet(config)
-    module.update(
-        tree_map(lambda p: (p * 0.2).astype(dtype), module.parameters())
-    )
+    module.update(tree_map(lambda p: (p * 0.2).astype(dtype), module.parameters()))
     module.eval()
     chunks = [
         (mx.random.normal((1, rows, hidden)) * 0.5).astype(dtype) for rows in (80, 67)
@@ -783,7 +815,7 @@ def test_one_row_fused_decode_keeps_in_projection_weights_once(monkeypatch):
 def test_qwen4_decode_format_range_matches_the_quantizer():
     from omlx import oq
 
-    assert prework_mod._ALLOWED_GROUPS == frozenset(oq._AFFINE_GROUP_SIZES)
+    assert frozenset(oq._AFFINE_GROUP_SIZES) == prework_mod._ALLOWED_GROUPS
     for bits in sorted(prework_mod._ALLOWED_BITS):
         mx.quantize(mx.zeros((64, 2560)), group_size=64, bits=bits, mode="affine")
     for group in sorted(prework_mod._ALLOWED_GROUPS):
@@ -1117,6 +1149,7 @@ def test_fused_verify_replays_committed_rows_in_the_next_block(
     monkeypatch.setattr(fused_mod, "_kernel", record)
     monkeypatch.setattr(fused_mod, "_mega_kernel", record_mega)
     monkeypatch.setattr(fused_mod, "gpu_cores", lambda: 4)
+
     def same(actual, reference):
         if dtype == mx.bfloat16:
             return mx.array_equal(actual, reference).item()
@@ -1138,9 +1171,7 @@ def test_fused_verify_replays_committed_rows_in_the_next_block(
 @pytest.mark.parametrize(
     "seq,retained", [(8, [8, 8, 8]), (8, [1, 8, 5]), (16, [3, 16, 11])]
 )
-def test_qwen4_verify_records_replay_rows_instead_of_states(
-    monkeypatch, seq, retained
-):
+def test_qwen4_verify_records_replay_rows_instead_of_states(monkeypatch, seq, retained):
     """The L2 verify keeps the stock output kernel but records the block rows,
     so a batched transaction holds no state per position. Outputs and
     committed states stay bit-exact to the stock recording across two blocks."""
@@ -1449,7 +1480,9 @@ def _verify_block(module, inputs, conv_state, recurrent_state, *, row_exact=True
     try:
         # The compat vendor's verifier, or upstream mlx-vlm's when a test
         # earlier in the session imported that first (as the patch resolves).
-        verifier = (getattr(q4, "_Qwen4Verifier", None) or q4.Qwen4ExpBatchInvariantForward)()
+        verifier = (
+            getattr(q4, "_Qwen4Verifier", None) or q4.Qwen4ExpBatchInvariantForward
+        )()
         out = verifier._gated_delta(module, inputs, None, cache)
     finally:
         qwen35_verify_qmm.set_verify_qmm_armed(False)
@@ -1505,7 +1538,9 @@ def test_qwen4_fused_verify_equals_per_op_verify_and_rollback(
     monkeypatch.setattr(
         prework_mod.qwen35_gdn_verify_fused, "replay_eligible", lambda *args: False
     )
-    want, want_cache, want_tx = _verify_block(module, inputs, conv_state, recurrent_state)
+    want, want_cache, want_tx = _verify_block(
+        module, inputs, conv_state, recurrent_state
+    )
     assert qwen4_verify == []
     monkeypatch.setattr(prework_mod.qwen35_gdn_verify_fused, "replay_eligible", replay)
     monkeypatch.setattr(prework_mod, "_QWEN4_VERIFY_FUSED", True)
@@ -1682,8 +1717,19 @@ def test_qwen4_batched_decode_step_equals_one_row_steps(rows):
     for r in range(rows):
         row = slice(r, r + 1)
         want = prework_mod.qwen4_decode_step_fused(
-            qkv[row], z[row], b[row], a[row], conv_state[row], *operands, state[row],
-            norm_w, eps, HK, HV, DK, DV,
+            qkv[row],
+            z[row],
+            b[row],
+            a[row],
+            conv_state[row],
+            *operands,
+            state[row],
+            norm_w,
+            eps,
+            HK,
+            HV,
+            DK,
+            DV,
         )
         for have, expected in zip((conv_out[row], state_out[row], out[row]), want):
             assert _same(expected, have), r
@@ -1717,16 +1763,44 @@ def test_qwen4_verify_step_kernel_equals_chained_decode_step_kernels(dtype, rows
     proj = (mx.random.normal((1, rows, P)) * 0.8).astype(dtype)
 
     conv_out, window, history, final, out = prework_mod.qwen4_verify_step_fused(
-        proj, conv_state, conv_w, q_scale, A_log, dt_bias, state, norm_w, eps, HK, HV, DK, DV
+        proj,
+        conv_state,
+        conv_w,
+        q_scale,
+        A_log,
+        dt_bias,
+        state,
+        norm_w,
+        eps,
+        HK,
+        HV,
+        DK,
+        DV,
     )
     assert (history is None) == (rows == 1)
     assert _same(mx.concatenate([conv_state, proj[..., :C]], axis=1), window)
     conv, recurrent = conv_state, state
     for t in range(rows):
-        qkv, z, b, a = mx.split(proj[:, t : t + 1], [C, C + HV * DV, C + HV * DV + HV], axis=-1)
+        qkv, z, b, a = mx.split(
+            proj[:, t : t + 1], [C, C + HV * DV, C + HV * DV + HV], axis=-1
+        )
         conv, recurrent, gated = prework_mod.qwen4_decode_step_fused(
-            qkv, z, b, a, conv, conv_w, q_scale, A_log, dt_bias, recurrent, norm_w, eps,
-            HK, HV, DK, DV,
+            qkv,
+            z,
+            b,
+            a,
+            conv,
+            conv_w,
+            q_scale,
+            A_log,
+            dt_bias,
+            recurrent,
+            norm_w,
+            eps,
+            HK,
+            HV,
+            DK,
+            DV,
         )
         assert _same(gated[:, 0], out[:, t]), t
         if t < rows - 1:
@@ -1768,7 +1842,9 @@ def test_qwen4_verify_plan_selects_8bit_tiles_and_matches_serial(qwen4_verify):
     assert plan6[1]._geometry(2) == (4, 1)
 
     rows = 4
-    inputs, conv_state, recurrent_state = _verify_inputs(rows, 31, mx.bfloat16, 2048, 32)
+    inputs, conv_state, recurrent_state = _verify_inputs(
+        rows, 31, mx.bfloat16, 2048, 32
+    )
     serial = ArraysCache(size=2)
     serial[0], serial[1] = conv_state, recurrent_state
     expected = []
@@ -1793,7 +1869,9 @@ def test_qwen4_batched_decode_engages_above_16_rows(monkeypatch, qwen4_verify, r
     module = _real_qwen4_decode_module(((4, 64),) * 4, 41, mx.bfloat16, 2048, 32)
     mx.random.seed(rows)
     inputs = (mx.random.normal((rows, 1, 2048)) * 0.3).astype(mx.bfloat16)
-    conv_state = (mx.random.normal((rows, 3, module.conv_dim)) * 0.3).astype(mx.bfloat16)
+    conv_state = (mx.random.normal((rows, 3, module.conv_dim)) * 0.3).astype(
+        mx.bfloat16
+    )
     recurrent_state = mx.random.normal((rows, 32, DV, DK)) * 0.05
     cache = ArraysCache(size=2)
     cache[0], cache[1] = conv_state, recurrent_state
@@ -1837,14 +1915,38 @@ def test_qwen4_verify_step_fused_batched_matches_b1(dtype):
     proj = (mx.random.normal((batch, rows, proj_dim)) * 0.8).astype(dtype)
 
     co_b, win_b, hist_b, fin_b, out_b = prework_mod.qwen4_verify_step_fused(
-        proj, conv_state, conv_w, q_scale, a_log, dt_bias, state, norm_w, eps,
-        HK, HV, DK, DV, True,
+        proj,
+        conv_state,
+        conv_w,
+        q_scale,
+        a_log,
+        dt_bias,
+        state,
+        norm_w,
+        eps,
+        HK,
+        HV,
+        DK,
+        DV,
+        True,
     )
     mx.eval(co_b, win_b, hist_b, fin_b, out_b)
     for b in range(batch):
         co1, win1, hist1, fin1, out1 = prework_mod.qwen4_verify_step_fused(
-            proj[b : b + 1], conv_state[b : b + 1], conv_w, q_scale, a_log, dt_bias,
-            state[b : b + 1], norm_w, eps, HK, HV, DK, DV, True,
+            proj[b : b + 1],
+            conv_state[b : b + 1],
+            conv_w,
+            q_scale,
+            a_log,
+            dt_bias,
+            state[b : b + 1],
+            norm_w,
+            eps,
+            HK,
+            HV,
+            DK,
+            DV,
+            True,
         )
         mx.eval(co1, win1, hist1, fin1, out1)
         assert _same(co1, co_b[b : b + 1])
@@ -1866,16 +1968,23 @@ def test_qwen4_batch_verify_rollback_matches_b1(
     monkeypatch.setattr(prework_mod, "_QWEN4_VERIFY_DEFERRED_STATES", deferred)
     mx.random.seed(59)
     inputs = (mx.random.normal((batch, rows, 2560)) * 0.5).astype(mx.bfloat16)
-    conv_state = (mx.random.normal((batch, 3, module.conv_dim)) * 0.5).astype(mx.bfloat16)
+    conv_state = (mx.random.normal((batch, 3, module.conv_dim)) * 0.5).astype(
+        mx.bfloat16
+    )
     recurrent_state = mx.random.normal((batch, HV, DV, DK)) * 0.05
 
-    got, cache, tx = _verify_block(module, inputs, conv_state, recurrent_state, row_exact=True)
+    got, cache, tx = _verify_block(
+        module, inputs, conv_state, recurrent_state, row_exact=True
+    )
     tx.commit(lengths)
     mx.eval(got, cache[0], cache[1])
 
     for b in range(batch):
         out1, c1, tx1 = _verify_block(
-            module, inputs[b : b + 1], conv_state[b : b + 1], recurrent_state[b : b + 1],
+            module,
+            inputs[b : b + 1],
+            conv_state[b : b + 1],
+            recurrent_state[b : b + 1],
             row_exact=True,
         )
         tx1.commit([lengths[b]])
@@ -1892,10 +2001,14 @@ def test_qwen4_batch_verify_non_row_exact_engages_and_bounds(qwen4_verify, signa
     module = _real_qwen4_decode_module(signatures, 67, mx.bfloat16, 2048, 32)
     mx.random.seed(73)
     inputs = (mx.random.normal((batch, rows, 2048)) * 0.3).astype(mx.bfloat16)
-    conv_state = (mx.random.normal((batch, 3, module.conv_dim)) * 0.3).astype(mx.bfloat16)
+    conv_state = (mx.random.normal((batch, 3, module.conv_dim)) * 0.3).astype(
+        mx.bfloat16
+    )
     recurrent_state = mx.random.normal((batch, 32, DV, DK)) * 0.05
 
-    got, cache, tx = _verify_block(module, inputs, conv_state, recurrent_state, row_exact=False)
+    got, cache, tx = _verify_block(
+        module, inputs, conv_state, recurrent_state, row_exact=False
+    )
     assert qwen4_verify == [rows]
     tx.commit([1, 4])
     mx.eval(got, cache[0], cache[1])
@@ -1906,10 +2019,32 @@ def test_qwen4_batch_verify_non_row_exact_engages_and_bounds(qwen4_verify, signa
         for t in range(rows):
             y = module(inputs[b : b + 1, t : t + 1], cache=serial)
             mx.eval(y, serial[0], serial[1])
-            assert float(mx.abs(y.astype(mx.float32) - got[b : b + 1, t : t + 1].astype(mx.float32)).max().item()) < 0.05
+            assert (
+                float(
+                    mx.abs(
+                        y.astype(mx.float32)
+                        - got[b : b + 1, t : t + 1].astype(mx.float32)
+                    )
+                    .max()
+                    .item()
+                )
+                < 0.05
+            )
             if t + 1 == keep:
-                assert float(mx.abs(serial[0].astype(mx.float32) - cache[0][b : b + 1].astype(mx.float32)).max().item()) < 0.05
-                assert float(mx.abs(serial[1] - cache[1][b : b + 1]).max().item()) < 0.01
+                assert (
+                    float(
+                        mx.abs(
+                            serial[0].astype(mx.float32)
+                            - cache[0][b : b + 1].astype(mx.float32)
+                        )
+                        .max()
+                        .item()
+                    )
+                    < 0.05
+                )
+                assert (
+                    float(mx.abs(serial[1] - cache[1][b : b + 1]).max().item()) < 0.01
+                )
 
     qwen4_verify.clear()
     over_b, over_rows = 5, 4
@@ -1969,8 +2104,19 @@ def test_qwen4_verify_step_in_a_live_window_stops_after_the_live_rows(live):
 
     def step(rows):
         return prework_mod.qwen4_verify_step_fused(
-            rows, conv_state, conv_w, q_scale, a_log, dt_bias, state, norm_w, eps,
-            HK, HV, DK, DV,
+            rows,
+            conv_state,
+            conv_w,
+            q_scale,
+            a_log,
+            dt_bias,
+            state,
+            norm_w,
+            eps,
+            HK,
+            HV,
+            DK,
+            DV,
         )
 
     _, _, want_history, want_final, want_out = step(proj[:, :live])

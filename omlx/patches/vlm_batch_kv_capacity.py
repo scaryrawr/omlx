@@ -21,7 +21,6 @@ from mlx_vlm.models.cache import BatchKVCache, KVCache
 
 from .kv_roll import _ladder_capacity, _roll_logical_prefix
 
-
 # A batch bank regrow copies every row, so batch banks keep twice the spare.
 # At long context that spare covers several agent turns.
 _BANK_FRACTION = 8

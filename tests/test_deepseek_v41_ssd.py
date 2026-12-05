@@ -150,7 +150,9 @@ def test_real_ssd_reopen_full_and_partial_prefix(
     store = BoundarySnapshotSSDStore(tmp_path / "boundary")
     try:
         prefix = open_prefix(ssd)
-        assert not prefix._gdn_split_layout_supported(["DeepseekV41Cache"] * len(model.layers))
+        assert not prefix._gdn_split_layout_supported(
+            ["DeepseekV41Cache"] * len(model.layers)
+        )
         for end in range(block_size, 13, block_size):
             following = block_size if decoder_replay == "skip" and end < 12 else 0
             mx.eval(
@@ -282,12 +284,18 @@ def test_ced_rebuilds_only_the_missing_block(tmp_path, monkeypatch):
             calls.append(ids.shape[1])
             return forward(self, ids, *args, **kwargs)
 
+        def finish(state, ids, n, length):
+            if length:
+                model._omlx_prefill(mx.array([ids[n:-1]]), cache=state)
+            return model(mx.array([[ids[-1]]]), cache=state)
+
         monkeypatch.setattr(LanguageModel, "_forward", observe)
+        budget = []
         for n in (24, 48, 72):
             for length in (0, 5, 10):
                 ids = tokens[:n] + [6] * length + [41]
                 table, _ = prefix.fetch_cache(f"{n}-{length}", ids)
-                budget = []
+                budget.clear()
                 restored = prefix.reconstruct_cache(
                     table,
                     prompt_tokens=ids,
@@ -297,14 +305,11 @@ def test_ced_rebuilds_only_the_missing_block(tmp_path, monkeypatch):
                 for start in range(0, n, 12):
                     advance(fresh, start)
 
-                def finish(state):
-                    if length:
-                        model._omlx_prefill(mx.array([ids[n:-1]]), cache=state)
-                    return model(mx.array([[ids[-1]]]), cache=state)
-
-                expected = finish(fresh)
+                expected = finish(fresh, ids, n, length)
                 calls.clear()
-                np.testing.assert_array_equal(finish(restored), expected)
+                np.testing.assert_array_equal(
+                    finish(restored, ids, n, length), expected
+                )
                 expected_calls = [(12, n - 24), (12, n - 12)] if length < 10 else []
                 assert budget == expected_calls
                 assert calls.count(12) == len(expected_calls)

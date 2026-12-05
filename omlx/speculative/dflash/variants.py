@@ -131,7 +131,9 @@ def load_mask_embedding(path: Path, hidden_size: int) -> mx.array:
         values = tensors.get("mask_embedding")
         if values is None:
             if len(tensors) != 1:
-                raise ValueError(f"{path} must hold a single tensor or 'mask_embedding'")
+                raise ValueError(
+                    f"{path} must hold a single tensor or 'mask_embedding'"
+                )
             values = next(iter(tensors.values()))
         if values.size != int(hidden_size):
             raise ValueError(

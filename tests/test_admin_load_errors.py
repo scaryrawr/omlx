@@ -13,7 +13,7 @@ import pytest
 from fastapi import HTTPException
 
 import omlx.admin.routes as admin_routes
-import omlx.server  # noqa: F401 — ensure server module is imported first
+import omlx.server
 from omlx.engine_pool import EngineEntry, EnginePool
 from omlx.exceptions import (
     EnginePoolError,

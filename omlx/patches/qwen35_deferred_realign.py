@@ -192,9 +192,8 @@ def _wrap_class(cls) -> None:
         self._right_padding = None
         prior = self.__dict__.get(TAIL) or [0] * len(pending)
         self.__dict__[TAIL] = [a + b for a, b in zip(prior, pending)]
-        if (
-            max(self.__dict__[TAIL]) > _MAX_TAIL
-            and not self.__dict__.get(UNBOUNDED_TAIL)
+        if max(self.__dict__[TAIL]) > _MAX_TAIL and not self.__dict__.get(
+            UNBOUNDED_TAIL
         ):
             realign(self)
 

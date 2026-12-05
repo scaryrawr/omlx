@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 import gc
 import hashlib
 import importlib
@@ -34,19 +35,20 @@ from omlx.oqh.trellis import (  # noqa: E402
     fold_shared,
     install,
 )
-from omlx.patches import live_rows, mlx_lm_mtp  # noqa: E402
+from omlx.patches import live_rows, mlx_lm_mtp, mlx_vlm_qwen4_exp_compat  # noqa: E402
 from omlx.patches.deepseek_v41.loading import load as load_v41  # noqa: E402
 from omlx.patches.deepseek_v41.oq import quantize as quantize_v41  # noqa: E402
 from omlx.patches.deepseek_v41.sharding import ShardWriter  # noqa: E402
 from omlx.patches.flint_decode import apply_flint_decode_patch  # noqa: E402
 from omlx.patches.hy_v4 import verify_dispatch  # noqa: E402
 from omlx.patches.mlx_lm_mtp import cache_rollback  # noqa: E402
+from omlx.patches.mlx_vlm_glm5_next_compat import (  # noqa: E402
+    decode_kernels as glm_kernels,
+)
+from omlx.patches.mlx_vlm_mtp import glm5_next_vlm_runtime  # noqa: E402
 from omlx.patches.mlx_vlm_qwen4_exp_compat import (  # noqa: E402
     apply_mlx_vlm_qwen4_exp_compat_patch,
     configure_qwen4_exp_runtime,
-)
-from omlx.patches.mlx_vlm_glm5_next_compat import (  # noqa: E402
-    decode_kernels as glm_kernels,
 )
 from omlx.patches.moe_expert_offload import (  # noqa: E402
     apply_moe_expert_offload,
@@ -58,7 +60,6 @@ from omlx.patches.qwen35_moe_router import (  # noqa: E402
     router_gemv,
     softmax_topk_row,
 )
-from omlx.patches.mlx_vlm_mtp import glm5_next_vlm_runtime  # noqa: E402
 from omlx.patches.qwen35_verify_qmm import (  # noqa: E402
     apply_verify_qmm_patch,
     set_verify_qmm_armed,
@@ -73,6 +74,17 @@ from tests.test_mlx_vlm_glm5_next_compat import (  # noqa: E402
 from tests.test_oq import _flint_checkpoint, _flint_config  # noqa: E402
 
 pytestmark = pytest.mark.skipif(not fast.has_native(), reason="oQh kernels not built")
+
+
+@pytest.fixture(autouse=True)
+def _restore_qwen4_runtime(monkeypatch):
+    mlx_vlm_qwen4_exp_compat.apply_mlx_vlm_qwen4_exp_compat_patch()
+    language = importlib.import_module("mlx_vlm.models.qwen4_exp.language")
+    monkeypatch.setattr(
+        language, "_PLE_RUNTIME_MODEL_PATH", language._PLE_RUNTIME_MODEL_PATH
+    )
+    monkeypatch.setattr(language, "_PLE_RUNTIME_MODE", language._PLE_RUNTIME_MODE)
+    monkeypatch.setattr(language, "_MTP_RUNTIME", language._MTP_RUNTIME)
 
 
 def _rel(a, b):
@@ -459,8 +471,9 @@ def test_targets_and_row_parallel_blocks():
         "layers.0.post",
         256,
     )
-    assert targets.QWEN.rotation("model.layers.0.self_attn.q_proj", 5120)[0] == (
-        targets.QWEN.rotation("model.layers.0.self_attn.v_proj", 5120)[0]
+    assert (
+        targets.QWEN.rotation("model.layers.0.self_attn.q_proj", 5120)[0]
+        == (targets.QWEN.rotation("model.layers.0.self_attn.v_proj", 5120)[0])
     )
 
 
@@ -2165,9 +2178,7 @@ _FAMILIES = {
 
 
 @pytest.mark.parametrize("family", sorted(_FAMILIES))
-def test_oqh_build_serves_each_family(
-    tmp_path, monkeypatch, family
-):
+def test_oqh_build_serves_each_family(tmp_path, monkeypatch, family):
     spec = _FAMILIES[family]
     monkeypatch.setattr(mlx_lm_mtp, "_MTP_ACTIVE", mlx_lm_mtp.is_mtp_active())
     if family == "qwen4_exp":
@@ -2254,7 +2265,7 @@ def test_oqh_build_serves_each_family(
     assert text._verify_stack.graphs
 
 
-class _Interrupted(Exception):
+class _InterruptedError(Exception):
     pass
 
 
@@ -2291,11 +2302,11 @@ def test_oqh_build_resumes_from_its_finished_shards(tmp_path, monkeypatch):
 
     def flush_once(self):
         flush(self)
-        raise _Interrupted
+        raise _InterruptedError
 
     out = tmp_path / "resumed"
     monkeypatch.setattr(writer.OqhWriter, "_flush_oqh", flush_once)
-    with pytest.raises(_Interrupted):
+    with pytest.raises(_InterruptedError):
         build(out)
     kept = {
         k.rsplit(".", 1)[0]
