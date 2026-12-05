@@ -259,8 +259,9 @@ def test_glm_adaptive_prefill_config_env_overrides(monkeypatch):
 def test_glm_patch_keeps_vendored_helpers_private():
     glm_moe_dsa = _load_patched_glm_module()
 
-    from omlx.patches.glm_moe_dsa import deepseek_v32 as vendored_deepseek_v32
     from mlx_lm.models import deepseek_v32 as upstream_deepseek_v32
+
+    from omlx.patches.glm_moe_dsa import deepseek_v32 as vendored_deepseek_v32
 
     assert getattr(glm_moe_dsa, "_OMLX_GLM_DSA_OPTIMIZED", False)
     assert sys.modules["mlx_lm.models.glm_moe_dsa"] is glm_moe_dsa
@@ -354,9 +355,7 @@ def test_glm_native_fused_kernels_match_reference(monkeypatch):
     tokens, dims = 8, 64
     for topk in (8, 6):
         x_sorted = mx.random.normal((tokens * topk, 1, dims), dtype=mx.float16)
-        inv_order = mx.array(
-            list(range(tokens * topk - 1, -1, -1)), dtype=mx.uint32
-        )
+        inv_order = mx.array(list(range(tokens * topk - 1, -1, -1)), dtype=mx.uint32)
         scores = mx.softmax(
             mx.random.normal((tokens, topk), dtype=mx.float32),
             axis=-1,
@@ -365,9 +364,7 @@ def test_glm_native_fused_kernels_match_reference(monkeypatch):
         x_ref = mx.squeeze(x_sorted, -2)
         x_ref = mx.take(x_ref, inv_order, axis=0)
         x_ref = mx.reshape(x_ref, scores.shape + (dims,))
-        y_ref = mx.sum(x_ref * mx.expand_dims(scores, -1), axis=-2).astype(
-            mx.float16
-        )
+        y_ref = mx.sum(x_ref * mx.expand_dims(scores, -1), axis=-2).astype(mx.float16)
         mx.eval(y_native, y_ref)
         assert float(mx.max(mx.abs(y_native - y_ref)).item()) == 0.0
 
@@ -398,19 +395,21 @@ def test_glm_native_fused_kernels_match_reference(monkeypatch):
 
     from omlx.patches.glm_moe_dsa.sparse_mla import fused_indexer_scores
 
-    def assert_padded_indexer_scores_match(L, K, offset_view=False):
-        B, H, D = 1, 32, 128
+    def assert_padded_indexer_scores_match(q_length, k_length, offset_view=False):
+        batch, heads, dims = 1, 32, 128
         if offset_view:
-            q_base = mx.random.normal((B, H, L + 2, D), dtype=mx.float16)
-            k_base = mx.random.normal((B, 1, K + 2, D), dtype=mx.float16)
-            w_base = mx.random.normal((B, L + 2, H), dtype=mx.float16)
-            q = q_base[:, :, 1 : L + 1, :]
-            k = k_base[:, :, 1 : K + 1, :]
-            w = w_base[:, 1 : L + 1, :]
+            q_base = mx.random.normal(
+                (batch, heads, q_length + 2, dims), dtype=mx.float16
+            )
+            k_base = mx.random.normal((batch, 1, k_length + 2, dims), dtype=mx.float16)
+            w_base = mx.random.normal((batch, q_length + 2, heads), dtype=mx.float16)
+            q = q_base[:, :, 1 : q_length + 1, :]
+            k = k_base[:, :, 1 : k_length + 1, :]
+            w = w_base[:, 1 : q_length + 1, :]
         else:
-            q = mx.random.normal((B, H, L, D), dtype=mx.float16)
-            k = mx.random.normal((B, 1, K, D), dtype=mx.float16)
-            w = mx.random.normal((B, L, H), dtype=mx.float16)
+            q = mx.random.normal((batch, heads, q_length, dims), dtype=mx.float16)
+            k = mx.random.normal((batch, 1, k_length, dims), dtype=mx.float16)
+            w = mx.random.normal((batch, q_length, heads), dtype=mx.float16)
         y_native = fused_indexer_scores(q, k, w, causal=True)
         head_scores = q @ k.swapaxes(-1, -2)
         y_ref = mx.maximum(head_scores, 0)
@@ -419,8 +418,10 @@ def test_glm_native_fused_kernels_match_reference(monkeypatch):
             axis=1,
             keepdims=True,
         )
-        q_pos = mx.arange(K - L, K, dtype=mx.uint32).reshape(1, 1, L, 1)
-        k_pos = mx.arange(0, K, dtype=mx.uint32).reshape(1, 1, 1, K)
+        q_pos = mx.arange(k_length - q_length, k_length, dtype=mx.uint32).reshape(
+            1, 1, q_length, 1
+        )
+        k_pos = mx.arange(0, k_length, dtype=mx.uint32).reshape(1, 1, 1, k_length)
         y_ref = mx.where(
             k_pos <= q_pos,
             y_ref,
@@ -428,9 +429,7 @@ def test_glm_native_fused_kernels_match_reference(monkeypatch):
         )
         mx.eval(y_native, y_ref)
         valid = mx.isfinite(y_ref)
-        future_finite = mx.sum(
-            mx.where(~valid, mx.isfinite(y_native), mx.array(False))
-        )
+        future_finite = mx.sum(mx.where(~valid, mx.isfinite(y_native), mx.array(False)))
         diff = mx.max(
             mx.where(
                 valid,
@@ -532,9 +531,7 @@ def test_glm_native_fused_kernels_match_reference(monkeypatch):
         axis=3,
     )
     mx.eval(y_native, y_ref)
-    subset_diff = mx.max(
-        mx.abs(y_native.astype(mx.float32) - y_ref.astype(mx.float32))
-    )
+    subset_diff = mx.max(mx.abs(y_native.astype(mx.float32) - y_ref.astype(mx.float32)))
     assert float(subset_diff.item()) <= 0.02
 
     batch, heads, q_len, k_len, latent, pe, topk = 1, 64, 32, 64, 512, 64, 16
@@ -1333,6 +1330,7 @@ def _decode_only_batch_generator(stream) -> SimpleNamespace:
             return ["generation"]
 
     from mlx_lm.generate import BatchCounters
+
     from omlx.patches.glm_moe_dsa.generate_patch import _AdaptivePrefillConfig
 
     return SimpleNamespace(

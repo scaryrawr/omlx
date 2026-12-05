@@ -159,7 +159,7 @@ _D_SOURCE = r"""
         }
         return;
     }
-    if (INJ == 0 || rg != 0) return;
+    if (INJ == 0) return;
     {
         constexpr int PF = hc_pack_factor<BITS_I>();
         constexpr int BP = hc_bytes_per_pack<BITS_I>();
@@ -177,29 +177,31 @@ _D_SOURCE = r"""
         float result[HC] = {0.0f};
         float xv[VPT];
         constexpr int TAIL = SLICE % BLOCK;
-        for (int k = 0; k < SLICE - TAIL; k += BLOCK) {
-            float sum = hc_load_vector<T, VPT, BITS_I>(xp, xv);
-            for (int r = 0; r < HC; ++r) {
-                result[r] += hc_qdot<VPT, BITS_I>(
-                    wp + r * ROW_BYTES, xv,
-                    float(sp[r * GROUPS_I]), float(bp[r * GROUPS_I]), sum);
+        if (rg == 0) {
+            for (int k = 0; k < SLICE - TAIL; k += BLOCK) {
+                float sum = hc_load_vector<T, VPT, BITS_I>(xp, xv);
+                for (int r = 0; r < HC; ++r) {
+                    result[r] += hc_qdot<VPT, BITS_I>(
+                        wp + r * ROW_BYTES, xv,
+                        float(sp[r * GROUPS_I]), float(bp[r * GROUPS_I]), sum);
+                }
+                wp += BLOCK * BP / PF;
+                sp += BLOCK / GS_I;
+                bp += BLOCK / GS_I;
+                xp += BLOCK;
             }
-            wp += BLOCK * BP / PF;
-            sp += BLOCK / GS_I;
-            bp += BLOCK / GS_I;
-            xp += BLOCK;
-        }
-        if (TAIL > 0 && int(lane) * VPT < TAIL) {
-            float sum = hc_load_vector<T, VPT, BITS_I>(xp, xv);
-            for (int r = 0; r < HC; ++r) {
-                result[r] += hc_qdot<VPT, BITS_I>(
-                    wp + r * ROW_BYTES, xv,
-                    float(sp[r * GROUPS_I]), float(bp[r * GROUPS_I]), sum);
+            if (TAIL > 0 && int(lane) * VPT < TAIL) {
+                float sum = hc_load_vector<T, VPT, BITS_I>(xp, xv);
+                for (int r = 0; r < HC; ++r) {
+                    result[r] += hc_qdot<VPT, BITS_I>(
+                        wp + r * ROW_BYTES, xv,
+                        float(sp[r * GROUPS_I]), float(bp[r * GROUPS_I]), sum);
+                }
             }
-        }
-        for (int r = 0; r < HC; ++r) {
-            float v = simd_sum(result[r]);
-            if (lane == 0) part[ks][r] = v;
+            for (int r = 0; r < HC; ++r) {
+                float v = simd_sum(result[r]);
+                if (lane == 0) part[ks][r] = v;
+            }
         }
         threadgroup_barrier(mem_flags::mem_threadgroup);
         if (sg == 0 && lane < HC) {

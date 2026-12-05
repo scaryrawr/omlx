@@ -13,6 +13,7 @@ import contextlib
 import importlib
 import inspect
 import logging
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -48,7 +49,7 @@ def apply_mlx_vlm_minimax_m3_compat_patch() -> bool:
 
         _patch_utils(vlm_utils)
         _patch_prompt_utils(prompt_utils)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         logger.debug("MiniMax M3 mlx-vlm compat patch failed: %s", exc)
         return False
 
@@ -81,6 +82,26 @@ def _append_package_path(package: Any, path: Path) -> None:
 
 
 def _import_vendor_modules() -> None:
+    for package_name in (
+        "mlx_vlm.models.minimax_m3",
+        "mlx_vlm.models.minimax_m3_vl",
+        "mlx_vlm.tools.parsers.minimax_m3",
+    ):
+        package = sys.modules.get(package_name)
+        if package is None or Path(package.__file__).resolve().is_relative_to(
+            _VENDOR_MLX_VLM
+        ):
+            continue
+        # Discovery can import upstream before the vendor search path is installed.
+        for name in tuple(sys.modules):
+            if name == package_name or name.startswith(f"{package_name}."):
+                del sys.modules[name]
+        parent_name, name = package_name.rsplit(".", 1)
+        parent = sys.modules[parent_name]
+        if hasattr(parent, name):
+            delattr(parent, name)
+    importlib.invalidate_caches()
+
     # Importing the processor module installs mlx-vlm's AutoProcessor hook for
     # minimax_m3_vl via install_auto_processor_patch().
     for module_name in (
@@ -119,9 +140,7 @@ def _patch_get_model_and_args(vlm_utils: Any) -> None:
         return
 
     def patched_get_model_and_args(config: dict, model_path=None):
-        raw_model_type = (
-            config.get("model_type") if isinstance(config, dict) else None
-        )
+        raw_model_type = config.get("model_type") if isinstance(config, dict) else None
         if raw_model_type == "minimax_m3_vl":
             module, model_type = original(config, model_path=model_path)
             if model_type != "minimax_m3_vl":
@@ -175,8 +194,7 @@ def _patch_process_inputs(vlm_utils: Any) -> None:
         process_method = getattr(processor, "process", processor)
         parameters = inspect.signature(process_method).parameters
         accepts_kwargs = any(
-            param.kind == inspect.Parameter.VAR_KEYWORD
-            for param in parameters.values()
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in parameters.values()
         )
 
         args = {
@@ -266,7 +284,7 @@ def _patch_load_config_and_model(vlm_utils: Any) -> None:
             load_kwargs.pop("strict", None)
             config = vlm_utils.load_config(model_path, **load_kwargs)
             ignored_layers = _quantization_ignored_layers(config)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             logger.debug("Could not inspect quantization ignored_layers: %s", exc)
 
         with _ignored_layers_context(ignored_layers):
@@ -387,7 +405,9 @@ def _patch_nn_quantize_for_ignored_layers() -> None:
 
 
 def _is_ignored_layer(path: str, ignored_layers: tuple[str, ...]) -> bool:
-    return any(path == layer or path.startswith(f"{layer}.") for layer in ignored_layers)
+    return any(
+        path == layer or path.startswith(f"{layer}.") for layer in ignored_layers
+    )
 
 
 @contextlib.contextmanager

@@ -12,6 +12,7 @@ from typing import Annotated, Any, Literal, get_args
 
 from pydantic import BaseModel, ConfigDict, Discriminator, Field, Tag, model_validator
 
+from omlx.api.media_options import MultimodalProcessorOptions
 from omlx.api.shared_models import IDPrefix, generate_id
 
 # =============================================================================
@@ -31,7 +32,9 @@ class ContentBlockImage(BaseModel):
     """Image content block with source data."""
 
     type: Literal["image"] = "image"
-    source: dict[str, Any]  # {"type": "base64"|"url", "media_type": "...", "data"|"url": "..."}
+    source: dict[
+        str, Any
+    ]  # {"type": "base64"|"url", "media_type": "...", "data"|"url": "..."}
 
 
 class ContentBlockToolUse(BaseModel):
@@ -65,7 +68,9 @@ class ContentBlockDocument(BaseModel):
     """Document content block (PDF, plain text)."""
 
     type: Literal["document"] = "document"
-    source: dict[str, Any]  # {"type": "base64", "media_type": "application/pdf", "data": "..."}
+    source: dict[
+        str, Any
+    ]  # {"type": "base64", "media_type": "application/pdf", "data": "..."}
     title: str | None = None
     context: str | None = None
     citations: dict[str, Any] | None = None
@@ -218,6 +223,7 @@ class OutputConfig(BaseModel):
     """Output options sent in the Anthropic ``output_config`` field."""
 
     effort: str | int | float | None = None
+    format: dict[str, Any] | None = None
 
 
 # =============================================================================
@@ -244,6 +250,7 @@ class MessagesRequest(BaseModel):
     output_config: OutputConfig | None = None
     # Chat template kwargs (e.g. enable_thinking, reasoning_effort)
     chat_template_kwargs: dict[str, Any] | None = None
+    mm_processor_kwargs: MultimodalProcessorOptions | None = None
 
 
 # =============================================================================
@@ -261,6 +268,7 @@ class TokenCountRequest(BaseModel):
     tool_choice: ToolChoice | dict[str, Any] | None = None
     thinking: ThinkingConfig | None = None
     output_config: OutputConfig | None = None
+    mm_processor_kwargs: MultimodalProcessorOptions | None = None
 
 
 class TokenCountResponse(BaseModel):
@@ -291,7 +299,9 @@ class MessagesResponse(BaseModel):
     role: Literal["assistant"] = "assistant"
     model: str
     content: list[ContentBlockText | ContentBlockToolUse | ContentBlockThinking]
-    stop_reason: Literal["end_turn", "max_tokens", "stop_sequence", "tool_use"] | None = None
+    stop_reason: (
+        Literal["end_turn", "max_tokens", "stop_sequence", "tool_use"] | None
+    ) = None
     stop_sequence: str | None = None
     usage: AnthropicUsage = Field(default_factory=AnthropicUsage)
 

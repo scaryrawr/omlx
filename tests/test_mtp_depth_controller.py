@@ -176,7 +176,11 @@ def test_stale_lock_is_broken_by_repeated_probes():
     c._warmup = []
     c.cur = 2
     c.p = [0.8, 0.3]
-    c.t = {0: 8.0, 1: 11.0, 2: 12.0}  # baseline measured, not competitive here  # stale-high t[1] hides depth 1's advantage
+    c.t = {
+        0: 8.0,
+        1: 11.0,
+        2: 12.0,
+    }  # baseline measured, not competitive here  # stale-high t[1] hides depth 1's advantage
     c.t_age = {0: 0.0, 1: 0.0, 2: 0.0}
     assert c._best() == 2  # locked on the stale estimate
     # Drive real cycles: depth 2 truly costs 12ms, depth 1 truly costs 10ms.
@@ -384,7 +388,6 @@ def test_high_accept_workload_never_parks():
     zero_share = sum(1 for d in picks[20:] if d == 0) / len(picks[20:])
     assert zero_share < 0.2
     assert c._best() >= 1
-
 
 
 def test_losing_speculation_builds_exit_streak():
