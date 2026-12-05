@@ -176,7 +176,11 @@ def test_stale_lock_is_broken_by_repeated_probes():
     c._warmup = []
     c.cur = 2
     c.p = [0.8, 0.3]
-    c.t = {0: 8.0, 1: 11.0, 2: 12.0}  # baseline measured, not competitive here  # stale-high t[1] hides depth 1's advantage
+    c.t = {
+        0: 8.0,
+        1: 11.0,
+        2: 12.0,
+    }  # baseline measured, not competitive here  # stale-high t[1] hides depth 1's advantage
     c.t_age = {0: 0.0, 1: 0.0, 2: 0.0}
     assert c._best() == 2  # locked on the stale estimate
     # Drive real cycles: depth 2 truly costs 12ms, depth 1 truly costs 10ms.
@@ -384,7 +388,6 @@ def test_high_accept_workload_never_parks():
     zero_share = sum(1 for d in picks[20:] if d == 0) / len(picks[20:])
     assert zero_share < 0.2
     assert c._best() >= 1
-
 
 
 def test_losing_speculation_builds_exit_streak():
@@ -880,7 +883,9 @@ def test_wide_read_block_follows_accepted_drafts_and_deep_costs():
         cheap.note(15, 1)
     assert not cheap.wide_block
     unmeasured = ConfidenceSizer(SizerStats(), 15, 7, greedy=True, reads=True)
-    elsewhere = ConfidenceSizer(costly.stats, 15, 7, greedy=True, context=40000, reads=True)
+    elsewhere = ConfidenceSizer(
+        costly.stats, 15, 7, greedy=True, context=40000, reads=True
+    )
     for _ in range(12):
         unmeasured.note(7, 7)
         elsewhere.note(7, 7)
@@ -905,7 +910,9 @@ def test_reading_stops_where_measured_cycles_leave_no_room():
     assert not reader(32.0, max_depth=7).reading(7)
     unmeasured = ConfidenceSizer(SizerStats(), 15, 7, greedy=True, reads=True)
     assert unmeasured.reading(7)
-    elsewhere = ConfidenceSizer(flat.stats, 15, 7, greedy=True, context=40000, reads=True)
+    elsewhere = ConfidenceSizer(
+        flat.stats, 15, 7, greedy=True, context=40000, reads=True
+    )
     assert not elsewhere.reading(7)
     for _ in range(12):
         steep.note(1, 0)
@@ -940,5 +947,7 @@ def test_a_reader_measures_shallow_depths_until_room_is_known():
     assert sizer.choose(sure) == 1
     cycles[1] = [30.0, sizer.READ_ROOM_SAMPLES]
     assert sizer.choose(sure) > 2
-    elsewhere = ConfidenceSizer(sizer.stats, 15, 7, greedy=True, context=40000, reads=True)
+    elsewhere = ConfidenceSizer(
+        sizer.stats, 15, 7, greedy=True, context=40000, reads=True
+    )
     assert elsewhere.choose(sure) > 2
