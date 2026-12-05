@@ -2543,5 +2543,11 @@
   "chat.video.refresh": "Check status",
   "chat.video.download": "Download MP4",
   "chat.video.refresh_error": "Could not check video status.",
-  "chat.video.download_error": "Could not download the video."
+  "chat.video.download_error": "Could not download the video.",
+  "models.oq.engram_precision": "Engram table precision",
+  "models.oq.engramPrecisionAuto": "Auto",
+  "models.oq.engramPrecisionAutoBits": "Auto ({bits}-bit)",
+  "models.oq.engramPrecisionHelp": "Applies only to Engram and N-gram PLE tables. Auto uses the existing oQ policy.",
+  "models.oq.engramPrecision8": "8-bit",
+  "models.oq.engramPrecision16": "16-bit"
 }

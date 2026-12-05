@@ -2543,5 +2543,11 @@
   "chat.video.refresh": "Controlla lo stato",
   "chat.video.download": "Scarica MP4",
   "chat.video.refresh_error": "Impossibile controllare lo stato del video.",
-  "chat.video.download_error": "Impossibile scaricare il video."
+  "chat.video.download_error": "Impossibile scaricare il video.",
+  "models.oq.engram_precision": "Precisione della tabella Engram",
+  "models.oq.engramPrecisionAuto": "Automatico",
+  "models.oq.engramPrecisionAutoBits": "Automatico ({bits} bit)",
+  "models.oq.engramPrecisionHelp": "Si applica solo alle tabelle Engram e PLE n-gram. La modalità automatica segue le regole attuali di oQ.",
+  "models.oq.engramPrecision8": "8 bit",
+  "models.oq.engramPrecision16": "16 bit"
 }

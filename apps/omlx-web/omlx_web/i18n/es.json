@@ -2543,5 +2543,11 @@
   "chat.video.refresh": "Consultar estado",
   "chat.video.download": "Descargar MP4",
   "chat.video.refresh_error": "No se pudo consultar el estado del vídeo.",
-  "chat.video.download_error": "No se pudo descargar el vídeo."
+  "chat.video.download_error": "No se pudo descargar el vídeo.",
+  "models.oq.engram_precision": "Precisión de la tabla Engram",
+  "models.oq.engramPrecisionAuto": "Automático",
+  "models.oq.engramPrecisionAutoBits": "Automático ({bits} bits)",
+  "models.oq.engramPrecisionHelp": "Solo se aplica a las tablas Engram y PLE de n-gramas. La opción automática sigue las reglas actuales de oQ.",
+  "models.oq.engramPrecision8": "8 bits",
+  "models.oq.engramPrecision16": "16 bits"
 }

@@ -2543,5 +2543,11 @@
   "chat.video.refresh": "상태 확인",
   "chat.video.download": "MP4 다운로드",
   "chat.video.refresh_error": "동영상 상태를 확인할 수 없습니다.",
-  "chat.video.download_error": "동영상을 다운로드할 수 없습니다."
+  "chat.video.download_error": "동영상을 다운로드할 수 없습니다.",
+  "models.oq.engram_precision": "Engram 테이블 정밀도",
+  "models.oq.engramPrecisionAuto": "자동",
+  "models.oq.engramPrecisionAutoBits": "자동 ({bits}비트)",
+  "models.oq.engramPrecisionHelp": "Engram 및 N-gram PLE 테이블에만 적용됩니다. 자동은 기존 oQ 규칙을 따릅니다.",
+  "models.oq.engramPrecision8": "8비트",
+  "models.oq.engramPrecision16": "16비트"
 }

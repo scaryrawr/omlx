@@ -2543,5 +2543,11 @@
   "chat.video.refresh": "Zkontrolovat stav",
   "chat.video.download": "Stáhnout MP4",
   "chat.video.refresh_error": "Stav videa se nepodařilo zjistit.",
-  "chat.video.download_error": "Video se nepodařilo stáhnout."
+  "chat.video.download_error": "Video se nepodařilo stáhnout.",
+  "models.oq.engram_precision": "Přesnost tabulky Engram",
+  "models.oq.engramPrecisionAuto": "Automaticky",
+  "models.oq.engramPrecisionAutoBits": "Automaticky ({bits} bitů)",
+  "models.oq.engramPrecisionHelp": "Platí pouze pro tabulky Engram a N-gram PLE. Automatická volba se řídí stávajícími pravidly oQ.",
+  "models.oq.engramPrecision8": "8 bitů",
+  "models.oq.engramPrecision16": "16 bitů"
 }

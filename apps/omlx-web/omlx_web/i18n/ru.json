@@ -2543,5 +2543,11 @@
   "chat.video.refresh": "Проверить статус",
   "chat.video.download": "Скачать MP4",
   "chat.video.refresh_error": "Не удалось проверить статус видео.",
-  "chat.video.download_error": "Не удалось скачать видео."
+  "chat.video.download_error": "Не удалось скачать видео.",
+  "models.oq.engram_precision": "Точность таблицы Engram",
+  "models.oq.engramPrecisionAuto": "Авто",
+  "models.oq.engramPrecisionAutoBits": "Авто ({bits} бит)",
+  "models.oq.engramPrecisionHelp": "Применяется только к таблицам Engram и N-грамм PLE. Режим «Авто» использует действующие правила oQ.",
+  "models.oq.engramPrecision8": "8 бит",
+  "models.oq.engramPrecision16": "16 бит"
 }
