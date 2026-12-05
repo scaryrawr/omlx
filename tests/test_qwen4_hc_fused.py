@@ -83,7 +83,9 @@ def _trellis_linear(rng, n, k, isign=None, gain=1.0):
     rot = min(k & -k, 4096)
     tensors = {
         "tq_words": bits(n, k * codes.SPEC["t6"]["W"] // 256),
-        "tq_rscale": (rng.uniform(0.8, 1.2, n) * gain / (60 * k**0.5)).astype(np.float32),
+        "tq_rscale": (rng.uniform(0.8, 1.2, n) * gain / (60 * k**0.5)).astype(
+            np.float32
+        ),
         "tq_isign": bits(k // rot, rot // 32) if isign is None else isign,
         "tq_osign": bits(n // 128, 4),
     }
@@ -137,6 +139,60 @@ def test_fused_matches_canonical_path(bits, rows, use_combine, group_size, dtype
         rows,
         use_combine,
     )
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_inject_reduction_barrier_includes_every_simdgroup():
+    module = _module(6)
+    down = module.input_mix_weight_down
+    inject = module.block_inject_weight
+    barrier = "threadgroup_barrier(mem_flags::mem_threadgroup);"
+    source = hc_fused._D_SOURCE.replace(
+        barrier,
+        "if (lane == 0) arrived[tg * 8 + sg] = 1;\n" + barrier,
+    )
+    _, _, arrived = mx.fast.metal_kernel(
+        name="test_hc_down_barrier_participation",
+        input_names=[
+            "xn",
+            "down_w",
+            "down_s",
+            "down_b",
+            "inject_w",
+            "inject_s",
+            "inject_b",
+        ],
+        output_names=["act", "inj", "arrived"],
+        header=hc_fused._HEADER,
+        source=source,
+    )(
+        inputs=[
+            mx.ones((1, WIDTH), dtype=mx.bfloat16),
+            down.weight,
+            down.scales,
+            down.biases,
+            inject.weight,
+            inject.scales,
+            inject.biases,
+        ],
+        template=[
+            ("T", mx.bfloat16),
+            ("BITS_D", 6),
+            ("BITS_I", 6),
+            ("GS_D", 64),
+            ("GS_I", 64),
+            ("K", WIDTH),
+            ("R", LOWRANK),
+            ("HC", HC),
+            ("INJ", 1),
+        ],
+        grid=(32, 8 * (LOWRANK // 8 + 1), 1),
+        threadgroup=(32, 8, 1),
+        output_shapes=[(1, LOWRANK), (1, HC), (LOWRANK // 8 + 1, 8)],
+        output_dtypes=[mx.bfloat16, mx.bfloat16, mx.int32],
+        init_value=0,
+    )
+    assert arrived[-1].tolist() == [1] * 8
 
 
 # Sizes the checkpoint never has, chosen so every kernel sees a partial final block:
@@ -207,9 +263,7 @@ def test_fused_norm_is_bit_identical_to_rms_norm(hidden):
         threadgroup=(256, 1, 1),
         output_shapes=[(4, width)],
         output_dtypes=[mx.bfloat16],
-    )[
-        0
-    ]
+    )[0]
     expected = module.hc_norm(x).reshape(4, width)
     mx.eval(normed, expected)
     assert mx.array_equal(normed.view(mx.uint16), expected.view(mx.uint16)).item()
@@ -291,9 +345,9 @@ def test_dense_two_launch_qwen4_35b_matches_canonical_bits(
     for name in ("input_mix_weight_down", "input_mix_weight_up", "block_inject_weight"):
         if name in module:
             w = module[name].weight
-            module[name].weight = (mx.random.normal(w.shape) * (w.shape[1] ** -0.5)).astype(
-                dtype
-            )
+            module[name].weight = (
+                mx.random.normal(w.shape) * (w.shape[1] ** -0.5)
+            ).astype(dtype)
     module.hc_norm.weight = (mx.random.normal((width,)) * 0.1).astype(dtype)
     rows = 4
     x = (mx.random.normal((1, rows, width)) * 0.5).astype(dtype)
@@ -322,7 +376,9 @@ def test_dense_two_launch_qwen4_35b_matches_canonical_bits(
         for got, dec, v1, ref in zip(
             verify, decode[r], v1_decode[r], canonical[r], strict=True
         ):
-            assert mx.array_equal(got[:, r : r + 1].view(mx.uint16), dec.view(mx.uint16)).item()
+            assert mx.array_equal(
+                got[:, r : r + 1].view(mx.uint16), dec.view(mx.uint16)
+            ).item()
             assert mx.array_equal(dec.view(mx.uint16), v1.view(mx.uint16)).item()
             if dtype == mx.bfloat16:
                 assert mx.array_equal(dec.view(mx.uint16), ref.view(mx.uint16)).item()
@@ -742,7 +798,9 @@ def test_prefill_tail_inject_keeps_reference_bits(bits, group_size):
     )
     mx.eval(expected, actual)
     for observed, reference in zip(actual, expected):
-        assert mx.array_equal(observed.view(mx.uint16), reference.view(mx.uint16)).item()
+        assert mx.array_equal(
+            observed.view(mx.uint16), reference.view(mx.uint16)
+        ).item()
 
 
 def test_prefill_activation_rounds_like_eager_ops():
@@ -750,12 +808,24 @@ def test_prefill_activation_rounds_like_eager_ops():
 
     mx.random.seed(5)
     special = mx.array(
-        [0.0, -0.0, 1e-40, -1e-40, 3e38, -3e38, float("inf"), -float("inf"), float("nan")]
+        [
+            0.0,
+            -0.0,
+            1e-40,
+            -1e-40,
+            3e38,
+            -3e38,
+            float("inf"),
+            -float("inf"),
+            float("nan"),
+        ]
     )
     for scale in (1e-38, 1e-3, 1.0, 40.0, 1e5):
-        y = mx.concatenate([mx.random.normal((4096,)) * scale, special]).astype(
-            mx.bfloat16
-        ).reshape(1, -1, 1)
+        y = (
+            mx.concatenate([mx.random.normal((4096,)) * scale, special])
+            .astype(mx.bfloat16)
+            .reshape(1, -1, 1)
+        )
         expected = nn.silu(y / HC)
         actual = hc_fused._act(HC)(y)
         mx.eval(expected, actual)
@@ -845,7 +915,9 @@ def test_module_routes_prefill_rows_through_the_prefill_path(monkeypatch):
     module = _module(4)
     x = mx.zeros((1, 64, WIDTH), dtype=mx.bfloat16)
     calls = []
-    monkeypatch.setattr(hc_fused, "prefill_forward", lambda m, h: calls.append(h.shape) or "prefill")
+    monkeypatch.setattr(
+        hc_fused, "prefill_forward", lambda m, h: calls.append(h.shape) or "prefill"
+    )
     assert module(x) == "prefill"
     assert calls == [(1, 64, WIDTH)]
     assert module(x, target_verify=True) != "prefill"
@@ -911,6 +983,7 @@ def test_fused_rows_match_independent_singletons(bits, batch, length, group_size
     assert mx.array_equal(actual, expected).item()
     assert mx.array_equal(actual_injection, expected_injection).item()
 
+
 needs_metal = pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
 needs_nax = pytest.mark.skipif(
     not (mx.metal.is_available() and is_nax_available()),
@@ -944,8 +1017,9 @@ def _deferred_model():
         model,
         group_size=64,
         bits=4,
-        class_predicate=lambda path, module: isinstance(module, nn.Linear)
-        and "hyper_connection" in path,
+        class_predicate=lambda path, module: (
+            isinstance(module, nn.Linear) and "hyper_connection" in path
+        ),
     )
     # Checkpoint-like quantization statistics.
     for _, module in model.named_modules():
@@ -1040,7 +1114,9 @@ def _spies(monkeypatch):
 
 
 @needs_nax
-@pytest.mark.parametrize("bits", [(4, 4, 4), (5, 5, 5), (6, 6, 6), (8, 8, 8), (4, 6, 5)])
+@pytest.mark.parametrize(
+    "bits", [(4, 4, 4), (5, 5, 5), (6, 6, 6), (8, 8, 8), (4, 6, 5)]
+)
 @pytest.mark.parametrize("rows", [65, 3265, 4133])
 @pytest.mark.parametrize("write", [False, True])
 def test_prefill_is_bit_identical_to_mlx_path(monkeypatch, bits, rows, write):
@@ -1230,7 +1306,9 @@ def test_dense_nax_prefill_is_bit_identical_to_mlx_path(
 
     hidden, lowrank = 2048, 256
     width = HC * hidden
-    mx.random.seed(20261205 + rows + int(use_combine) + int(write) + int(dtype == mx.float16))
+    mx.random.seed(
+        20261205 + rows + int(use_combine) + int(write) + int(dtype == mx.float16)
+    )
     cfg = SimpleNamespace(
         hidden_size=hidden,
         hc_count=HC,
@@ -1265,9 +1343,7 @@ def test_dense_nax_prefill_is_bit_identical_to_mlx_path(
     assert len(out_list) == len(ref_list)
     for observed, expected in zip(out_list, ref_list, strict=True):
         assert observed.dtype == expected.dtype == dtype
-        assert mx.array_equal(
-            observed.view(mx.uint16), expected.view(mx.uint16)
-        ).item()
+        assert mx.array_equal(observed.view(mx.uint16), expected.view(mx.uint16)).item()
 
 
 @needs_nax
@@ -1300,10 +1376,9 @@ def test_dense_nax_prefill_probe_falls_back_on_mismatch(monkeypatch):
     out = hc_fused.dense_forward(module, hyper)
     mx.eval(reference, out)
     for observed, expected in zip(out, reference, strict=True):
-        assert mx.array_equal(
-            observed.view(mx.uint16), expected.view(mx.uint16)
-        ).item()
+        assert mx.array_equal(observed.view(mx.uint16), expected.view(mx.uint16)).item()
     assert hc_fused._NAX_BROKEN
+
 
 def _decode_both_ways(hc_fused, monkeypatch, module, hyper, write):
     """fused_forward outputs from the three-launch and the two-launch decode kernels.
@@ -1368,7 +1443,9 @@ def test_two_launch_decode_keeps_three_launch_bits(
         branch = mx.random.normal((1, rows, HIDDEN)).astype(mx.bfloat16)
         gate = (2 * mx.sigmoid(mx.random.normal((1, rows, HC)))).astype(mx.bfloat16)
         for write in (None, (branch, gate)):
-            _assert_same_bits(_decode_both_ways(hc_fused, monkeypatch, module, hyper, write))
+            _assert_same_bits(
+                _decode_both_ways(hc_fused, monkeypatch, module, hyper, write)
+            )
 
 
 # 64: every down block is a partial tail; 768/1152/1344: partial final down, inject
@@ -1399,7 +1476,9 @@ def test_two_launch_decode_keeps_bits_with_partial_blocks(
         branch = mx.random.normal((1, rows, hidden)).astype(mx.bfloat16)
         gate = (2 * mx.sigmoid(mx.random.normal((1, rows, HC)))).astype(mx.bfloat16)
         for write in (None, (branch, gate)):
-            _assert_same_bits(_decode_both_ways(hc_fused, monkeypatch, module, hyper, write))
+            _assert_same_bits(
+                _decode_both_ways(hc_fused, monkeypatch, module, hyper, write)
+            )
 
 
 # Norm/down threadgroup (g, ks) stores strip g of stream ks, so a stream needs no
@@ -1485,7 +1564,17 @@ def test_two_launch_decode_keeps_three_launch_fp32_sums(
     rps = hc_fused._down_rps(rows)
     new_tots = mx.fast.metal_kernel(
         name="test_hc_norm_down_sums",
-        input_names=["x", "w", "eps", "down_w", "down_s", "down_b", "inject_w", "inject_s", "inject_b"],
+        input_names=[
+            "x",
+            "w",
+            "eps",
+            "down_w",
+            "down_s",
+            "down_b",
+            "inject_w",
+            "inject_s",
+            "inject_b",
+        ],
         output_names=["xn", "parts", "tots"],
         header=hc_fused._V2_HEADER,
         source=_probe(
@@ -1494,7 +1583,15 @@ def test_two_launch_decode_keeps_three_launch_fp32_sums(
             _NDN_INV + "    if (t == 0 && g == 0) tots[(size_t)row * HC + s] = tot;\n",
         ),
     )(
-        inputs=[*norm_inputs, down.weight, down.scales, down.biases, inject.weight, inject.scales, inject.biases],
+        inputs=[
+            *norm_inputs,
+            down.weight,
+            down.scales,
+            down.biases,
+            inject.weight,
+            inject.scales,
+            inject.biases,
+        ],
         template=[
             ("T", mx.bfloat16),
             ("BITS_D", bits),
@@ -1542,7 +1639,15 @@ def test_two_launch_decode_keeps_three_launch_fp32_sums(
         inject.scales,
         inject.biases,
     ]
-    down_names = ["xn", "down_w", "down_s", "down_b", "inject_w", "inject_s", "inject_b"]
+    down_names = [
+        "xn",
+        "down_w",
+        "down_s",
+        "down_b",
+        "inject_w",
+        "inject_s",
+        "inject_b",
+    ]
     down_launch = dict(
         template=[
             ("T", mx.bfloat16),
@@ -1761,9 +1866,11 @@ def _stack(seed: int):
                 module,
                 group_size=64,
                 bits=bits,
-                class_predicate=lambda path, m, prefix=prefix: isinstance(m, nn.Linear)
-                and path.startswith(prefix)
-                and "hyper_connection" in path,
+                class_predicate=lambda path, m, prefix=prefix: (
+                    isinstance(m, nn.Linear)
+                    and path.startswith(prefix)
+                    and "hyper_connection" in path
+                ),
             )
         mx.eval(module.parameters())
     return model, head

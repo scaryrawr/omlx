@@ -766,9 +766,8 @@ def _trim_kv_rows(kv, extra) -> None:
     kv._idx -= common
     kv.offset = kv.offset - mx.array(extra, dtype=kv.offset.dtype)
     kv.__dict__[deferred.TAIL] = [end - common for end in ends]
-    if (
-        max(ends) - common > deferred._MAX_TAIL
-        and not kv.__dict__.get(deferred.UNBOUNDED_TAIL)
+    if max(ends) - common > deferred._MAX_TAIL and not kv.__dict__.get(
+        deferred.UNBOUNDED_TAIL
     ):
         deferred.realign(kv)
 
@@ -1548,7 +1547,9 @@ class Model(nn.Module):
         thinking = None
         if self.model._caches_thinking_flags:
             before = cache[-1][0] if cache is not None else None
-            thinking = loopcd.thinking_flags(inputs, False if before is None else before)
+            thinking = loopcd.thinking_flags(
+                inputs, False if before is None else before
+            )
             if cache is not None:
                 cache[-1][0] = thinking[:, -1:]
                 cache[-1]._omlx_verify_xp = thinking

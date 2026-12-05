@@ -101,7 +101,9 @@ def _swap_trellis(model, values) -> set[str]:
     for name in experts:
         module = model
         for part in name.split("."):
-            module = module[int(part)] if isinstance(module, list) else getattr(module, part)
+            module = (
+                module[int(part)] if isinstance(module, list) else getattr(module, part)
+            )
         set_module(model, name, TrellisExperts(module, name, values))
     owned = {f"{e}.{p}" for e in experts for p in ("gate_up_proj", "down_proj")}
     for name in paths - owned:
@@ -196,7 +198,9 @@ def load(
     if ced_prefill:
         if config.ced_layout_supported():
             config.ced_prefill = True
-            logger.info("DeepSeek V4.1 CED prefill enabled: decoder tail %d", config.window_size)
+            logger.info(
+                "DeepSeek V4.1 CED prefill enabled: decoder tail %d", config.window_size
+            )
         else:
             config.ced_prefill = False
             logger.warning(
@@ -382,13 +386,16 @@ def load(
                     for key in values:
                         if mapping.get(key) != filename:
                             raise ValueError(f"Unexpected or misplaced weight: {key}")
-                    yield values, {
-                        name: spec
-                        for name, spec in format_spec.get(
-                            "quantized_modules", {}
-                        ).items()
-                        if name + ".weight" in values
-                    }
+                    yield (
+                        values,
+                        {
+                            name: spec
+                            for name, spec in format_spec.get(
+                                "quantized_modules", {}
+                            ).items()
+                            if name + ".weight" in values
+                        },
+                    )
 
         oqh = oqh_format.oqh_paths(raw)
         seen, replaced, all_quantized = set(), set(), {}
@@ -492,7 +499,7 @@ def load(
             )
         ):
             raise ValueError(
-                f"Incomplete V4.1 checkpoint; missing={sorted(expected-seen)[:8]}, extra={sorted(seen-expected)[:8]}"
+                f"Incomplete V4.1 checkpoint; missing={sorted(expected - seen)[:8]}, extra={sorted(seen - expected)[:8]}"
             )
         tokenizer = PreTrainedTokenizerFast.from_pretrained(path)
         from .tool_parser import parse_tool_call, tool_call_end, tool_call_start

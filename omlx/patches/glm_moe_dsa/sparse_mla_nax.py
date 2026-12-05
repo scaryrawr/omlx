@@ -35,7 +35,6 @@ software-pipelined variant nondeterministic on M5.
 from __future__ import annotations
 
 from functools import lru_cache
-from typing import Optional
 
 import mlx.core as mx
 
@@ -394,7 +393,7 @@ def nax_sparse_mla_available() -> bool:
         from omlx.custom_kernels.nax import is_nax_available
 
         return bool(is_nax_available())
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -407,7 +406,7 @@ def sparse_mla_attention_nax(
     q_pe: mx.array | None = None,
     k_pe: mx.array | None = None,
     sinks: mx.array | None = None,
-) -> Optional[mx.array]:
+) -> mx.array | None:
     """Causal sparse MLA for NoPE latents on the tensor units.
 
     q_latent: [1, H, L, 512], kv_latent: [1, 1, K, 512] (bf16/fp16, the
@@ -443,9 +442,7 @@ def sparse_mla_attention_nax(
         return None
     rope = q_pe is not None
     if rope and (
-        k_pe is None
-        or q_pe.shape != (1, H, L, _D_PE)
-        or k_pe.shape != (1, 1, K, _D_PE)
+        k_pe is None or q_pe.shape != (1, H, L, _D_PE) or k_pe.shape != (1, 1, K, _D_PE)
     ):
         return None
     if sinks is not None and (not rope or sinks.shape != (H,)):

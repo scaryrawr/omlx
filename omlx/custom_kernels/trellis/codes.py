@@ -157,14 +157,18 @@ def group_fma(code: str, rows: int = 1) -> str:
     words = _quartet_words(code) if rows > 1 else None
     if words is None:
         for ql in range(16):
-            out.append("  " + _quad_fma(code, ql, rows, lambda t, f=ql >> 2: f"a[{t * 4 + f}]"))
+            out.append(
+                "  " + _quad_fma(code, ql, rows, lambda t, f=ql >> 2: f"a[{t * 4 + f}]")
+            )
         out.append("}")
         return "\n".join(out)
     window, fine, step = words
     names = {w: f"w{i}" for i, w in enumerate(window)}
     names.update({w: f"f{i}" for i, w in enumerate(fine)})
     out += [f"  uint {n} = {w};" for w, n in names.items()]
-    out += [f"  float q{t}_{k} = a[{t * 4 + k}];" for t in range(rows) for k in range(4)]
+    out += [
+        f"  float q{t}_{k} = a[{t * 4 + k}];" for t in range(rows) for k in range(4)
+    ]
     out.append("  #pragma clang loop unroll(disable)")
     out.append("  for (int j = 0; j < 4; ++j) {")
     for ql in range(4):

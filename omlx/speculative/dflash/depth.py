@@ -630,9 +630,7 @@ class ConfidenceSizer:
 
     def _read_room(self, tables, deepest: int) -> float | None:
         cycles = tables[int(self.max_depth <= self.base_depth)]
-        measured = {
-            d: c for d, (c, n) in cycles.items() if n >= self.READ_ROOM_SAMPLES
-        }
+        measured = {d: c for d, (c, n) in cycles.items() if n >= self.READ_ROOM_SAMPLES}
         if not measured:
             return None
         low, high = min(measured), min(max(measured), deepest)
