@@ -670,7 +670,9 @@ def _format_header(namespace: str, fmt: _Format) -> str:
         .replace("__GS__", str(fmt.group_size))
         .replace("__FAST__", "1" if fmt.fast else "0")
     )
-    return f"namespace {namespace} {{\n{header}\n{_ROWS}\n}}  // namespace {namespace}\n"
+    return (
+        f"namespace {namespace} {{\n{header}\n{_ROWS}\n}}  // namespace {namespace}\n"
+    )
 
 
 def _name(fmt: _Format) -> str:
@@ -721,9 +723,9 @@ def _down_kernel(routed: _Format, shared: _Format | None):
         source = (
             _DOWN_HEAD
             + _DOWN_SHARED_ROWS
-            + _DOWN_TAIL.replace("SHARED_VALUE", "part[TOPK * RPS + int(simd_lid)]").replace(
-                "GATE_VALUE", "x[TOPK * K + KS]"
-            )
+            + _DOWN_TAIL.replace(
+                "SHARED_VALUE", "part[TOPK * RPS + int(simd_lid)]"
+            ).replace("GATE_VALUE", "x[TOPK * K + KS]")
         )
         name += f"_shared_{_name(shared)}"
     return mx.fast.metal_kernel(
@@ -752,8 +754,20 @@ def _gate_up_window_kernel(routed: _Format, shared: _Format, gate: _Format):
             f"_shared_{_name(shared)}_gate_{_name(gate)}"
         ),
         input_names=[
-            "x", "w", "scales", "biases", "rhs",
-            "sg_w", "sg_s", "sg_b", "su_w", "su_s", "su_b", "g_w", "g_s", "g_b",
+            "x",
+            "w",
+            "scales",
+            "biases",
+            "rhs",
+            "sg_w",
+            "sg_s",
+            "sg_b",
+            "su_w",
+            "su_s",
+            "su_b",
+            "g_w",
+            "g_s",
+            "g_b",
         ],
         output_names=["y"],
         header=header,
@@ -772,7 +786,17 @@ def _down_window_kernel(routed: _Format, shared: _Format):
         row="int(threadgroup_position_in_grid.y) % M",
         rows=live_rows.template_rows("M"),
         name=f"omlx_qwen35_moe_down_combine_window_{_name(routed)}_shared_{_name(shared)}",
-        input_names=["x", "w", "scales", "biases", "sd_w", "sd_s", "sd_b", "rhs", "scores"],
+        input_names=[
+            "x",
+            "w",
+            "scales",
+            "biases",
+            "sd_w",
+            "sd_s",
+            "sd_b",
+            "rhs",
+            "scores",
+        ],
         output_names=["y"],
         header=header,
         source=_DOWN_WINDOW_HEAD + _DOWN_SHARED_ROWS + tail + "    }\n",
@@ -929,7 +953,12 @@ def _shared_formats(block, hidden: int, dtype: mx.Dtype, *, allow_dense: bool = 
     shared, gate = block.get("shared_expert"), block.get("shared_expert_gate")
     if type(shared) is not Qwen3_5MLP:
         return None
-    layers = (shared.get("gate_proj"), shared.get("up_proj"), shared.get("down_proj"), gate)
+    layers = (
+        shared.get("gate_proj"),
+        shared.get("up_proj"),
+        shared.get("down_proj"),
+        gate,
+    )
     gate_proj, up_proj, down_proj, _ = layers
     if all(
         _quantized_ok(layer, nn.QuantizedLinear) and layer["scales"].dtype == dtype
@@ -947,7 +976,10 @@ def _shared_formats(block, hidden: int, dtype: mx.Dtype, *, allow_dense: bool = 
             or width % (_GATE_UP_ROWS * _GATE_UP_SIMDGROUPS)
         ):
             return None
-        operands = lambda layer: tuple(layer[k] for k in ("weight", "scales", "biases"))
+
+        def operands(layer):
+            return tuple(layer[k] for k in ("weight", "scales", "biases"))
+
         return (
             width,
             gu_fmt,
@@ -973,7 +1005,10 @@ def _shared_formats(block, hidden: int, dtype: mx.Dtype, *, allow_dense: bool = 
     stub = _dense_stub(dtype)
     dense_fmt = _Format(0, 0, True, "dense")
     gate_fmt = _Format(0, 0, True, "dense_split8")
-    operands = lambda layer: (layer["weight"], stub, stub)
+
+    def operands(layer):
+        return layer["weight"], stub, stub
+
     return (
         width,
         dense_fmt,
@@ -1111,6 +1146,7 @@ def routed_decode_plan(block, x) -> _Plan | None:
     """The block's cached plan when ``x`` is one bf16 or fp16 token it can route."""
     if (
         _DISABLED
+        or not block.norm_topk_prob
         or x.dtype not in (mx.bfloat16, mx.float16)
         or block.top_k not in TOP_KS
     ):
@@ -1128,7 +1164,13 @@ def routed_decode_plan(block, x) -> _Plan | None:
 def _down(plan: _Plan, h, indices, scores, shape, shared=None, gate=None):
     """The one-token down/combine launch over gate+up output ``h``."""
     if plan.fold:
-        down_inputs = [h, *plan.down_operands, *plan.shared_down_operands, indices, scores]
+        down_inputs = [
+            h,
+            *plan.down_operands,
+            *plan.shared_down_operands,
+            indices,
+            scores,
+        ]
     else:
         # The shared expert comes first in the inputs, so its launches are
         # encoded (and can run) before the router's.
@@ -1237,6 +1279,7 @@ def routed_verify_window(block, x):
     if (
         _WINDOW_DISABLED
         or _DISABLED
+        or not block.norm_topk_prob
         or x.ndim != 3
         or x.dtype not in (mx.bfloat16, mx.float16)
         or block.top_k not in TOP_KS
@@ -1266,11 +1309,15 @@ def routed_verify_window(block, x):
     if not folded:
         routing = softmax_topk_rows(logits, plan.top_k, WINDOW_MAX_ROWS)
         if routing is None:
-            routing = fused_router_topk(mx.softmax(logits, axis=-1, precise=True), plan.top_k)
+            routing = fused_router_topk(
+                mx.softmax(logits, axis=-1, precise=True), plan.top_k
+            )
         inds, scores = routing
     try:
         if folded:
-            y = (routed_decode_logits if rows == 1 else routed_window_logits)(plan, x, logits)
+            y = (routed_decode_logits if rows == 1 else routed_window_logits)(
+                plan, x, logits
+            )
         elif rows == 1:
             y = routed_decode(plan, x, inds, scores)
         else:
@@ -1281,7 +1328,9 @@ def routed_verify_window(block, x):
             logger.info("Qwen MoE fused verify-window experts engaged")
     except Exception:
         _WINDOW_DISABLED = True
-        logger.warning("fused verify-window experts failed; verifier fallback", exc_info=True)
+        logger.warning(
+            "fused verify-window experts failed; verifier fallback", exc_info=True
+        )
         return None
     return y
 
@@ -1356,7 +1405,9 @@ def apply_qwen35_moe_routed_decode_patch() -> bool:
         if not folded:
             routing = softmax_topk_row(logits, self.top_k)
             if routing is None:
-                routing = fused_router_topk(mx.softmax(logits, axis=-1, precise=True), self.top_k)
+                routing = fused_router_topk(
+                    mx.softmax(logits, axis=-1, precise=True), self.top_k
+                )
             inds, scores = routing
             if scores.dtype != x.dtype:
                 return orig_call(self, x)

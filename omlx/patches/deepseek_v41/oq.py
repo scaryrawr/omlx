@@ -430,20 +430,23 @@ def quantize(
     preserve_ngram_table=False,
     hadamard=False,
     search_helpers=(),
+    engram_mode="auto",
 ):
     from ...oq import (
         _OQ_BPW_TARGETS,
         _emit_progress,
+        _engram_output_bits,
         _get_predicate_bits,
         _lookup_imatrix_importance,
-        _offload_table_bits,
         _validate_v41_oq_settings,
     )
 
     _validate_v41_oq_settings(oq_level, dtype, group_size)
     # Engram sits outside the bit budget and calibration reads the source
     # checkpoint, so keeping it at source precision changes no other tensor.
-    engram_bits = None if preserve_ngram_table else _offload_table_bits(oq_level)
+    if preserve_ngram_table:
+        engram_mode = "preserve"
+    engram_bits = _engram_output_bits(engram_mode, oq_level)
     if oq_level == 4 and (sensitivity_model_path or sensitivity_map_override):
         raise ValueError(
             "V4.1 original-precision oQ4 does not use sensitivity overrides"
@@ -552,7 +555,7 @@ def quantize(
     projection_start = engram_start + engram_span
     for i, (name, table) in enumerate(tables.items()):
         if engram_bits is not None and _get_predicate_bits(
-            name + ".weight", config, oq_level, 64
+            name + ".weight", config, oq_level, 64, engram_mode
         ) != (engram_bits, 32, "affine"):
             raise ValueError("V4.1 Engram policy differs from Qwen4-Exp")
         filename = f".model-engram-{i:02d}.safetensors"
