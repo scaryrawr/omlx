@@ -11,6 +11,7 @@ import pytest
 from omlx import gguf
 from omlx.model_discovery import (
     DiscoveredModel,
+    _detect_audio_input,
     _is_adapter_dir,
     _is_causal_lm_reranker,
     _is_helper_checkpoint,
@@ -32,7 +33,262 @@ from omlx.model_discovery import (
     is_realtime_voice_model,
     model_directory_access_error,
     model_display_name,
+    model_unavailable_reason,
 )
+
+
+class TestVideoDiscovery:
+    def test_converted_wan_is_video_and_raw_checkpoint_is_not_served(
+        self, tmp_path, caplog
+    ):
+        raw = tmp_path / "wan-original"
+        raw.mkdir()
+        (raw / "config.json").write_text(
+            json.dumps(
+                {
+                    "_class_name": "WanModel",
+                    "model_type": "ti2v",
+                    "dim": 3072,
+                    "in_dim": 48,
+                }
+            )
+        )
+        for index in range(1, 4):
+            (
+                raw / f"diffusion_pytorch_model-{index:05d}-of-00003.safetensors"
+            ).write_bytes(b"weights")
+        model = tmp_path / "wan"
+        model.mkdir()
+        config = {
+            "model_type": "ti2v",
+            "model_version": "2.2",
+            "dual_model": False,
+            "vae_stride": [4, 16, 16],
+            "sample_fps": 24,
+            "dim": 3072,
+            "text_dim": 4096,
+        }
+        (model / "config.json").write_text(json.dumps(config))
+        assert detect_model_type(model) == "video"
+        assert discover_models(tmp_path) == {}
+        assert (
+            "Failed to discover model wan-original: Video checkpoint requires mlx-video conversion"
+            in caplog.text
+        )
+        for name in ("model.safetensors", "t5_encoder.safetensors", "vae.safetensors"):
+            (model / name).write_bytes(b"weights")
+        models = discover_models(tmp_path)
+        assert list(models) == ["wan"]
+        discovered = models["wan"]
+        assert discovered.model_type == discovered.engine_type == "video"
+        assert discovered.capabilities == ["text-to-video", "image-to-video"]
+        assert discovered.estimated_size > 0
+
+    def test_converted_ltx2_without_root_config_is_video(self, tmp_path):
+        model = tmp_path / "LTX-2-dev"
+        for name in (
+            "transformer/config.json",
+            "vae/decoder/config.json",
+            "vae/encoder/config.json",
+        ):
+            (model / name).parent.mkdir(parents=True, exist_ok=True)
+            (model / name).write_text(json.dumps({"model_type": "ltx av model"}))
+        (model / "text_projections").mkdir()
+        (model / "text_projections/model.safetensors").write_bytes(b"weights")
+        assert detect_model_type(model) == "video"
+        assert discover_models(tmp_path) == {}
+        (model / "text_encoder").mkdir()
+        (model / "text_encoder/config.json").write_text("{}")
+        for component in ("transformer", "vae/decoder", "vae/encoder", "text_encoder"):
+            (model / component / "model.safetensors").write_bytes(b"weights")
+        discovered = discover_models(tmp_path)["LTX-2-dev"]
+        assert discovered.engine_type == "video"
+        assert discovered.capabilities == ["text-to-video", "image-to-video"]
+
+    def test_incomplete_ltx_component_weights_are_not_discovered(self, tmp_path):
+        model = tmp_path / "LTX-2-dev"
+        for name in (
+            "transformer/config.json",
+            "vae/decoder/config.json",
+            "vae/encoder/config.json",
+            "text_encoder/config.json",
+        ):
+            (model / name).parent.mkdir(parents=True, exist_ok=True)
+            (model / name).write_text(json.dumps({"model_type": "ltx av model"}))
+        for component in ("transformer", "vae/decoder", "vae/encoder", "text_encoder"):
+            (model / component / "model.safetensors").write_bytes(b"weights")
+        (model / "text_projections").mkdir()
+        (model / "text_projections/model.safetensors").write_bytes(b"weights")
+
+        assert discover_models(tmp_path)["LTX-2-dev"].engine_type == "video"
+
+        (model / "vae/decoder/model.safetensors").unlink()
+        assert discover_models(tmp_path) == {}
+
+        (model / "vae/decoder/model-00001-of-00002.safetensors").write_bytes(b"weights")
+        assert discover_models(tmp_path) == {}
+        (model / "vae/decoder/model-00000-of-00002.safetensors").write_bytes(b"weights")
+        assert discover_models(tmp_path)["LTX-2-dev"].engine_type == "video"
+        (model / "vae/decoder/model-00000-of-00002.safetensors").unlink()
+        (model / "vae/decoder/model-00002-of-00002.safetensors").write_bytes(b"weights")
+        assert discover_models(tmp_path)["LTX-2-dev"].engine_type == "video"
+        (model / "vae/decoder/model-00000-of-00000.safetensors").write_bytes(b"weights")
+        assert discover_models(tmp_path) == {}
+
+
+class TestAudioInputDiscovery:
+    @pytest.mark.parametrize(
+        ("family", "key", "expected"),
+        [
+            ("gemma4", "audio_tower.layer.weight", True),
+            ("gemma4", "model.audio_tower.layer.weight", True),
+            ("gemma4_unified", "model.embed_audio.projection.weight", True),
+            ("qwen3_omni_moe", "thinker.audio_tower.layer.weight", True),
+            ("inkling_mm_model", "model.audio.encoder.weight", True),
+            ("lfm3_audio", "encoder.downsample.weight", True),
+            ("minicpmo", "apm.conv1.weight", True),
+            ("gemma4", "vision_tower.layer.weight", False),
+            ("gemma4", "audio_decoder.layer.weight", False),
+            ("unknown", "vision_tower.layer.weight", None),
+        ],
+    )
+    def test_audio_input_weight_layouts(self, tmp_path, family, key, expected):
+        _write_safetensors(tmp_path / "model.safetensors", {key: ("F32", [1])})
+        config = {"model_type": family, "audio_config": {"hidden_size": 16}}
+        assert _detect_audio_input(tmp_path, config, "vlm") is expected
+
+    @pytest.mark.parametrize(
+        "sidecar", ["omnimodal/audio_encoder.safetensors", "optiq/vision.safetensors"]
+    )
+    def test_audio_input_sidecars(self, tmp_path, sidecar):
+        path = tmp_path / sidecar
+        path.parent.mkdir()
+        _write_safetensors(path, {"audio_encoder.weight": ("F32", [1])})
+        config = {"model_type": "mimo_v2"}
+        if sidecar.startswith("optiq/"):
+            config["optiq_vision"] = {"sidecar": sidecar}
+        assert _detect_audio_input(tmp_path, config, "vlm") is True
+
+    @pytest.mark.parametrize(
+        "model_type", ["llm", "audio_stt", "audio_tts", "audio_sts"]
+    )
+    def test_audio_input_is_only_detected_for_multimodal_chat(
+        self, tmp_path, model_type
+    ):
+        config = {"model_type": "gemma4", "audio_config": {"hidden_size": 16}}
+        expected = False if model_type == "llm" else None
+        assert _detect_audio_input(tmp_path, config, model_type) is expected
+
+    @pytest.mark.parametrize("corrupt", [True, False])
+    def test_missing_or_unreadable_weights_are_unknown(self, tmp_path, caplog, corrupt):
+        if corrupt:
+            (tmp_path / "model.safetensors").write_bytes(b"corrupt")
+        assert (
+            _detect_audio_input(
+                tmp_path, {"model_type": "gemma4", "audio_config": {}}, "vlm"
+            )
+            is None
+        )
+        if corrupt:
+            assert "Cannot inspect audio input weights" in caplog.text
+
+    def test_audio_sidecar_must_stay_inside_model(self, tmp_path, caplog):
+        config = {
+            "model_type": "gemma4",
+            "audio_config": {},
+            "optiq_vision": {"sidecar": "../outside.safetensors"},
+        }
+        assert _detect_audio_input(tmp_path, config, "vlm") is None
+        assert "invalid OptiQ sidecar" in caplog.text
+
+    @pytest.mark.parametrize(
+        "config",
+        [
+            {"model_type": "minicpmo", "init_audio": False},
+            {"model_type": "gemma4"},
+            {"model_type": "gemma4", "audio_config": None},
+            {"model_type": "gemma4_unified", "audio_config": None},
+        ],
+    )
+    def test_disabled_audio_is_not_advertised(self, tmp_path, config):
+        _write_safetensors(
+            tmp_path / "model.safetensors", {"audio_tower.weight": ("F32", [1])}
+        )
+        assert _detect_audio_input(tmp_path, config, "vlm") is False
+
+
+class TestImageModelDiscovery:
+    def test_native_flux3_root_config_is_discovered(self, tmp_path):
+        pytest.importorskip("mlx_vlm")
+        model = tmp_path / "native-flux3"
+        model.mkdir()
+        (model / "config.json").write_text(
+            json.dumps(
+                {
+                    "model": "flux-3-image-klein",
+                    "dit": {
+                        "in_channels": {
+                            "image": 128,
+                            "image_cond": 128,
+                            "text": 20480,
+                        }
+                    },
+                }
+            )
+        )
+        (model / "model.safetensors").write_bytes(b"0" * 100)
+
+        discovered = discover_models(tmp_path)[model.name]
+
+        assert discovered.model_type == discovered.engine_type == "image"
+        assert discovered.capabilities == discovered.tasks == ["generation", "edit"]
+
+    def test_mlx_vlm_image_layout_is_discovered(
+        self, tmp_path, write_z_image_checkpoint
+    ):
+        write_z_image_checkpoint(tmp_path / "custom-folder")
+
+        discovered = discover_models(tmp_path)["custom-folder"]
+
+        assert discovered.model_type == discovered.engine_type == "image"
+        assert discovered.config_model_type == "mlx-vlm"
+        assert discovered.capabilities == discovered.tasks == ["generation", "edit"]
+
+    def test_unrecognized_diffusion_layout_is_not_an_image_model(self, tmp_path):
+        model = tmp_path / "unknown-pipeline"
+        model.mkdir()
+        (model / "model_index.json").write_text('{"_class_name": "UnknownPipeline"}')
+        (model / "transformer").mkdir()
+        (model / "transformer" / "model.safetensors").write_bytes(b"0" * 100)
+
+        assert "unknown-pipeline" not in discover_models(tmp_path)
+
+    def test_diffusion_gemma_stays_on_text_path(self, tmp_path):
+        model = tmp_path / "diffusion-gemma"
+        model.mkdir()
+        (model / "config.json").write_text(
+            json.dumps({"model_type": "diffusion_gemma"})
+        )
+        (model / "model.safetensors").write_bytes(b"0" * 100)
+
+        discovered = discover_models(tmp_path)[model.name]
+
+        assert discovered.model_type != "image"
+        assert discovered.engine_type != "image"
+
+    def test_hf_cache_accepts_image_component_layout(
+        self, tmp_path, write_z_image_checkpoint
+    ):
+        write_z_image_checkpoint(
+            tmp_path / "models--Tongyi-MAI--Z-Image" / "snapshots" / "abc"
+        )
+
+        discovered = discover_models(tmp_path)["Tongyi-MAI--Z-Image"]
+
+        assert discovered.model_type == "image"
+        assert discovered.tasks == ["generation", "edit"]
+        assert discovered.source_type == "hf_cache"
+        assert discovered.source_repo_id == "Tongyi-MAI/Z-Image"
 
 
 def _write_safetensors(path, tensors):
@@ -94,6 +350,33 @@ class TestIsHelperModelConfig:
     def test_dflash_draft_via_config_block(self):
         config = {"model_type": "qwen3", "dflash_config": {"block_size": 16}}
         assert is_helper_model_config(config) is True
+
+    def test_minicpm_dspark_is_helper_not_independent_chat_model(self, tmp_path):
+        config = {
+            "model_type": "qwen3",
+            "architectures": ["Qwen3DSparkModel"],
+            "dflash_config": {
+                "projector_type": "dspark",
+                "target_layer_ids": [3, 11, 19, 27, 35],
+            },
+        }
+        (tmp_path / "config.json").write_text(json.dumps(config))
+        assert is_helper_model_config(config)
+        assert _is_helper_checkpoint(tmp_path)
+
+    def test_minicpm_target_is_not_helper_despite_embedded_mtp_config(self, tmp_path):
+        config = {
+            "model_type": "minicpmv4_7",
+            "architectures": ["MiniCPMV4_7ForConditionalGeneration"],
+            "text_config": {
+                "model_type": "qwen3_5_moe_text",
+                "mtp_num_hidden_layers": 1,
+            },
+            "vision_config": {"model_type": "minicpmv4_7_vision"},
+        }
+        (tmp_path / "config.json").write_text(json.dumps(config))
+        assert not is_helper_model_config(config)
+        assert detect_model_type(tmp_path) == "vlm"
 
     def test_assistant_via_model_type(self):
         config = {
@@ -351,6 +634,29 @@ class TestDetectModelType:
         (vlm_dir / "config.json").write_text(json.dumps(config))
         assert detect_model_type(vlm_dir) == "vlm"
 
+    def test_detect_qwen4_exp_official_config_as_vlm(self, tmp_path):
+        config = {
+            "model_type": "qwen4_exp",
+            "architectures": ["Qwen4ExpForConditionalGeneration"],
+            "text_config": {"model_type": "qwen4_exp_text"},
+            "vision_config": {"hidden_size": 1152},
+        }
+        (tmp_path / "config.json").write_text(json.dumps(config))
+
+        assert detect_model_type(tmp_path) == "vlm"
+        assert model_unavailable_reason("qwen4_exp") is None
+
+    def test_qwen4_exp_without_vision_is_available_as_llm(self, tmp_path):
+        config = {
+            "model_type": "qwen4_exp",
+            "architectures": ["Qwen4ExpForConditionalGeneration"],
+            "text_config": {"model_type": "qwen4_exp_text"},
+        }
+        (tmp_path / "config.json").write_text(json.dumps(config))
+
+        assert detect_model_type(tmp_path) == "llm"
+        assert model_unavailable_reason("qwen4_exp") is None
+
     def test_missing_config_defaults_to_llm(self, tmp_path):
         """Test that missing config.json defaults to LLM."""
         assert detect_model_type(tmp_path) == "llm"
@@ -385,18 +691,21 @@ class TestDetectModelType:
         assert detect_model_type(tmp_path) == "vlm"
 
     @pytest.mark.parametrize(
-        "model_type,architecture",
+        "model_type,architecture,expected_type",
         [
-            ("cohere2_moe", "Cohere2MoeForCausalLM"),
-            ("flint", "FlintForCausalLM"),
-            ("ernie5_5_moe", "Ernie5_5_MoeForCausalLM"),
+            ("cohere2_moe", "Cohere2MoeForCausalLM", "vlm"),
+            ("flint", "FlintForCausalLM", "llm"),
+            ("Flint", "FlintForCausalLM", "llm"),
+            ("ernie5_5_moe", "Ernie5_5_MoeForCausalLM", "vlm"),
         ],
     )
-    def test_detect_native_text_model_as_vlm(self, tmp_path, model_type, architecture):
-        """Text-only families implemented by mlx-vlm route to the VLM engine."""
+    def test_detect_native_text_model(
+        self, tmp_path, model_type, architecture, expected_type
+    ):
+        """Flint's text-only capabilities are independent of its mlx-vlm loader."""
         config = {"model_type": model_type, "architectures": [architecture]}
         (tmp_path / "config.json").write_text(json.dumps(config))
-        assert detect_model_type(tmp_path) == "vlm"
+        assert detect_model_type(tmp_path) == expected_type
 
     def test_detect_text_only_deepseek_v41_as_vlm(self, tmp_path):
         """oQ text-only V4.1 exports drop vision_config but stay on mlx-vlm."""
@@ -742,7 +1051,9 @@ class TestDetectModelType:
         (tmp_path / "config.json").write_text(json.dumps(config))
         assert detect_model_type(tmp_path) == "llm"
 
-    def test_detect_gemma3_text_model_without_sentence_transformers_modules_is_llm(self, tmp_path):
+    def test_detect_gemma3_text_model_without_sentence_transformers_modules_is_llm(
+        self, tmp_path
+    ):
         """gemma3_text base transformer without sentence-transformers modules stays LLM."""
         config = {
             "model_type": "gemma3_text",
@@ -798,6 +1109,20 @@ class TestDetectModelType:
         (tmp_path / "config.json").write_text(json.dumps(config))
         (tmp_path / "modules.json").write_text(json.dumps(modules))
         assert detect_model_type(tmp_path) == "llm"
+
+    def test_detect_embedding_gemma2_without_sentence_transformers_modules(
+        self, tmp_path
+    ):
+        (tmp_path / "config.json").write_text(
+            json.dumps(
+                {
+                    "model_type": "embedding_gemma2",
+                    "architectures": ["EmbeddingGemma2Model"],
+                    "vision_config": {"model_type": "gemma4_vision"},
+                }
+            )
+        )
+        assert detect_model_type(tmp_path) == "embedding"
 
     def test_detect_embedding_gemma2_with_vision_config_as_embedding(self, tmp_path):
         """EmbeddingGemma 2 ships a vision_config and sentence-transformers v6 modules."""
@@ -931,6 +1256,21 @@ class TestDetectModelType:
         )
         assert is_realtime_voice_model("lfm3_audio", {})
         assert not is_realtime_voice_model("qwen3_vl_moe", {})
+
+    @pytest.mark.parametrize(
+        "config",
+        [{"model_type": "haru"}, {"architectures": ["HaruForConditionalGeneration"]}],
+    )
+    def test_haru_is_discovered_as_realtime_sts(self, tmp_path, config):
+        checkpoint = tmp_path / "Haru-4B"
+        checkpoint.mkdir()
+        (checkpoint / "config.json").write_text(json.dumps(config))
+        (checkpoint / "model.safetensors").write_bytes(b"weights")
+
+        model = discover_models(tmp_path)["Haru-4B"]
+        assert model.model_type == model.engine_type == "audio_sts"
+        assert model.realtime_voice
+        assert model.realtime_duplex
 
     def test_detect_lfm_audio_architecture_as_sts(self, tmp_path):
         """mlx-audio LFM STS remains classified via LFM2AudioModel architecture."""
@@ -1178,9 +1518,7 @@ class TestDiscoverModels:
         assert "optiq-model" in models
         assert "incomplete model" not in caplog.text
 
-    def test_auxiliary_only_index_still_checks_numbered_files(
-        self, tmp_path, caplog
-    ):
+    def test_auxiliary_only_index_still_checks_numbered_files(self, tmp_path, caplog):
         """An index without numbered references still falls back to the
         filenames on disk, so an actual numbered shard gap remains hidden."""
         model_dir = tmp_path / "gapped-model"
@@ -1213,8 +1551,7 @@ class TestDiscoverModels:
         (model_dir / "config.json").write_text(json.dumps({"model_type": "llama"}))
         index = {
             "weight_map": {
-                f"layer.{i}": f"model-0000{i}-of-00004.safetensors"
-                for i in range(1, 5)
+                f"layer.{i}": f"model-0000{i}-of-00004.safetensors" for i in range(1, 5)
             }
         }
         (model_dir / "model.safetensors.index.json").write_text(json.dumps(index))
@@ -1248,9 +1585,7 @@ class TestDiscoverModels:
         assert models == {}
         assert "incomplete model 'no-weights'" in caplog.text
 
-    def test_discover_stale_index_partial_other_shards_skips(
-        self, tmp_path, caplog
-    ):
+    def test_discover_stale_index_partial_other_shards_skips(self, tmp_path, caplog):
         """Stale index AND the differently-numbered on-disk set has its own
         gap: skip, reporting against the shards actually present."""
         model_dir = tmp_path / "stale-partial"
@@ -1258,8 +1593,7 @@ class TestDiscoverModels:
         (model_dir / "config.json").write_text(json.dumps({"model_type": "llama"}))
         index = {
             "weight_map": {
-                f"layer.{i}": f"model-0000{i}-of-00004.safetensors"
-                for i in range(1, 5)
+                f"layer.{i}": f"model-0000{i}-of-00004.safetensors" for i in range(1, 5)
             }
         }
         (model_dir / "model.safetensors.index.json").write_text(json.dumps(index))
@@ -1446,10 +1780,12 @@ class TestDiscoverModels:
         reranker_dir = tmp_path / "bge-reranker"
         reranker_dir.mkdir()
         (reranker_dir / "config.json").write_text(
-            json.dumps({
-                "model_type": "modernbert",
-                "architectures": ["ModernBertForSequenceClassification"]
-            })
+            json.dumps(
+                {
+                    "model_type": "modernbert",
+                    "architectures": ["ModernBertForSequenceClassification"],
+                }
+            )
         )
         (reranker_dir / "model.safetensors").write_bytes(b"0" * 500)
 
@@ -1613,6 +1949,22 @@ class TestFormatSize:
 class TestAdapterDetection:
     """Tests for LoRA/PEFT adapter detection."""
 
+    def test_adapter_collector_preserves_discovery_order(
+        self, tmp_path, write_lora_adapter
+    ):
+        first, second = tmp_path / "first", tmp_path / "second"
+        flat = write_lora_adapter(first / "a-flat")
+        nested = write_lora_adapter(first / "b-org" / "nested")
+        duplicate = write_lora_adapter(second / "a-flat")
+        found = []
+
+        assert discover_models(first, adapter_dirs=found) == {}
+        assert found == [flat, nested]
+        found.clear()
+        assert discover_models_from_dirs([first, second], adapter_dirs=found) == {}
+        assert found == [flat, nested, duplicate]
+        assert discover_models_from_dirs([first, second]) == {}
+
     def test_adapter_dir_detected(self, tmp_path):
         """Directory with adapter_config.json is detected as adapter."""
         (tmp_path / "adapter_config.json").write_text("{}")
@@ -1710,7 +2062,9 @@ class TestReadModelContextLength:
         if config is not None:
             (tmp_path / "config.json").write_text(json.dumps(config))
         if tokenizer_config is not None:
-            (tmp_path / "tokenizer_config.json").write_text(json.dumps(tokenizer_config))
+            (tmp_path / "tokenizer_config.json").write_text(
+                json.dumps(tokenizer_config)
+            )
 
     def test_max_position_embeddings_wins(self, tmp_path):
         self._write(tmp_path, config={"max_position_embeddings": 262144})
@@ -1724,25 +2078,36 @@ class TestReadModelContextLength:
             assert _read_model_context_length(sub) == 8192, key
 
     def test_top_level_takes_precedence_over_nested(self, tmp_path):
-        self._write(tmp_path, config={
-            "max_position_embeddings": 200000,
-            "text_config": {"max_position_embeddings": 32768},
-        })
+        self._write(
+            tmp_path,
+            config={
+                "max_position_embeddings": 200000,
+                "text_config": {"max_position_embeddings": 32768},
+            },
+        )
         assert _read_model_context_length(tmp_path) == 200000
 
     def test_text_config_fallback(self, tmp_path):
         """VLM wrappers stash the language head's ctx in text_config."""
-        self._write(tmp_path, config={"text_config": {"max_position_embeddings": 131072}})
+        self._write(
+            tmp_path, config={"text_config": {"max_position_embeddings": 131072}}
+        )
         assert _read_model_context_length(tmp_path) == 131072
 
     def test_language_config_fallback(self, tmp_path):
         """Some Qwen-style configs use language_config instead."""
-        self._write(tmp_path, config={"language_config": {"max_position_embeddings": 65536}})
+        self._write(
+            tmp_path, config={"language_config": {"max_position_embeddings": 65536}}
+        )
         assert _read_model_context_length(tmp_path) == 65536
 
     def test_tokenizer_max_length_fallback(self, tmp_path):
         """When config.json doesn't expose a length, tokenizer_config wins."""
-        self._write(tmp_path, config={"model_type": "llama"}, tokenizer_config={"model_max_length": 4096})
+        self._write(
+            tmp_path,
+            config={"model_type": "llama"},
+            tokenizer_config={"model_max_length": 4096},
+        )
         assert _read_model_context_length(tmp_path) == 4096
 
     def test_tokenizer_sentinel_rejected(self, tmp_path):
@@ -1922,6 +2287,30 @@ class TestDiscoverModelsFromDirs:
 class TestUnsupportedModels:
     """Tests for _is_unsupported_model() — audio models are now supported."""
 
+    @pytest.mark.parametrize(
+        ("model_type", "architectures"),
+        [
+            ("gemma4_assistant", ["Gemma4AssistantForCausalLM"]),
+            ("gemma4_unified_assistant", ["Gemma4UnifiedAssistantForCausalLM"]),
+            ("qwen3_5_mtp", None),
+        ],
+    )
+    def test_vlm_mtp_helpers_are_discovered(self, tmp_path, model_type, architectures):
+        """Assistant/MTP checkpoints must reach status and drafter selectors."""
+        model_dir = tmp_path / model_type
+        model_dir.mkdir()
+        config = {"model_type": model_type}
+        if architectures is not None:
+            config["architectures"] = architectures
+        (model_dir / "config.json").write_text(json.dumps(config))
+        (model_dir / "model.safetensors").write_bytes(b"0" * 1000)
+
+        models = discover_models(tmp_path)
+
+        assert _is_unsupported_model(model_dir) is False
+        assert models[model_type].is_helper is True
+        assert models[model_type].config_model_type == model_type
+
     def test_whisper_not_unsupported(self, tmp_path):
         """Whisper is now an audio_stt model, not unsupported."""
         config = {
@@ -2001,9 +2390,7 @@ class TestUnsupportedModels:
         # Create a TTS model
         tts_dir = tmp_path / "Qwen3-TTS"
         tts_dir.mkdir()
-        (tts_dir / "config.json").write_text(
-            json.dumps({"model_type": "qwen3_tts"})
-        )
+        (tts_dir / "config.json").write_text(json.dumps({"model_type": "qwen3_tts"}))
         (tts_dir / "model.safetensors").write_bytes(b"0" * 1500)
 
         models = discover_models(tmp_path)
@@ -2036,15 +2423,78 @@ class TestHfCacheDiscovery:
         snapshot.mkdir(parents=True)
         return entry, snapshot
 
-    def _make_hf_cache_model(self, parent: Path, org: str, name: str, model_type: str = "llama"):
+    def _make_hf_cache_model(
+        self, parent: Path, org: str, name: str, model_type: str = "llama"
+    ):
         """Helper to create an HF cache entry with a valid model in the snapshot."""
         _, snapshot = self._make_hf_cache_entry(parent, org, name)
         (snapshot / "config.json").write_text(json.dumps({"model_type": model_type}))
         (snapshot / "model.safetensors").write_bytes(b"0" * 1000)
 
+    def test_video_snapshots_are_discovered_and_include_component_weights(
+        self, tmp_path
+    ):
+        from omlx.video_registry import load_video_spec
+
+        _, ltx = self._make_hf_cache_entry(tmp_path, "example", "LTX-2-distilled")
+        for name in (
+            "transformer/config.json",
+            "vae/decoder/config.json",
+            "vae/encoder/config.json",
+            "text_encoder/config.json",
+        ):
+            path = ltx / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(json.dumps({"model_type": "ltx av model"}))
+        for name, size in (
+            ("ltx-spatial-upscaler-x2.safetensors", 10),
+            ("transformer/model-00001-of-00001.safetensors", 999),
+            ("transformer/model-00001-of-00002.safetensors", 40),
+            ("transformer/model-00002-of-00002.safetensors", 60),
+            ("vae/decoder/model.safetensors", 200),
+            ("vae/encoder/model.safetensors", 300),
+            ("text_encoder/model.safetensors", 400),
+            ("text_projections/model.safetensors", 50),
+        ):
+            path = ltx / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(b"x" * size)
+
+        _, wan = self._make_hf_cache_entry(tmp_path, "example", "wan")
+        (wan / "config.json").write_text(
+            json.dumps(
+                {
+                    "model_type": "t2v",
+                    "model_version": "2.2",
+                    "dual_model": True,
+                    "dim": 3072,
+                    "text_dim": 4096,
+                }
+            )
+        )
+        for name in (
+            "low_noise_model.safetensors",
+            "high_noise_model.safetensors",
+            "t5_encoder.safetensors",
+            "vae.safetensors",
+        ):
+            (wan / name).write_bytes(b"weights")
+
+        models = discover_models(tmp_path)
+        assert models["example--LTX-2-distilled"].engine_type == "video"
+        assert models["example--LTX-2-distilled"].estimated_size == 1113
+        assert load_video_spec(ltx).pipeline == "distilled"
+        assert models["example--wan"].engine_type == "video"
+
+        (ltx / "text_encoder/config.json").unlink()
+        (wan / "high_noise_model.safetensors").unlink()
+        assert discover_models(tmp_path) == {}
+
     def test_resolve_valid_entry(self, tmp_path):
         """Valid HF cache entry resolves to snapshot path and repo metadata."""
-        entry, snapshot = self._make_hf_cache_entry(tmp_path, "mlx-community", "Qwen3-8B-4bit")
+        entry, snapshot = self._make_hf_cache_entry(
+            tmp_path, "mlx-community", "Qwen3-8B-4bit"
+        )
 
         result = _resolve_hf_cache_entry(entry)
         assert result is not None
@@ -2087,7 +2537,9 @@ class TestHfCacheDiscovery:
 
     def test_resolve_strips_whitespace_from_refs(self, tmp_path):
         """Trailing newline in refs/main is stripped (matches real HF cache)."""
-        entry, snapshot = self._make_hf_cache_entry(tmp_path, "mlx-community", "Qwen3-8B")
+        entry, snapshot = self._make_hf_cache_entry(
+            tmp_path, "mlx-community", "Qwen3-8B"
+        )
         # Overwrite with trailing newline (like real HF cache)
         (entry / "refs" / "main").write_text(self.FAKE_COMMIT + "\n")
 
@@ -2102,7 +2554,9 @@ class TestHfCacheDiscovery:
         UnicodeDecodeError out of discovery; resolution must instead fall back
         and warn, naming the ref file.
         """
-        entry, snapshot = self._make_hf_cache_entry(tmp_path, "mlx-community", "Qwen3-8B")
+        entry, snapshot = self._make_hf_cache_entry(
+            tmp_path, "mlx-community", "Qwen3-8B"
+        )
         (entry / "refs" / "main").write_bytes(b"\xff")
 
         with caplog.at_level(logging.WARNING):
@@ -2142,7 +2596,10 @@ class TestHfCacheDiscovery:
 
         models = discover_models(tmp_path)
         assert models["mlx-community--Qwen3-8B-4bit"].model_path == str(
-            tmp_path / "models--mlx-community--Qwen3-8B-4bit" / "snapshots" / self.FAKE_COMMIT
+            tmp_path
+            / "models--mlx-community--Qwen3-8B-4bit"
+            / "snapshots"
+            / self.FAKE_COMMIT
         )
 
     def test_hf_cache_without_config_json_skipped(self, tmp_path):
@@ -2194,7 +2651,9 @@ class TestHfCacheDiscovery:
 
     def test_hf_cache_org_name_does_not_trigger_name_heuristics(self, tmp_path):
         """Only the repo part counts; an org name with 'embed' stays an LLM."""
-        _, snapshot = self._make_hf_cache_entry(tmp_path, "embed-lab", "Qwen3-8B-mlx-4bit")
+        _, snapshot = self._make_hf_cache_entry(
+            tmp_path, "embed-lab", "Qwen3-8B-mlx-4bit"
+        )
         (snapshot / "config.json").write_text(
             json.dumps({"model_type": "qwen3", "architectures": ["Qwen3ForCausalLM"]})
         )
@@ -2651,7 +3110,6 @@ PROJECTOR_GGUF = {
 
 
 class TestGgufDiscovery:
-
     def test_split_variant_with_separately_named_table(self, tmp_path, write_gguf):
         repo = tmp_path / "models" / "Vardaan97" / "Flash-Next-Splash-GGUF"
         prefix = "Qwen3.8-Flash-Next-UD-Q4_K_XL"

@@ -11,8 +11,9 @@ import copy
 import functools
 import logging
 import threading
+import time
 from collections.abc import AsyncIterator
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ..adapter.output_parser import repair_tool_parser
 from ..api.tool_calling import convert_tools_for_template
@@ -41,7 +42,26 @@ from .base import (
     _warn_scheduler_unreachable_once,
 )
 
+if TYPE_CHECKING:
+    from ..lora_adapter import AdapterBinding
+
 logger = logging.getLogger(__name__)
+
+
+def _warmup_bailing_hybrid(model: Any, token_id: int = 0) -> bool:
+    """Compile Ling's sorted-prefill and decode graphs before serving."""
+    args = getattr(model, "args", None)
+    if getattr(args, "model_type", None) != "bailing_hybrid":
+        return False
+
+    import mlx.core as mx
+
+    cache = model.make_cache()
+    prefill = model(mx.full((1, 8), token_id, dtype=mx.int32), cache=cache)
+    mx.eval(prefill)
+    decode = model(mx.array([[token_id]], dtype=mx.int32), cache=cache)
+    mx.eval(decode)
+    return True
 
 
 # Optional Harmony adapter import
@@ -84,6 +104,8 @@ class BatchedEngine(BaseEngine):
         enable_thinking: bool | None = None,
         model_settings: Any | None = None,
         prefill_eviction_callback: Any | None = None,
+        *,
+        lora: "AdapterBinding | None" = None,
     ):
         """
         Initialize the batched engine.
@@ -103,6 +125,7 @@ class BatchedEngine(BaseEngine):
         self._enable_thinking = enable_thinking
         self._model_settings = model_settings
         self._prefill_eviction_callback = prefill_eviction_callback
+        self._lora = lora
 
         self._model = None
         self._tokenizer = None
@@ -363,9 +386,22 @@ class BatchedEngine(BaseEngine):
             )
 
         loop = asyncio.get_running_loop()
-        self._model, self._tokenizer = await loop.run_in_executor(
+        model, tokenizer = await loop.run_in_executor(
             get_mlx_executor(), _load_model_sync
         )
+        if self._lora is not None:
+            from ..lora_adapter import attach_lora
+
+            wrapped = await loop.run_in_executor(
+                get_mlx_executor(), attach_lora, model, self._lora
+            )
+            logger.info(
+                "Applied LoRA adapter %s to %s (%d modules)",
+                self._lora.source.public_id,
+                self._lora.base.model_id,
+                wrapped,
+            )
+        self._model, self._tokenizer = model, tokenizer
         # The scheduler repairs only its deep copy, and API tool parsing reads
         # this tokenizer. Repair it here only for MiMo-format templates (#4933).
         if is_mimo_tool_template(getattr(self._tokenizer, "chat_template", None)):
@@ -455,7 +491,7 @@ class BatchedEngine(BaseEngine):
         # After the fp16 recast so the adapter takes the activation dtype, and
         # before the fusions and packers that replace the projections.
         lora_path = getattr(self._model_settings, "lora_adapter", None)
-        if lora_path:
+        if lora_path and self._lora is None:
             wrapped = await loop.run_in_executor(
                 get_mlx_executor(), apply_adapter, self._model, lora_path
             )
@@ -544,6 +580,15 @@ class BatchedEngine(BaseEngine):
                 apply_qwen35_fa256_attention_patch()
             except Exception:
                 logger.debug("Qwen FA-256 steel patch not applied", exc_info=True)
+
+        try:
+            from ..patches.qwen35_gdn_decode import (
+                apply_qwen35_gdn_decode_patch,
+            )
+
+            apply_qwen35_gdn_decode_patch()
+        except Exception:
+            logger.debug("Qwen fused GDN decode patch not applied", exc_info=True)
 
         # Qwen3.5/3.6 q4 prefill linears -> native qmm tile tuned for long
         # batches. Strictly gated in the patch; decode and unsupported linears
@@ -723,9 +768,7 @@ class BatchedEngine(BaseEngine):
                     get_mlx_executor(),
                     _enable_ane_prefill,
                 )
-                if ane_count or getattr(
-                    self._model, "_omlx_ane_gdn_prefill_count", 0
-                ):
+                if ane_count or getattr(self._model, "_omlx_ane_gdn_prefill_count", 0):
                     ane_prefill_sequence_length = requested_ane_sequence_length
             except Exception:
                 logger.warning("Qwen ANE prefill not enabled", exc_info=True)
@@ -759,6 +802,13 @@ class BatchedEngine(BaseEngine):
             except Exception:
                 logger.debug("qwen3_5 ragged decode patch not applied", exc_info=True)
 
+        try:
+            from ..patches.qwen35_compiled_mlp import CompiledMLPBlocks
+
+            CompiledMLPBlocks.install(self._model)
+        except Exception:
+            logger.debug("Qwen compiled MLP dispatch not installed", exc_info=True)
+
         # Create engine config (copy to avoid mutating the shared instance)
         scheduler_config = (
             copy.copy(self._scheduler_config)
@@ -784,6 +834,19 @@ class BatchedEngine(BaseEngine):
             tokenizer=self._tokenizer,
             config=engine_config,
         )
+
+        warmup_started = time.perf_counter()
+        warmed_up = await loop.run_in_executor(
+            self._engine.engine._mlx_executor,
+            _warmup_bailing_hybrid,
+            self._model,
+            getattr(self._tokenizer, "bos_token_id", None) or 0,
+        )
+        if warmed_up:
+            logger.info(
+                "Ling inference warmup completed in %.2fs",
+                time.perf_counter() - warmup_started,
+            )
 
         await self._engine.engine.start()
 
@@ -1190,9 +1253,9 @@ class BatchedEngine(BaseEngine):
             frequency_penalty=kwargs.get("frequency_penalty", 0.0),
             stop=stop or [],
             ignore_eos=bool(kwargs.get("ignore_eos", False)),
-            thinking_budget=kwargs.get("thinking_budget", None),
-            compiled_grammar=kwargs.get("compiled_grammar", None),
-            seed=kwargs.get("seed", None),
+            thinking_budget=kwargs.get("thinking_budget"),
+            compiled_grammar=kwargs.get("compiled_grammar"),
+            seed=kwargs.get("seed"),
             stop_skips_reasoning=kwargs.get("stop_skips_reasoning", False),
             logits_observer=kwargs.get("logits_observer"),
             logprobs=bool(kwargs.get("logprobs", False)),
@@ -1281,9 +1344,9 @@ class BatchedEngine(BaseEngine):
             frequency_penalty=kwargs.get("frequency_penalty", 0.0),
             stop=stop or [],
             ignore_eos=bool(kwargs.get("ignore_eos", False)),
-            thinking_budget=kwargs.get("thinking_budget", None),
-            compiled_grammar=kwargs.get("compiled_grammar", None),
-            seed=kwargs.get("seed", None),
+            thinking_budget=kwargs.get("thinking_budget"),
+            compiled_grammar=kwargs.get("compiled_grammar"),
+            seed=kwargs.get("seed"),
             stop_skips_reasoning=kwargs.get("stop_skips_reasoning", False),
             logits_observer=kwargs.get("logits_observer"),
             logprobs=bool(kwargs.get("logprobs", False)),

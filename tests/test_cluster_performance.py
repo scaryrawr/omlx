@@ -366,7 +366,31 @@ class _WorkerGroup:
         return 2
 
 
-def test_sampling_rank_optimization_is_capability_gated_and_restored():
+def _make_pipeline_source_inspectable(monkeypatch):
+    from omlx.cluster import runtime_optimizations
+
+    source = """
+def __call__(self, value, cache=None):
+    pipeline_rank = self.pipeline_rank
+    pipeline_size = self.pipeline_size
+    if pipeline_rank != 0:
+        value = mx.distributed.send(value, pipeline_rank - 1)
+    if pipeline_size > 1:
+        value = mx.distributed.all_gather(value)
+    return value
+"""
+    original = runtime_optimizations.inspect.getsource
+
+    def getsource(value):
+        if value is _ValidatedPipeline.__call__:
+            return source
+        return original(value)
+
+    monkeypatch.setattr(runtime_optimizations.inspect, "getsource", getsource)
+
+
+def test_sampling_rank_optimization_is_capability_gated_and_restored(monkeypatch):
+    _make_pipeline_source_inspectable(monkeypatch)
     settings = replace(
         execution_profile("balanced"),
         sampling_rank_only=True,
@@ -386,9 +410,9 @@ def test_sampling_rank_optimization_is_capability_gated_and_restored():
     ) as capabilities:
         assert capabilities["sampling_rank_only"]["active"] is True
         assert capabilities["rank_zero_logits"]["active"] is False
-        assert capabilities["pipeline_prefill_overlap"]["active"] is True, (
-            capabilities["pipeline_prefill_overlap"]["reason"]
-        )
+        assert capabilities["pipeline_prefill_overlap"]["active"] is True, capabilities[
+            "pipeline_prefill_overlap"
+        ]["reason"]
         assert mx.distributed.all_gather is not original_gather
         assert mx.distributed.send is not original_send
         assert _ValidatedPipeline.__call__ is not original_call
@@ -465,6 +489,8 @@ def test_rank_zero_sampling_stays_off_when_another_rank_cannot_use_it(monkeypatc
 def test_worker_rank_skips_vocab_projection_when_adapter_declares_contract(
     monkeypatch,
 ):
+    _make_pipeline_source_inspectable(monkeypatch)
+
     class Cache:
         state = mx.array([0])
 
@@ -596,8 +622,7 @@ def test_token_all_sum_is_scheduled_after_the_logprob_graph(monkeypatch, group):
 
 def test_pipeline_prefill_schedule_has_equal_fill_and_drain_timeline():
     schedules = [
-        pipeline_prefill_schedule(10, 4, rank=rank, world_size=3)
-        for rank in range(3)
+        pipeline_prefill_schedule(10, 4, rank=rank, world_size=3) for rank in range(3)
     ]
 
     assert {len(schedule) for schedule in schedules} == {5}
@@ -621,6 +646,7 @@ def test_pipeline_prefill_schedule_has_equal_fill_and_drain_timeline():
 
 
 def test_staggered_prompt_queues_and_flushes_every_real_chunk(monkeypatch):
+    _make_pipeline_source_inspectable(monkeypatch)
     sends = []
     gathers = []
     async_values = []
@@ -666,9 +692,9 @@ def test_staggered_prompt_queues_and_flushes_every_real_chunk(monkeypatch):
         settings,
         batchable=True,
     ) as capabilities:
-        assert capabilities["pipeline_prefill_overlap"]["active"] is True, (
-            capabilities["pipeline_prefill_overlap"]["reason"]
-        )
+        assert capabilities["pipeline_prefill_overlap"]["active"] is True, capabilities[
+            "pipeline_prefill_overlap"
+        ]["reason"]
         mlx_generate.PromptProcessingBatch.prompt(batch, [list(range(9))])
 
     # The scheduler honours the same eight-token step the memory guard approved,

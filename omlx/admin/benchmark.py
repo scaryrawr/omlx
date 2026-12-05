@@ -13,11 +13,12 @@ import re
 import time
 import uuid
 from collections.abc import Callable
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from enum import StrEnum
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 from pydantic import BaseModel, field_validator
 
@@ -135,7 +136,7 @@ class BenchmarkRequest(BaseModel):
     # When set, the benchmark runs against a remote OpenAI-compatible
     # endpoint instead of a local engine and model_id is the remote
     # model name (not validated against the local catalog).
-    external: Optional[ExternalEndpointConfig] = None
+    external: ExternalEndpointConfig | None = None
 
     @field_validator("prompt_lengths")
     @classmethod
@@ -153,9 +154,7 @@ class BenchmarkRequest(BaseModel):
     @classmethod
     def validate_generation_length(cls, v: int) -> int:
         if v <= 0:
-            raise ValueError(
-                f"Generation length ({v}) must be higher than 0"
-            )
+            raise ValueError(f"Generation length ({v}) must be higher than 0")
         return v
 
     @field_validator("batch_sizes")
@@ -195,12 +194,12 @@ class BenchmarkRun:
 
     bench_id: str
     request: BenchmarkRequest
-    queue_id: Optional[str] = None
+    queue_id: str | None = None
     status: str = "running"  # running, completed, cancelled, error
     events: list[dict] = field(default_factory=list)
     cond: asyncio.Condition = field(default_factory=asyncio.Condition)
     terminal: bool = False
-    task: Optional[asyncio.Task] = None
+    task: asyncio.Task | None = None
     results: list[dict] = field(default_factory=list)
     error_message: str = ""
     # Acceleration features active when the benchmark started. Results are
@@ -210,9 +209,9 @@ class BenchmarkRun:
     # Same snapshot in the upload payload's shape: [{key, label, detail?}].
     feature_flags: list[dict] = field(default_factory=list)
     # Performance-relevant subset of the model's settings at run start.
-    model_settings_snapshot: Optional[dict] = None
+    model_settings_snapshot: dict | None = None
     # Host telemetry sampler, running for the duration of the tests.
-    sampler: Optional[Any] = None
+    sampler: Any | None = None
     # Lifetime footprint high-water mark before the tests began, so the run's
     # own peak can be told apart from a larger one set earlier in the process.
     lifetime_footprint_at_start: int = 0
@@ -256,9 +255,9 @@ class _FeatureFlagSpec:
     legacy: str
     key: str
     label: str
-    detail_attr: Optional[str] = None
-    detail_key_fmt: Optional[str] = None
-    detail_label_fmt: Optional[str] = None
+    detail_attr: str | None = None
+    detail_key_fmt: str | None = None
+    detail_label_fmt: str | None = None
 
 
 # `mtp_enabled` is surfaced as "Lightning MTP" everywhere in the UI, so the
@@ -288,13 +287,13 @@ _FEATURE_FLAG_SPECS = (
 )
 
 
-def _sample_window(run: "BenchmarkRun", window_start: float) -> Optional[dict]:
+def _sample_window(run: "BenchmarkRun", window_start: float) -> dict | None:
     """Aggregate host telemetry for the interval a single test occupied."""
     if run.sampler is None:
         return None
     try:
         return run.sampler.window(window_start, time.monotonic())
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.debug(f"Benchmark: system metrics unavailable: {e}")
         return None
 
@@ -314,7 +313,7 @@ def _detect_experimental_features(model_settings: Any) -> list[str]:
     ]
 
 
-def _format_bits(value: Any) -> Optional[str]:
+def _format_bits(value: Any) -> str | None:
     """Render a bit-width for display, dropping a trailing .0 (4.0 -> "4")."""
     try:
         number = float(value)
@@ -338,9 +337,7 @@ def _derive_feature_flags(model_settings: Any) -> list[dict]:
             continue
         key, label = spec.key, spec.label
         if spec.attr == "turboquant_kv_enabled":
-            scheme = getattr(
-                model_settings, "turboquant_kv_scheme", "turboquant"
-            )
+            scheme = getattr(model_settings, "turboquant_kv_scheme", "turboquant")
             if scheme in ("affine4", "affine8"):
                 key, label = f"{scheme}_kv", f"Affine{scheme[-1]} KV"
         if spec.detail_attr:
@@ -468,7 +465,7 @@ def _filter_uploaded_settings(
         return None
     try:
         raw = to_dict()
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.warning(f"Benchmark: failed to serialize model settings: {e}")
         return None
 
@@ -608,12 +605,12 @@ def _with_benchmark_context(
     }
 
 
-def get_run(bench_id: str) -> Optional[BenchmarkRun]:
+def get_run(bench_id: str) -> BenchmarkRun | None:
     """Get a benchmark run by ID."""
     return _benchmark_runs.get(bench_id)
 
 
-def get_active_run() -> Optional[BenchmarkRun]:
+def get_active_run() -> BenchmarkRun | None:
     """Return the currently-running throughput benchmark, if any.
 
     Discovery surface for clients that need to attach to an in-progress
@@ -627,9 +624,7 @@ def get_active_run() -> Optional[BenchmarkRun]:
     return None
 
 
-def create_run(
-    request: BenchmarkRequest, queue_id: Optional[str] = None
-) -> BenchmarkRun:
+def create_run(request: BenchmarkRequest, queue_id: str | None = None) -> BenchmarkRun:
     """Create and register a new benchmark run."""
     bench_id = f"bench-{uuid.uuid4().hex[:12]}"
     run = BenchmarkRun(bench_id=bench_id, request=request, queue_id=queue_id)
@@ -704,7 +699,7 @@ async def run_queue(
         while True:
             try:
                 await run_benchmark(run, engine_pool)
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 logger.error(
                     f"Benchmark queue: run {run.bench_id} raised: {e}", exc_info=True
                 )
@@ -981,7 +976,7 @@ async def _restore_concurrency(
         return
     try:
         await engine_pool.apply_max_concurrent_requests(previous)
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.warning(f"Benchmark: max concurrent requests restore failed: {e}")
 
 
@@ -1037,10 +1032,8 @@ async def _run_single_test(
         )
 
     # Reset peak memory tracking
-    try:
+    with suppress(Exception):
         mx.reset_peak_memory()
-    except Exception:
-        pass
 
     start_time = time.perf_counter()
     first_token_time = None
@@ -1252,9 +1245,13 @@ def _log_ane_benchmark_trace(
         counts: dict[int, int] = {}
         for value in values:
             counts[value] = counts.get(value, 0) + 1
-        return ",".join(
-            f"{width}x{count}" for width, count in sorted(counts.items(), reverse=True)
-        ) or "none"
+        return (
+            ",".join(
+                f"{width}x{count}"
+                for width, count in sorted(counts.items(), reverse=True)
+            )
+            or "none"
+        )
 
     logger.info(
         "[benchmark-ane-summary] pp=%d prefill_tokens=%d sequence_length=%d "
@@ -1298,14 +1295,10 @@ def _log_ane_benchmark_trace(
         operations = int(values.get("operations", 0) or 0)
         configured_layers = int(config.get(layer_key, 0) or 0)
         compiled_value = config.get(compiled_key)
-        compiled_layers = (
-            None if compiled_value is None else int(compiled_value)
-        )
+        compiled_layers = None if compiled_value is None else int(compiled_value)
         # Expectations follow what the patch actually compiled; the settings
         # value is only the fallback when the runtime state is unknown.
-        layers = (
-            compiled_layers if compiled_layers is not None else configured_layers
-        )
+        layers = compiled_layers if compiled_layers is not None else configured_layers
         observed_shapes = operations / layers if layers > 0 else 0.0
         expected_operations = full_shapes * layers
         per_op = max(operations, 1)
@@ -1446,10 +1439,8 @@ async def _run_batch_test(
     # Submit all requests concurrently. Nothing else generates during the
     # gather, so the process-global peak counter belongs to this batch.
     if HAS_MLX:
-        try:
+        with suppress(Exception):
             mx.reset_peak_memory()
-        except Exception:
-            pass
     wall_start = time.perf_counter()
     results = await asyncio.gather(
         *[_single_request(prompts[i]) for i in range(batch_size)]
@@ -1650,7 +1641,7 @@ class _ChatBenchmark:
     @classmethod
     def for_engine(
         cls, engine: Any, context_profile: BenchmarkContextProfile | str
-    ) -> Optional["_ChatBenchmark"]:
+    ) -> "_ChatBenchmark | None":
         if callable(getattr(engine, "benchmark_endpoint", None)):
             return cls(engine, context_profile)
         return None
@@ -1771,7 +1762,7 @@ def _upload_model_name(model_id: str) -> str:
 
 def _upload_model_repo(
     model_id: str, entry: Any = None, model_dirs: Any = None
-) -> Optional[str]:
+) -> str | None:
     """Org-qualified repo id to publish alongside the model name (#1808).
 
     Uses the same derivation as the models UI display name: the HF repo id
@@ -1789,7 +1780,7 @@ def _upload_model_repo(
             source_repo_id=getattr(entry, "source_repo_id", None),
             source_path=getattr(entry, "source_path", None),
         )
-    except Exception as e:  # noqa: BLE001
+    except Exception as e:
         logger.debug(f"Benchmark: repo derivation failed: {e}")
         return None
     if not isinstance(derived, str) or derived == model_id or "/" not in derived:
@@ -2375,7 +2366,7 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
         try:
             run.sampler = SystemSampler()
             run.sampler.start()
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             logger.warning(f"Benchmark: host sampling unavailable: {e}")
             run.sampler = None
 
@@ -2384,20 +2375,14 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
         if model_settings is not None and getattr(
             model_settings, "qwen35_ane_prefill_enabled", False
         ):
-            gdn_enabled = bool(
-                getattr(model_settings, "qwen35_ane_prefill_gdn", False)
-            )
+            gdn_enabled = bool(getattr(model_settings, "qwen35_ane_prefill_gdn", False))
             # The settings flag only records intent. The load-time patch stores
             # what it actually compiled on the model, so the trace and the
             # uploaded metadata reflect the runtime state (the patch can find
             # no eligible layers or drop layers at the program budget).
             loaded_model = getattr(engine, "_model", None)
-            compiled_mlp = getattr(
-                loaded_model, "_omlx_ane_mlp_prefill_count", None
-            )
-            compiled_gdn = getattr(
-                loaded_model, "_omlx_ane_gdn_prefill_count", None
-            )
+            compiled_mlp = getattr(loaded_model, "_omlx_ane_mlp_prefill_count", None)
+            compiled_gdn = getattr(loaded_model, "_omlx_ane_gdn_prefill_count", None)
             ane_active = bool(compiled_mlp or compiled_gdn)
             ane_trace_config = {
                 "sequence_length": int(
@@ -2538,7 +2523,6 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
             run.results.append(result)
 
             await _send_event(run, {"type": "result", "data": result})
-
 
         # Phase 4: Batch tests
         # Each request has a unique UUID prefix (no cache hits)
@@ -2726,10 +2710,8 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
             },
         )
         # Try to unload the model on cancellation
-        try:
+        with suppress(Exception):
             await engine_pool._unload_engine(request.model_id)
-        except Exception:
-            pass
 
     except Exception as e:
         logger.error(f"Benchmark error: {e}", exc_info=True)
@@ -2743,21 +2725,19 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
             },
         )
         # Try to unload the model on error
-        try:
+        with suppress(Exception):
             await engine_pool._unload_engine(request.model_id)
-        except Exception:
-            pass
 
     finally:
         if chat is not None:
             try:
                 await chat.aclose()
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 logger.debug(f"Benchmark: client close failed: {e}")
         if run.sampler is not None:
             try:
                 run.sampler.stop()
-            except Exception as e:  # noqa: BLE001
+            except Exception as e:
                 logger.debug(f"Benchmark: sampler stop failed: {e}")
         _restore_speed_priority(engine_pool, previous_speed_priority)
         _restore_prefill_first(engine_pool, previous_decode_fairness)

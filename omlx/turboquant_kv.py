@@ -11,12 +11,9 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import List, Optional
 
 import mlx.core as mx
 from mlx_lm.models.cache import (
-    KVCache,
-    _BaseCache,
     create_attention_mask,
     create_causal_mask,
     dynamic_roll,
@@ -35,9 +32,6 @@ from mlx_vlm.turboquant import (
     _slice_state,
     _slice_state_range,
     _state_length,
-    _state_nbytes,
-    _validate_bits,
-    _write_state,
     turboquant_enabled,
 )
 
@@ -301,6 +295,7 @@ def _join_state_token_axis(states, capacity: int):
         start += _state_length(state)
     return _place_states(states[0], placements, _state_rows(states[0]), capacity)
 
+
 def _write_state_rows(dst, src, starts):
     """Write row ``b`` of ``src`` at token column ``starts[b]`` of ``dst``."""
     length = _state_length(src)
@@ -312,8 +307,6 @@ def _write_state_rows(dst, src, starts):
                 ]
         else:
             _write_state_rows(dst_field, src_field, starts)
-
-
 
 
 def _shift_state_rows(state, moves, end: int):
@@ -357,8 +350,7 @@ def _roll_state(state, shifts, axis: int = 2):
         return TurboQuantPolarState(
             dynamic_roll(state.radii, shifts, axis=axis),
             tuple(
-                dynamic_roll(level, shifts, axis=axis)
-                for level in state.level_indices
+                dynamic_roll(level, shifts, axis=axis) for level in state.level_indices
             ),
         )
     if isinstance(state, TurboQuantPolarProdState):
@@ -408,7 +400,7 @@ class BatchTurboQuantKVCache(TurboQuantKVCache):
             self._left_padded = bool(mx.any(self._left_padding).item())
         return self._left_padded
 
-    def __init__(self, left_padding: List[int], bits: float = 4.0, seed: int = 0):
+    def __init__(self, left_padding: list[int], bits: float = 4.0, seed: int = 0):
         super().__init__(bits=bits, seed=seed)
         self.group_size = 0
         self.left_padding = mx.array(left_padding)
@@ -416,7 +408,7 @@ class BatchTurboQuantKVCache(TurboQuantKVCache):
         # B=1: offset is int (parent-compatible, zero overhead decode)
         # B>1: offset is mx.array (per-request, needs override)
         if self._batch_size > 1:
-            self.offset = mx.array([-l for l in left_padding])
+            self.offset = mx.array([-layer_index for layer_index in left_padding])
         else:
             self.offset = -left_padding[0]
         self._right_padding = None
@@ -579,7 +571,7 @@ class BatchTurboQuantKVCache(TurboQuantKVCache):
         self,
         N: int,
         return_array: bool = False,
-        window_size: Optional[int] = None,
+        window_size: int | None = None,
     ):
         offset = self.offset
         if isinstance(offset, int):
@@ -623,7 +615,9 @@ class BatchTurboQuantKVCache(TurboQuantKVCache):
             # left padding); sync the physical end before switching to
             # per-request array offsets, where the parent no longer maintains
             # it.
-            lp0 = int(self.left_padding[0].item()) if self.left_padding is not None else 0
+            lp0 = (
+                int(self.left_padding[0].item()) if self.left_padding is not None else 0
+            )
             self._phys_end = max(self._phys_end, self.offset + lp0)
             self.offset = mx.array([self.offset])
 
@@ -695,7 +689,7 @@ class BatchTurboQuantKVCache(TurboQuantKVCache):
         self._cached_state = None
         self._cached_state_offset = -1
 
-    def extend(self, other: "BatchTurboQuantKVCache"):
+    def extend(self, other: BatchTurboQuantKVCache):
         if not isinstance(other, BatchTurboQuantKVCache):
             raise TypeError(
                 "BatchTurboQuantKVCache.extend expected BatchTurboQuantKVCache, "
@@ -786,7 +780,7 @@ class BatchTurboQuantKVCache(TurboQuantKVCache):
         return tq
 
     @classmethod
-    def merge(cls, caches: List[TurboQuantKVCache]) -> "BatchTurboQuantKVCache":
+    def merge(cls, caches: list[TurboQuantKVCache]) -> BatchTurboQuantKVCache:
         for cache in caches:
             if not isinstance(cache, TurboQuantKVCache):
                 raise TypeError(
@@ -814,7 +808,7 @@ class BatchTurboQuantKVCache(TurboQuantKVCache):
             )
         lengths = [c.offset for c in caches]
         max_length = max(lengths)
-        padding = [max_length - l for l in lengths]
+        padding = [max_length - layer_index for layer_index in lengths]
 
         batch = cls(padding, bits=bits, seed=seed)
 
