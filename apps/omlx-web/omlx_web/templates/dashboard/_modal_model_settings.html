@@ -47,6 +47,7 @@
                         ('ms-profiles', t('modal.model_settings.profiles.section_label'), "!modelSettings.is_diffusion_model"),
                         ('ms-basic', t('modal.model_settings.basic_label'), "true"),
                         ('ms-generation', t('modal.model_settings.generation_label'), ms_llm),
+                        ('ms-media', t('modal.model_settings.minicpm_media'), "modelSettings.is_minicpm_model"),
                         ('ms-acceleration', t('modal.model_settings.acceleration_label'), ms_llm_non_diffusion),
                         ('ms-memory', t('modal.model_settings.memory_label'), ms_llm_non_diffusion),
                         ('ms-adapter', t('modal.model_settings.lora_adapter'), ms_llm_non_diffusion),
@@ -366,6 +367,7 @@
                                 <option value="audio_tts">{{ t('modal.model_settings.model_type_audio_tts') }}</option>
                                 <option value="audio_sts">{{ t('modal.model_settings.model_type_audio_sts') }}</option>
                                 <option value="decision">{{ t('modal.model_settings.model_type_decision') }}</option>
+                                <option value="image">{{ t('modal.model_settings.model_type_image') }}</option>
                             </select>
                         </label>
                         <!-- Embedding context window -->
@@ -525,6 +527,36 @@
                     </section>
                 </template>
 
+                <template x-if="modelSettings.is_minicpm_model">
+                    <section id="ms-media" class="model-settings-section mt-8">
+                        <h3 class="text-xs font-bold uppercase tracking-widest text-neutral-400 mb-3">{{ t('modal.model_settings.minicpm_media') }}</h3>
+                        <div class="{{ ms_rows }}">
+                            <label class="{{ ms_row }}">
+                                <span class="min-w-0">
+                                    <span class="block {{ ms_row_label }}">{{ t('modal.model_settings.minicpm_downsample_mode') }}</span>
+                                    <span class="{{ ms_row_hint }}">{{ t('modal.model_settings.minicpm_downsample_mode_hint') }}</span>
+                                </span>
+                                <select x-model="modelSettings.mm_processor_kwargs.downsample_mode"
+                                        class="{{ ms_field_short }}">
+                                    <option value="">{{ t('modal.model_settings.placeholder_default') }}</option>
+                                    <option value="4x">4x</option>
+                                    <option value="16x">16x</option>
+                                </select>
+                            </label>
+                            <label class="{{ ms_row }}">
+                                <span class="min-w-0">
+                                    <span class="block {{ ms_row_label }}">{{ t('modal.model_settings.minicpm_max_slice_nums') }}</span>
+                                    <span class="{{ ms_row_hint }}">{{ t('modal.model_settings.minicpm_max_slice_nums_hint') }}</span>
+                                </span>
+                                <input type="number" x-model.number="modelSettings.mm_processor_kwargs.max_slice_nums"
+                                       min="1" step="1"
+                                       placeholder="{{ t('modal.model_settings.placeholder_default') }}"
+                                       class="{{ ms_field_short }}">
+                            </label>
+                        </div>
+                    </section>
+                </template>
+
                 <!-- Acceleration -->
                 <section id="ms-acceleration" class="model-settings-section mt-8" x-show="{{ ms_llm_non_diffusion }}" x-cloak>
                     <h3 class="text-xs font-bold uppercase tracking-widest text-neutral-400 mb-3">{{ t('modal.model_settings.acceleration_label') }}</h3>
@@ -632,12 +664,66 @@
                                         </template>
                                     </select>
                                 </div>
-                                <div>
-                                    <label class="flex items-center gap-2 text-sm font-medium text-neutral-700">
-                                        <input type="checkbox" x-model="modelSettings.dflash_draft_quant_enabled" class="rounded border-neutral-300">
-                                        <span>{{ t('modal.model_settings.dflash_draft_quant') }}</span>
-                                    </label>
-                                    <p class="text-xs text-neutral-400 mt-1">{{ t('modal.model_settings.dflash_draft_quant_help') }}</p>
+                                <div class="bg-neutral-50 rounded-xl">
+                                    <div class="flex items-start justify-between gap-3">
+                                        <div class="min-w-0">
+                                            <span class="text-sm font-medium text-neutral-700">{{ t('modal.model_settings.dflash_quantization') }}</span>
+                                            <p class="text-xs text-neutral-500 mt-0.5">{{ t('modal.model_settings.dflash_draft_quant_hint') }}</p>
+                                        </div>
+                                        <button type="button" @click="modelSettings.dflash_draft_quant_enabled = !modelSettings.dflash_draft_quant_enabled"
+                                                :class="modelSettings.dflash_draft_quant_enabled ? 'bg-black' : 'bg-neutral-200'"
+                                                role="switch"
+                                                :aria-checked="modelSettings.dflash_draft_quant_enabled ? 'true' : 'false'"
+                                                class="relative flex-shrink-0 w-11 h-6 mt-0.5 rounded-full transition-colors duration-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-black">
+                                            <span :class="modelSettings.dflash_draft_quant_enabled ? 'translate-x-5' : 'translate-x-0'"
+                                                  class="block w-5 h-5 bg-white rounded-full shadow-sm transform transition-transform duration-300 absolute top-0.5 left-0.5"></span>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="grid grid-cols-2 gap-3 pl-4" x-show="modelSettings.dflash_draft_quant_enabled" x-transition>
+                                    <div>
+                                        <label class="block text-xs font-bold uppercase tracking-wider text-neutral-500 mb-2">{{ t('modal.model_settings.dflash_weight_bits') }}</label>
+                                        <select x-model="modelSettings.dflash_draft_quant_weight_bits"
+                                                class="w-full px-4 py-2.5 border border-neutral-200 rounded-lg text-sm focus:ring-2 focus:ring-neutral-900 focus:border-transparent transition-all bg-white">
+                                            <option value="2">{{ t('modal.model_settings.bits_2') }}</option>
+                                            <option value="4" selected>{{ t('modal.model_settings.bits_4') }}</option>
+                                            <option value="8">{{ t('modal.model_settings.bits_8') }}</option>
+                                        </select>
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-bold uppercase tracking-wider text-neutral-500 mb-2">{{ t('modal.model_settings.dflash_group_size') }}</label>
+                                        <select x-model="modelSettings.dflash_draft_quant_group_size"
+                                                class="w-full px-4 py-2.5 border border-neutral-200 rounded-lg text-sm focus:ring-2 focus:ring-neutral-900 focus:border-transparent transition-all bg-white">
+                                            <option value="32">32</option>
+                                            <option value="64" selected>64</option>
+                                            <option value="128">128</option>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="pt-2 border-t border-neutral-200 space-y-3">
+                                    <p class="text-xs font-bold uppercase tracking-wider text-neutral-500">{{ t('modal.model_settings.dflash_long_context_tuning') }}</p>
+                                    <div>
+                                        <label class="block text-xs font-bold uppercase tracking-wider text-neutral-500 mb-2">{{ t('modal.model_settings.dflash_draft_window') }}</label>
+                                        <input type="number" x-model.number="modelSettings.dflash_draft_window_size" min="1" step="128" placeholder="2048"
+                                               class="w-full px-4 py-2.5 border border-neutral-200 rounded-lg text-sm focus:ring-2 focus:ring-neutral-900 focus:border-transparent transition-all">
+                                        <p class="text-xs text-neutral-400 mt-1">{{ t('modal.model_settings.dflash_draft_window_hint') }}</p>
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-bold uppercase tracking-wider text-neutral-500 mb-2">{{ t('modal.model_settings.dflash_block_size_label') }}</label>
+                                        <input type="number" x-model.number="modelSettings.dflash_block_size" min="1" step="1" placeholder="{{ t('modal.model_settings.dflash_block_size_placeholder') }}"
+                                               class="w-full px-4 py-2.5 border border-neutral-200 rounded-lg text-sm focus:ring-2 focus:ring-neutral-900 focus:border-transparent transition-all">
+                                        <p class="text-xs text-neutral-400 mt-1">{{ t('modal.model_settings.dflash_block_size_hint') }}</p>
+                                    </div>
+                                    <div>
+                                        <label class="block text-xs font-bold uppercase tracking-wider text-neutral-500 mb-2">{{ t('modal.model_settings.dflash_verify_mode') }}</label>
+                                        <select x-model="modelSettings.dflash_verify_mode"
+                                                class="w-full px-4 py-2.5 border border-neutral-200 rounded-lg text-sm focus:ring-2 focus:ring-neutral-900 focus:border-transparent transition-all bg-white">
+                                            <option value="adaptive" :disabled="modelSettings.is_minicpm_model">{{ t('modal.model_settings.dflash_verify_adaptive') }}</option>
+                                            <option value="dflash">dflash</option>
+                                            <option value="off" :disabled="modelSettings.is_minicpm_model">{{ t('modal.model_settings.dflash_verify_off') }}</option>
+                                        </select>
+                                        <p class="text-xs text-neutral-400 mt-1">{{ t('modal.model_settings.dflash_verify_hint') }}</p>
+                                    </div>
                                 </div>
                             </div>
                         </div>
@@ -1327,6 +1413,35 @@
                             <!-- Empty state -->
                             <p x-show="modelSettings.ctKwargEntries.length === 0" class="text-xs text-neutral-400 text-center py-1">{{ t('modal.model_settings.no_kwargs') }}</p>
                         </div>
+
+                        <!-- LoRA Adapter -->
+                        <div class="px-4 py-3.5 space-y-2" x-show="!modelSettings.is_diffusion_model && !selectedModel?.adapter" x-cloak>
+                            <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 sm:gap-6">
+                                <div class="min-w-0">
+                                    <span class="text-sm font-medium text-neutral-700">{{ t('modal.model_settings.lora_adapter') }}</span>
+                                    <p class="text-xs text-neutral-500 mt-0.5">{{ t('modal.model_settings.lora_adapter_hint') }}</p>
+                                </div>
+                                <select x-model="modelSettings.lora_adapter" class="{{ ms_field }}">
+                                    <option value="">{{ t('modal.model_settings.lora_adapter_none') }}</option>
+                                    <template x-for="a in loraAdapterOptions()" :key="a.path">
+                                        <option :value="a.path"
+                                                :disabled="loraAdapterDisabled(a)"
+                                                :selected="modelSettings.lora_adapter === a.path"
+                                                x-text="loraAdapterLabel(a)"></option>
+                                    </template>
+                                </select>
+                            </div>
+                            <p x-show="selectedLoraAdapter()?.base_model" class="text-xs text-neutral-400"
+                               x-text="window.t('modal.model_settings.lora_adapter_info').replace('{base}', selectedLoraAdapter()?.base_model || '').replace('{targets}', (selectedLoraAdapter()?.targets || []).join(', '))"></p>
+                            <p x-show="loraAdapterProblem()" class="text-xs text-amber-700" x-text="loraAdapterProblem()"></p>
+                            <p x-show="loraAdapters.length === 0 && !modelSettings.lora_adapter" class="text-xs text-neutral-400">{{ t('modal.model_settings.lora_adapter_empty') }}</p>
+                        </div>
+                        <template x-for="adapterModel in (showModelSettingsModal && selectedModel?.adapter ? [selectedModel] : [])" :key="adapterModel.id">
+                            <div class="px-4 py-3.5">
+                                {% set adapter_picker_id = 'adapterModel.id' %}
+                                {% include 'dashboard/_adapter_base_picker.html' %}
+                            </div>
+                        </template>
                     </div>
 
                     <div class="{{ ms_rows }} mb-3" x-show="!({{ ms_llm }}) && modelSettings.external_engines.length" x-cloak>

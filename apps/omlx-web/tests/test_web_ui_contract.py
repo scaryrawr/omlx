@@ -83,14 +83,18 @@ class TestLoginPage:
 
 
 class TestProtectedPages:
-    @pytest.mark.parametrize("path", ["/admin/dashboard", "/admin/chat"])
+    @pytest.mark.parametrize(
+        "path", ["/admin/dashboard", "/admin/chat", "/admin/imagine"]
+    )
     def test_browser_without_session_redirects_to_login(self, web, path):
         client, _ = web
         resp = client.get(path, headers=HTML)
         assert resp.status_code == 302
         assert resp.headers["location"] == "/admin"
 
-    @pytest.mark.parametrize("path", ["/admin/dashboard", "/admin/chat"])
+    @pytest.mark.parametrize(
+        "path", ["/admin/dashboard", "/admin/chat", "/admin/imagine"]
+    )
     def test_json_without_session_is_401(self, web, path):
         client, _ = web
         resp = client.get(path, headers=JSON)
@@ -121,6 +125,13 @@ class TestProtectedPages:
         assert resp.status_code == 200
         assert f'const serverApiKey = "{MAIN_KEY}";' in resp.text
 
+    def test_imagine_bookmarks_redirect_to_chat(self, web):
+        client, _ = web
+        _login(client)
+        resp = client.get("/admin/imagine", headers=HTML)
+        assert resp.status_code == 307
+        assert resp.headers["location"] == "/admin/chat"
+
     def test_language_change_applies_to_next_render(self, web):
         client, _ = web
         _login(client)
@@ -141,6 +152,7 @@ class TestStaticFiles:
         "path,media_type",
         [
             ("js/dashboard.js", "application/javascript"),
+            ("js/chat-image-tools.js", "application/javascript"),
             ("css/tailwind.css", "text/css"),
             ("favicon.svg", "image/svg+xml"),
             ("omlx_preset.json", "application/octet-stream"),
