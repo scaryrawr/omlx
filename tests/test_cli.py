@@ -20,11 +20,19 @@ from types import ModuleType, SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
+import requests
 
 from omlx._version import __version__
 from omlx.cli import _migrate_saved_network_auth, serve_command
 from omlx.settings import GlobalSettings
 from tests.test_settings import _write_tls_pair
+
+
+@pytest.fixture
+def empty_gateway_response():
+    response = MagicMock()
+    response.json.return_value = {"data": []}
+    return response
 
 
 class TestCLIModule:
@@ -142,8 +150,8 @@ class TestLifecycleCommand:
 
     def test_app_bundle_stop_without_running_app_is_success(self, monkeypatch, capsys):
         """`omlx stop` must not launch the macOS app just to stop it."""
-        from omlx import cli
         import omlx.utils.install as install
+        from omlx import cli
 
         monkeypatch.setattr(install, "is_app_bundle", lambda: True)
         monkeypatch.setattr(install, "is_homebrew", lambda: False)
@@ -156,8 +164,8 @@ class TestLifecycleCommand:
 
     def test_app_bundle_start_sends_command_and_waits(self, monkeypatch):
         """`omlx start` asks the app to start and waits for a running state."""
-        from omlx import cli
         import omlx.utils.install as install
+        from omlx import cli
 
         monkeypatch.setattr(install, "is_app_bundle", lambda: True)
         monkeypatch.setattr(install, "is_homebrew", lambda: False)
@@ -172,8 +180,8 @@ class TestLifecycleCommand:
 
     def test_homebrew_start_delegates_to_brew_services(self, monkeypatch):
         """Homebrew installs use the Homebrew service supervisor."""
-        from omlx import cli
         import omlx.utils.install as install
+        from omlx import cli
 
         monkeypatch.setattr(install, "is_app_bundle", lambda: False)
         monkeypatch.setattr(install, "is_homebrew", lambda: True)
@@ -224,211 +232,611 @@ class TestCLIEntryPoint:
 class TestServeCommandOptions:
     """Tests for serve command options via help output."""
 
-    def test_serve_has_model_dir_option(self):
-        """Test that serve command has --model-dir option."""
+    @pytest.fixture(scope="class")
+    def serve_help(self):
         result = subprocess.run(
             [sys.executable, "-m", "omlx.cli", "serve", "--help"],
             capture_output=True,
             text=True,
             timeout=10,
         )
-        assert "--model-dir" in result.stdout
+        assert result.returncode == 0, result.stderr
+        return result.stdout
 
-    def test_serve_has_no_max_memory_options(self):
-        """The --max-model-memory and --max-process-memory CLI flags are removed."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--max-model-memory" not in result.stdout
-        assert "--max-process-memory" not in result.stdout
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "--model-dir",
+            "--memory-guard",
+            "--memory-guard-gb",
+            "safe",
+            "balanced",
+            "aggressive",
+            "--host",
+            "--port",
+            "--max-concurrent-requests",
+            "--embedding-batch-size",
+            "--max-audio-upload-size",
+            "settings.json",
+            "--paged-ssd-cache-dir",
+            "--paged-ssd-cache-max-size",
+            "--no-cache",
+            "--mcp-config",
+            "--base-path",
+            "--api-key",
+        ],
+    )
+    def test_serve_help_includes(self, serve_help, text):
+        assert text in serve_help
 
-    def test_serve_has_memory_guard_options(self):
-        """Test that serve command exposes memory guard controls."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--memory-guard" in result.stdout
-        assert "--memory-guard-gb" in result.stdout
-        assert "safe" in result.stdout
-        assert "balanced" in result.stdout
-        assert "aggressive" in result.stdout
-
-    def test_serve_no_model_specific_options(self):
-        """Test that serve command does not have model-specific options (managed via admin page)."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        # These options are now managed via admin page, not CLI
-        assert "--pin" not in result.stdout
-        assert "--default-model" not in result.stdout
-        assert "--max-tokens" not in result.stdout
-        assert "--temperature" not in result.stdout
-        assert "--top-p" not in result.stdout
-        assert "--top-k" not in result.stdout
-        assert "--force-sampling" not in result.stdout
-
-    def test_serve_has_host_port_options(self):
-        """Test that serve command has --host and --port options."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--host" in result.stdout
-        assert "--port" in result.stdout
-
-    def test_serve_has_scheduler_options(self):
-        """Test that serve command has scheduler options."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--max-concurrent-requests" in result.stdout
-        assert "--embedding-batch-size" in result.stdout
-        assert "--max-audio-upload-size" in result.stdout
-        assert "settings.json" in result.stdout
-        assert "Default: 100MB" not in result.stdout
-
-    def test_serve_has_cache_options(self):
-        """Test that serve command has cache options."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--paged-ssd-cache-dir" in result.stdout
-        assert "--paged-ssd-cache-max-size" in result.stdout
-        assert "--no-cache" in result.stdout
-
-    def test_serve_has_mcp_option(self):
-        """Test that serve command has --mcp-config option."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--mcp-config" in result.stdout
-
-    def test_serve_has_base_path_option(self):
-        """Test that serve command has --base-path option."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--base-path" in result.stdout
-
-    def test_serve_has_api_key_option(self):
-        """Test that serve command has --api-key option."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--api-key" in result.stdout
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "--max-model-memory",
+            "--max-process-memory",
+            "--pin",
+            "--default-model",
+            "--max-tokens",
+            "--temperature",
+            "--top-p",
+            "--top-k",
+            "--force-sampling",
+            "Default: 100MB",
+        ],
+    )
+    def test_serve_help_excludes(self, serve_help, text):
+        assert text not in serve_help
 
 
 class TestLaunchCommandOptions:
     """Tests for launch command options via help output."""
 
-    def test_launch_has_host_port_options(self):
-        """Test that launch command has --host and --port options."""
+    @pytest.fixture(scope="class")
+    def launch_help(self):
         result = subprocess.run(
             [sys.executable, "-m", "omlx.cli", "launch", "--help"],
             capture_output=True,
             text=True,
             timeout=10,
         )
-        assert result.returncode == 0
-        assert "--host" in result.stdout
-        assert "--port" in result.stdout
+        assert result.returncode == 0, result.stderr
+        return result.stdout
 
-    def test_launch_has_model_option(self):
-        """Test that launch command has --model option."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "launch", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--model" in result.stdout
+    @pytest.mark.parametrize(
+        "text",
+        [
+            "--host",
+            "--port",
+            "--model",
+            "--opus",
+            "--sonnet",
+            "--haiku",
+            "--cross-session",
+            "hermes",
+            "Hermes Agent",
+            "codex_app",
+            "dsh",
+        ],
+    )
+    def test_launch_help_includes(self, launch_help, text):
+        assert text in launch_help
 
-    def test_launch_has_claude_tier_options(self):
-        """Claude tier options should remain accepted for copied app commands."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "launch", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--opus" in result.stdout
-        assert "--sonnet" in result.stdout
-        assert "--haiku" in result.stdout
-
-    def test_launch_has_cross_session_option(self):
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "launch", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert "--cross-session" in result.stdout
-
-    def test_launch_lists_hermes(self):
-        """Test that launch help lists Hermes as an available integration."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "launch", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert result.returncode == 0
-        assert "hermes" in result.stdout
-        assert "Hermes Agent" in result.stdout
-
-    def test_launch_lists_codex_app(self):
-        """Test that launch help lists the Codex Desktop App target."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "launch", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert result.returncode == 0
-        assert "codex_app" in result.stdout
-        assert "Codex App" in " ".join(result.stdout.split())
-
-    def test_launch_lists_dsh(self):
-        """Test that launch help lists the DeepSeek Harness target."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "launch", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert result.returncode == 0
-        assert "dsh" in result.stdout
-        assert "DeepSeek Harness" in " ".join(result.stdout.split())
+    @pytest.mark.parametrize("text", ["Codex App", "DeepSeek Harness"])
+    def test_launch_help_includes_wrapped_description(self, launch_help, text):
+        assert text in " ".join(launch_help.split())
 
 
 class TestLaunchCommandFunction:
     """Tests for launch command runtime behavior."""
+
+    @pytest.fixture(autouse=True)
+    def mock_model_load(self):
+        with patch("requests.post") as post:
+            yield post
+
+    @pytest.mark.parametrize("tool", ["codex", "codex_app", "copilot", "opencode"])
+    @pytest.mark.parametrize(
+        ("requested_model", "saved_model", "default_model", "expected_model"),
+        [
+            (None, None, None, "vision-alias"),
+            (None, None, "text-model", "text-model"),
+            (None, None, "raw-vision-id", "vision-alias"),
+            (None, None, "vision-alias", "vision-alias"),
+            (None, "vision-alias", "text-model", "vision-alias"),
+            (None, "removed-model", "text-model", "text-model"),
+            (None, None, "removed-model", "vision-alias"),
+            (None, None, "hidden-model", "vision-alias"),
+            (None, None, "embedding-model", "vision-alias"),
+            ("text-model", "vision-alias", "vision-alias", "text-model"),
+            ("embedding-model", None, "text-model", None),
+            ("image-model", None, "text-model", None),
+            ("helper-model", None, "text-model", None),
+            ("embeddinggemma", None, "text-model", None),
+        ],
+    )
+    def test_codex_uses_native_picker_with_all_chat_models(
+        self,
+        tool,
+        requested_model,
+        saved_model,
+        default_model,
+        expected_model,
+        mock_model_load,
+    ):
+        from omlx.cli import launch_command
+
+        integration = MagicMock()
+        integration.display_name = "Codex"
+        integration.is_installed.return_value = True
+        health_response = MagicMock()
+        health_response.json.return_value = {"default_model": default_model}
+        status_response = MagicMock()
+        status_response.ok = True
+        status_response.json.return_value = {
+            "models": [
+                {
+                    "id": "raw-vision-id",
+                    "model_alias": "vision-alias",
+                    "model_type": "vlm",
+                    "max_context_window": 131072,
+                    "enable_thinking": True,
+                    "reasoning_effort_options": ["xhigh", "medium", "low"],
+                    "reasoning_effort_default": "xhigh",
+                    "loaded": False,
+                },
+                {
+                    "id": "text-model",
+                    "model_type": "llm",
+                    "max_context_window": 8192,
+                    "enable_thinking": False,
+                    "loaded": True,
+                },
+                {"id": "embedding-model", "model_type": "embedding"},
+                {"id": "helper-model", "model_type": "llm", "is_helper": True},
+                {
+                    "id": "embeddinggemma",
+                    "model_type": "vlm",
+                    "config_model_type": "embedding_gemma2",
+                },
+                {"id": "hidden-model", "model_type": "llm", "is_hidden": True},
+                {"id": "audio-model", "model_type": "stt"},
+                {"id": "image-model", "model_type": "llm", "engine_type": "image"},
+                {
+                    "id": "voice-model",
+                    "model_type": "audio_sts",
+                    "realtime_voice": True,
+                },
+            ]
+        }
+        models_response = MagicMock()
+        models_response.json.return_value = {
+            "data": [
+                {"id": "vision-alias"},
+                {"id": "text-model"},
+                {"id": "embedding-model"},
+                {"id": "helper-model"},
+                {"id": "embeddinggemma"},
+                {"id": "audio-model"},
+                {"id": "image-model"},
+                {"id": "voice-model"},
+                {"id": "decider", "model_type": "decision"},
+                {"id": "image-alias", "model_type": "image"},
+                {"id": "video-model", "model_type": "video"},
+                {"id": "transcriber", "model_type": "audio_stt"},
+                {"id": "speech-model", "model_type": "audio_tts"},
+            ]
+        }
+        if default_model in ("raw-vision-id", "vision-alias"):
+            models_response.json.return_value["data"][:2] = [
+                {"id": "text-model"},
+                {"id": "vision-alias"},
+            ]
+        settings = SimpleNamespace(
+            server=SimpleNamespace(host="127.0.0.1", port=8000),
+            auth=SimpleNamespace(api_key="saved-key"),
+            integrations=SimpleNamespace(
+                codex_model=saved_model,
+                copilot_model=saved_model,
+                opencode_model=saved_model,
+            ),
+            claude_code=None,
+        )
+        args = argparse.Namespace(
+            tool=tool,
+            host=None,
+            port=None,
+            api_key=None,
+            model=requested_model,
+        )
+        with (
+            patch(
+                "requests.get",
+                side_effect=[health_response, status_response, models_response],
+            ) as get,
+            patch("omlx.integrations.get_integration", return_value=integration),
+            patch("omlx.settings.GlobalSettings.load", return_value=settings),
+        ):
+            if expected_model is None:
+                with pytest.raises(SystemExit) as exc:
+                    launch_command(args)
+                assert exc.value.code == 1
+            else:
+                launch_command(args, extra_args=["--example-flag"])
+
+        integration.select_model.assert_not_called()
+        if expected_model is None:
+            integration.launch.assert_not_called()
+            mock_model_load.assert_not_called()
+            return
+        context = integration.launch.call_args.args[0]
+        assert context.model == expected_model
+        assert context.extra_args == ("--example-flag",)
+        catalog = {model.id: model for model in context.models}
+        if tool == "opencode":
+            from omlx.integrations.opencode import opencode_provider_config
+
+            models = opencode_provider_config(context)["models"]
+            assert {model_id: entry["type"] for model_id, entry in models.items()} == {
+                "vision-alias": "chat",
+                "text-model": "chat",
+                "embedding-model": "embedding",
+                "voice-model": "realtime",
+                "decider": "decision",
+                "image-alias": "image",
+                "transcriber": "transcription",
+            }
+            assert {
+                model_id: entry["package"]
+                for model_id, entry in models.items()
+                if "package" in entry
+            } == {
+                "decider": "@opencode/ai/providers/openai-compatible/decisions",
+                "image-alias": "@opencode/ai/providers/openai-compatible/images",
+                "embedding-model": "@opencode/ai/providers/openai-compatible/embeddings",
+                "transcriber": "@opencode/ai/protocols/openai-transcription",
+            }
+        else:
+            assert set(catalog) == {"vision-alias", "text-model"}
+        assert catalog["vision-alias"].model_type == "vlm"
+        assert catalog["vision-alias"].context_window == 131072
+        assert catalog["vision-alias"].reasoning is True
+        assert catalog["vision-alias"].reasoning_effort_options == (
+            "xhigh",
+            "medium",
+            "low",
+        )
+        assert catalog["vision-alias"].reasoning_effort_default == "xhigh"
+        if expected_model == "vision-alias":
+            assert context.reasoning_effort_options == ("xhigh", "medium", "low")
+            assert context.reasoning_effort_default == "xhigh"
+        assert catalog["text-model"].context_window == 8192
+        assert catalog["text-model"].reasoning is False
+        assert get.call_args.kwargs["headers"] == {"Authorization": "Bearer saved-key"}
+        # Auto-selected defaults are not warmed; text-model is already loaded.
+        mock_model_load.assert_not_called()
+
+    @pytest.mark.parametrize(
+        ("requested", "saved_model", "default_model", "discovered", "expected"),
+        [
+            ("requested", None, None, False, "requested"),
+            (None, "raw-model", None, False, "served-alias"),
+            (None, None, "raw-model", False, "served-alias"),
+            (None, None, None, False, ""),
+            (None, "raw-model", "raw-model", True, ""),
+            ("removed", None, None, True, ""),
+        ],
+    )
+    def test_opencode_launches_without_discovered_chat_models(
+        self,
+        capsys,
+        requested,
+        saved_model,
+        default_model,
+        discovered,
+        expected,
+        mock_model_load,
+    ):
+        import requests
+
+        from omlx.cli import launch_command
+
+        integration = MagicMock()
+        integration.display_name = "OpenCode"
+        integration.is_installed.return_value = True
+        integration.requires_model_selection = True
+        health = MagicMock()
+        health.json.return_value = {"default_model": default_model}
+        status = MagicMock()
+        status.ok = bool(expected)
+        status.json.return_value = {
+            "models": [
+                {"id": "requested", "loaded": True},
+                {
+                    "id": "raw-model",
+                    "model_alias": "served-alias",
+                    "model_type": "llm",
+                    "loaded": True,
+                },
+            ]
+        }
+        settings = SimpleNamespace(
+            server=SimpleNamespace(host="127.0.0.1", port=8000),
+            auth=SimpleNamespace(api_key=""),
+            integrations=SimpleNamespace(opencode_model=saved_model),
+            claude_code=None,
+        )
+        args = argparse.Namespace(
+            tool="opencode", host=None, port=None, api_key=None, model=requested
+        )
+        listing = MagicMock()
+        listing.json.return_value = {"data": []}
+        with (
+            patch(
+                "requests.get",
+                side_effect=[
+                    health,
+                    status,
+                    listing if discovered else requests.Timeout(),
+                ],
+            ),
+            patch("omlx.integrations.get_integration", return_value=integration),
+            patch("omlx.settings.GlobalSettings.load", return_value=settings),
+        ):
+            launch_command(args)
+        context = integration.launch.call_args.args[0]
+        assert context.model == expected
+        assert context.models == ()
+        assert context.models_discovery_succeeded is discovered
+        warned = "could not list oMLX models" in capsys.readouterr().out
+        assert warned == (not discovered)
+        if discovered:
+            mock_model_load.assert_not_called()
+
+    def test_opencode_rejects_non_chat_model_from_inventory_without_status(self):
+        from omlx.cli import launch_command
+
+        integration = MagicMock()
+        integration.display_name = "OpenCode"
+        integration.is_installed.return_value = True
+        health = MagicMock()
+        health.json.return_value = {}
+        status = MagicMock()
+        status.ok = False
+        listing = MagicMock()
+        listing.json.return_value = {
+            "data": [{"id": "embedding-model", "model_type": "embedding"}]
+        }
+        settings = SimpleNamespace(
+            server=SimpleNamespace(host="127.0.0.1", port=8000),
+            auth=SimpleNamespace(api_key=""),
+            claude_code=None,
+        )
+        args = argparse.Namespace(
+            tool="opencode", host=None, port=None, api_key=None, model="embedding-model"
+        )
+        with (
+            patch("requests.get", side_effect=[health, status, listing]),
+            patch("omlx.integrations.get_integration", return_value=integration),
+            patch("omlx.settings.GlobalSettings.load", return_value=settings),
+            pytest.raises(SystemExit) as exc,
+        ):
+            launch_command(args)
+        assert exc.value.code == 1
+        integration.launch.assert_not_called()
+
+    @pytest.mark.parametrize("requested", [True, False])
+    def test_opencode_uses_served_alias_for_raw_model_id(self, requested):
+        from omlx.cli import launch_command
+
+        integration = MagicMock()
+        integration.display_name = "OpenCode"
+        integration.is_installed.return_value = True
+        health = MagicMock()
+        health.json.return_value = {"default_model": "different"}
+        status = MagicMock()
+        status.json.return_value = {
+            "models": [
+                {
+                    "id": "raw-model",
+                    "model_alias": "served-alias",
+                    "model_type": "llm",
+                    "loaded": True,
+                }
+            ]
+        }
+        listing = MagicMock()
+        listing.json.return_value = {
+            "data": [{"id": "different"}, {"id": "served-alias"}]
+        }
+        settings = SimpleNamespace(
+            server=SimpleNamespace(host="127.0.0.1", port=8000),
+            auth=SimpleNamespace(api_key=""),
+            integrations=SimpleNamespace(opencode_model="raw-model"),
+            claude_code=None,
+        )
+        args = argparse.Namespace(
+            tool="opencode",
+            host=None,
+            port=None,
+            api_key=None,
+            model="raw-model" if requested else None,
+        )
+        with (
+            patch("requests.get", side_effect=[health, status, listing]),
+            patch("omlx.integrations.get_integration", return_value=integration),
+            patch("omlx.settings.GlobalSettings.load", return_value=settings),
+        ):
+            launch_command(args)
+        assert integration.launch.call_args.args[0].model == "served-alias"
+
+    @pytest.mark.parametrize("tool", ["codex", "codex_app", "copilot"])
+    @pytest.mark.parametrize("load_failure", [None, "http", "timeout"])
+    def test_codex_warms_selected_profile_before_launch(
+        self, tool, load_failure, mock_model_load, capsys
+    ):
+        import requests
+
+        from omlx.cli import launch_command
+
+        integration = MagicMock()
+        integration.display_name = "Codex"
+        integration.is_installed.return_value = True
+        health_response = MagicMock()
+        health_response.json.return_value = {"default_model": "first"}
+        status_response = MagicMock()
+        status_response.json.return_value = {
+            "models": [
+                {
+                    "id": "coding-profile",
+                    "source_model_id": "raw-model",
+                    "model_type": "llm",
+                    "loaded": False,
+                }
+            ]
+        }
+        models_response = MagicMock()
+        models_response.json.return_value = {"data": [{"id": "coding-profile"}]}
+        settings = SimpleNamespace(
+            server=SimpleNamespace(host="127.0.0.1", port=8000),
+            auth=SimpleNamespace(api_key="key"),
+            claude_code=None,
+        )
+        if load_failure == "http":
+            mock_model_load.return_value.raise_for_status.side_effect = (
+                requests.HTTPError("warm-up rejected")
+            )
+        elif load_failure == "timeout":
+            mock_model_load.side_effect = requests.Timeout("warm-up timed out")
+        integration.launch.side_effect = lambda context: (
+            mock_model_load.assert_called_once()
+        )
+        args = argparse.Namespace(
+            tool=tool, host=None, port=None, api_key=None, model="coding-profile"
+        )
+        with (
+            patch(
+                "requests.get",
+                side_effect=[health_response, status_response, models_response],
+            ),
+            patch("omlx.integrations.get_integration", return_value=integration),
+            patch("omlx.settings.GlobalSettings.load", return_value=settings),
+        ):
+            launch_command(args)
+
+        mock_model_load.assert_called_once_with(
+            "http://127.0.0.1:8000/v1/models/raw-model/load",
+            headers={"Authorization": "Bearer key"},
+            params={"wait": "false"},
+            timeout=3,
+        )
+        assert integration.launch.call_args.args[0].model == "coding-profile"
+        assert ("Warning: could not warm up" in capsys.readouterr().out) == (
+            load_failure is not None
+        )
+
+    @pytest.mark.parametrize("tool", ["codex", "codex_app", "copilot"])
+    def test_codex_model_listing_failure_keeps_explicit_model(self, tool, capsys):
+        import requests
+
+        from omlx.cli import launch_command
+
+        integration = MagicMock()
+        integration.display_name = "Codex"
+        integration.is_installed.return_value = True
+        health_response = MagicMock()
+        status_response = MagicMock()
+        status_response.ok = False
+        settings = SimpleNamespace(
+            server=SimpleNamespace(host="127.0.0.1", port=8000),
+            auth=SimpleNamespace(api_key=""),
+            claude_code=None,
+        )
+        args = argparse.Namespace(
+            tool=tool, host=None, port=None, api_key=None, model="explicit"
+        )
+        with (
+            patch(
+                "requests.get",
+                side_effect=[
+                    health_response,
+                    status_response,
+                    requests.ConnectionError("offline"),
+                ],
+            ),
+            patch("omlx.integrations.get_integration", return_value=integration),
+            patch("omlx.settings.GlobalSettings.load", return_value=settings),
+        ):
+            launch_command(args)
+        context = integration.launch.call_args.args[0]
+        assert context.model == "explicit"
+        assert context.models == ()
+        integration.select_model.assert_not_called()
+        assert "Only the requested model" in capsys.readouterr().out
+
+    def test_codex_uses_public_context_limit_when_status_unavailable(self):
+        from omlx.cli import launch_command
+
+        integration = MagicMock()
+        integration.is_installed.return_value = True
+        health_response = MagicMock()
+        status_response = MagicMock()
+        status_response.ok = False
+        models_response = MagicMock()
+        models_response.json.return_value = {
+            "data": [{"id": "model", "max_model_len": 16384}]
+        }
+        settings = SimpleNamespace(
+            server=SimpleNamespace(host="127.0.0.1", port=8000),
+            auth=SimpleNamespace(api_key=""),
+            integrations=SimpleNamespace(codex_model=None),
+            claude_code=None,
+        )
+        args = argparse.Namespace(
+            tool="codex", host=None, port=None, api_key=None, model=None
+        )
+        with (
+            patch(
+                "requests.get",
+                side_effect=[health_response, status_response, models_response],
+            ),
+            patch("omlx.integrations.get_integration", return_value=integration),
+            patch("omlx.settings.GlobalSettings.load", return_value=settings),
+        ):
+            launch_command(args)
+        assert integration.launch.call_args.args[0].models[0].context_window == 16384
+        integration.select_model.assert_not_called()
+
+    @pytest.mark.parametrize("tool", ["codex", "codex_app"])
+    def test_codex_without_chat_models_exits(self, tool):
+        from omlx.cli import launch_command
+
+        integration = MagicMock()
+        health_response = MagicMock()
+        status_response = MagicMock()
+        status_response.ok = False
+        models_response = MagicMock()
+        models_response.json.return_value = {"data": []}
+        settings = SimpleNamespace(
+            server=SimpleNamespace(host="127.0.0.1", port=8000),
+            auth=SimpleNamespace(api_key=""),
+            claude_code=None,
+        )
+        args = argparse.Namespace(
+            tool=tool, host=None, port=None, api_key=None, model=None
+        )
+        with (
+            patch(
+                "requests.get",
+                side_effect=[health_response, status_response, models_response],
+            ),
+            patch("omlx.integrations.get_integration", return_value=integration),
+            patch("omlx.settings.GlobalSettings.load", return_value=settings),
+            pytest.raises(SystemExit) as exc,
+        ):
+            launch_command(args)
+        assert exc.value.code == 1
+        integration.launch.assert_not_called()
+        integration.select_model.assert_not_called()
 
     def test_launch_command_passes_model_type_to_integration(self):
         """VLM model metadata should be forwarded to integrations."""
@@ -468,8 +876,14 @@ class TestLaunchCommandFunction:
             tools_profile="coding",
         )
 
+        models_response = MagicMock()
+        models_response.json.return_value = {"data": [{"id": "qwen2.5-vl"}]}
+
         with (
-            patch("requests.get", side_effect=[health_response, status_response]),
+            patch(
+                "requests.get",
+                side_effect=[health_response, status_response, models_response],
+            ),
             patch("omlx.integrations.get_integration", return_value=integration),
             patch("omlx.settings.GlobalSettings.load", return_value=settings),
         ):
@@ -524,9 +938,13 @@ class TestLaunchCommandFunction:
             tools_profile="coding",
         )
 
+        models_response = MagicMock()
+        models_response.json.return_value = {"data": [{"id": "qwen3.5"}]}
+
         with (
             patch(
-                "requests.get", side_effect=[health_response, status_response]
+                "requests.get",
+                side_effect=[health_response, status_response, models_response],
             ) as mock_get,
             patch("omlx.integrations.get_integration", return_value=integration),
             patch("omlx.settings.GlobalSettings.load", return_value=settings),
@@ -537,12 +955,15 @@ class TestLaunchCommandFunction:
         assert called_urls == [
             "http://[::1]:8000/health",
             "http://[::1]:8000/v1/models/status",
+            "http://[::1]:8000/v1/models",
         ]
         ctx = integration.launch.call_args.args[0]
         assert ctx.host == "::1"  # raw host preserved; brackets are URL-only
         assert ctx.base_url == "http://[::1]:8000"
 
-    def test_launch_command_passes_cross_session_flag_to_integration(self):
+    def test_launch_command_passes_cross_session_flag_to_integration(
+        self, empty_gateway_response
+    ):
         from omlx.cli import launch_command
 
         integration = MagicMock()
@@ -576,7 +997,10 @@ class TestLaunchCommandFunction:
         )
 
         with (
-            patch("requests.get", side_effect=[health_response, status_response]),
+            patch(
+                "requests.get",
+                side_effect=[health_response, status_response, empty_gateway_response],
+            ),
             patch("omlx.integrations.get_integration", return_value=integration),
             patch("omlx.settings.GlobalSettings.load", return_value=settings),
         ):
@@ -632,10 +1056,16 @@ class TestLaunchCommandFunction:
             tools_profile="coding",
         )
 
+        responses = [health_response, status_response]
+        if tool in ("codex_app", "copilot"):
+            models_response = MagicMock()
+            models_response.json.return_value = {
+                "data": [{"id": "Qwen3.8-27B-oQ5e-mtp", "model_type": "vlm"}]
+            }
+            responses.append(models_response)
+
         with (
-            # Exactly two requests (health + status): the picker's
-            # /v1/models call must not happen.
-            patch("requests.get", side_effect=[health_response, status_response]),
+            patch("requests.get", side_effect=responses),
             patch("omlx.integrations.get_integration", return_value=integration),
             patch("omlx.settings.GlobalSettings.load", return_value=settings),
         ):
@@ -649,6 +1079,7 @@ class TestLaunchCommandFunction:
     def test_launch_command_resolves_alias_status_metadata(self):
         """Alias model IDs should keep status metadata from the real model."""
         from omlx.cli import launch_command
+        from omlx.integrations.opencode import opencode_provider_config
 
         integration = MagicMock()
         integration.display_name = "OpenCode"
@@ -668,6 +1099,7 @@ class TestLaunchCommandFunction:
                     "max_context_window": 32768,
                     "max_tokens": 8192,
                     "enable_thinking": False,
+                    "supports_audio_input": True,
                 }
             ]
         }
@@ -686,8 +1118,14 @@ class TestLaunchCommandFunction:
             tools_profile="coding",
         )
 
+        models_response = MagicMock()
+        models_response.json.return_value = {"data": [{"id": "gpt-4o"}]}
+
         with (
-            patch("requests.get", side_effect=[health_response, status_response]),
+            patch(
+                "requests.get",
+                side_effect=[health_response, status_response, models_response],
+            ),
             patch("omlx.integrations.get_integration", return_value=integration),
             patch("omlx.settings.GlobalSettings.load", return_value=settings),
         ):
@@ -699,8 +1137,87 @@ class TestLaunchCommandFunction:
         assert ctx.max_tokens == 8192
         assert ctx.model_type == "vlm"
         assert ctx.reasoning is False
+        assert ctx.models_discovery_succeeded is True
+        assert ctx.models[0].id == "gpt-4o"
+        assert ctx.models[0].model_type == "vlm"
+        assert ctx.models_status_map["gpt-4o"]["supports_audio_input"] is True
+        assert opencode_provider_config(ctx)["models"]["gpt-4o"]["capabilities"][
+            "input"
+        ] == ["text", "image", "audio"]
 
-    def test_launch_command_forwards_extra_args(self):
+    @pytest.mark.parametrize("tool", ["opencode", "codex", "copilot"])
+    @pytest.mark.parametrize("model", ["flint-raw", "flint-alias"])
+    @pytest.mark.parametrize("reported_type", ["vlm", "llm"])
+    def test_launch_flint_is_text_only(self, tmp_path, tool, model, reported_type):
+        from omlx.cli import launch_command
+        from omlx.integrations.opencode import OpenCodeIntegration
+
+        integration = MagicMock()
+        integration.is_installed.return_value = True
+        health_response = MagicMock()
+        health_response.json.return_value = {"default_model": "flint-raw"}
+        status_response = MagicMock()
+        status_response.ok = True
+        status_record = {
+            "id": "flint-raw",
+            "model_alias": "flint-alias",
+            "model_type": reported_type,
+            "config_model_type": "flint",
+            "engine_type": "vlm",
+            "max_context_window": 131072,
+            "max_tokens": 8192,
+            "loaded": True,
+        }
+        status_response.json.return_value = {"models": [status_record]}
+        models_response = MagicMock()
+        models_response.json.return_value = {
+            "data": [{"id": "flint-alias", "model_type": reported_type}]
+        }
+        settings = SimpleNamespace(
+            server=SimpleNamespace(host="127.0.0.1", port=8000),
+            auth=SimpleNamespace(api_key=""),
+            integrations=SimpleNamespace(),
+            claude_code=None,
+        )
+        args = argparse.Namespace(
+            tool=tool, host=None, port=None, api_key=None, model=model
+        )
+
+        with (
+            patch(
+                "requests.get",
+                side_effect=[health_response, status_response, models_response],
+            ),
+            patch("omlx.integrations.get_integration", return_value=integration),
+            patch("omlx.settings.GlobalSettings.load", return_value=settings),
+        ):
+            launch_command(args)
+
+        context = integration.launch.call_args.args[0]
+        assert context.model_type == "llm"
+        assert context.supports_images is False
+        for model_id in ("flint-raw", "flint-alias"):
+            assert context.models_status_map[model_id]["model_type"] == "llm"
+            assert context.models_status_map[model_id]["engine_type"] == "vlm"
+        assert status_record["model_type"] == reported_type
+        if tool in ("codex", "copilot"):
+            assert len(context.models) == 1
+            assert context.models[0].id == "flint-alias"
+            assert context.models[0].model_type == "llm"
+        else:
+            config_path = tmp_path / "opencode.json"
+            with (
+                patch.object(OpenCodeIntegration, "CONFIG_PATH", config_path),
+                patch("omlx.integrations.opencode._major_version", return_value=2),
+            ):
+                OpenCodeIntegration().configure(context)
+            entry = json.loads(config_path.read_text())["providers"]["omlx"]["models"][
+                context.model
+            ]
+            assert entry["capabilities"]["input"] == ["text"]
+            assert entry["capabilities"]["output"] == ["text"]
+
+    def test_launch_command_forwards_extra_args(self, empty_gateway_response):
         """Unknown CLI tokens (e.g. --resume <id>) should reach integration.launch."""
         from omlx.cli import launch_command
 
@@ -739,7 +1256,10 @@ class TestLaunchCommandFunction:
         )
 
         with (
-            patch("requests.get", side_effect=[health_response, status_response]),
+            patch(
+                "requests.get",
+                side_effect=[health_response, status_response, empty_gateway_response],
+            ),
             patch("omlx.integrations.get_integration", return_value=integration),
             patch("omlx.settings.GlobalSettings.load", return_value=settings),
         ):
@@ -924,7 +1444,9 @@ class TestLaunchCommandFunction:
         assert "Using model: only-32k" in output
         assert "Cannot launch Claude Code with model 'only-32k'" in output
 
-    def test_launch_command_shows_picker_and_keeps_saved_tiers(self):
+    def test_launch_command_shows_picker_and_keeps_saved_tiers(
+        self, empty_gateway_response
+    ):
         """Bare `omlx launch claude` shows the picker for the default model and keeps the saved tier models (#3543)."""
         from omlx.cli import launch_command
 
@@ -975,7 +1497,12 @@ class TestLaunchCommandFunction:
         with (
             patch(
                 "requests.get",
-                side_effect=[health_response, status_map_response, models_response],
+                side_effect=[
+                    health_response,
+                    status_map_response,
+                    models_response,
+                    empty_gateway_response,
+                ],
             ),
             patch("omlx.integrations.get_integration", return_value=integration),
             patch("omlx.settings.GlobalSettings.load", return_value=settings),
@@ -990,7 +1517,9 @@ class TestLaunchCommandFunction:
         assert ctx.haiku_model == "haiku-local"
         assert ctx.api_key == "saved-key"
 
-    def test_launch_command_claude_cli_tiers_override_saved_settings(self):
+    def test_launch_command_claude_cli_tiers_override_saved_settings(
+        self, empty_gateway_response
+    ):
         """Explicit --opus/--sonnet/--haiku should win over saved settings."""
         from omlx.cli import launch_command
 
@@ -1029,7 +1558,10 @@ class TestLaunchCommandFunction:
         )
 
         with (
-            patch("requests.get", side_effect=[health_response, status_response]),
+            patch(
+                "requests.get",
+                side_effect=[health_response, status_response, empty_gateway_response],
+            ),
             patch("omlx.integrations.get_integration", return_value=integration),
             patch("omlx.settings.GlobalSettings.load", return_value=settings),
         ):
@@ -1273,7 +1805,10 @@ class TestServeCommandFunctions:
         assert "embedding_batch_size" in result.stdout
         assert not (tmp_path / "settings.json").exists()
 
-    def test_network_bind_without_api_key_exits_before_persisting(self, tmp_path):
+    def test_network_bind_without_api_key_exits_before_persisting(
+        self, tmp_path, monkeypatch
+    ):
+        monkeypatch.delenv("OMLX_API_KEY", raising=False)
         result = subprocess.run(
             [
                 sys.executable,
@@ -1452,9 +1987,9 @@ class TestServeCommandFunctions:
         """Successful serve startup should pass the pre-bound socket into uvicorn."""
         import os
 
-        import omlx
         import uvicorn
 
+        import omlx
         from omlx.cli import serve_command
 
         host, port = "127.0.0.1", 0
@@ -1712,6 +2247,7 @@ class TestHasCliOverrides:
             ("paged_ssd_cache_max_size", "2GB"),
             ("hot_cache_max_size", "1GB"),
             ("no_cache", True),
+            ("responses_tool_search", True),
             ("initial_cache_blocks", 64),
             ("tls_port", 9443),
             ("tls_cert", "/tmp/chain.pem"),
@@ -1770,7 +2306,13 @@ class TestCLIDocstrings:
 
 class TestLaunchClaudeTierPrecedence:
     def _run(
-        self, *, args_model, settings_tiers, cli_tiers=None, picked="picked-model"
+        self,
+        *,
+        args_model,
+        settings_tiers,
+        cli_tiers=None,
+        picked="picked-model",
+        gateway_error=None,
     ):
         from omlx.cli import launch_command
 
@@ -1806,6 +2348,14 @@ class TestLaunchClaudeTierPrecedence:
                 for m in status_response.json.return_value["models"]
             ]
         }
+        gateway_response = MagicMock()
+        gateway_response.json.return_value = {"data": []}
+        gateway_response.json.side_effect = gateway_error
+        gateway_result = (
+            gateway_error
+            if isinstance(gateway_error, requests.RequestException)
+            else gateway_response
+        )
 
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
@@ -1828,7 +2378,16 @@ class TestLaunchClaudeTierPrecedence:
         with (
             patch(
                 "requests.get",
-                side_effect=[health_response, status_response, models_response],
+                side_effect=(
+                    [
+                        health_response,
+                        status_response,
+                        models_response,
+                        gateway_result,
+                    ]
+                    if args_model is None and not cli_tiers
+                    else [health_response, status_response, gateway_result]
+                ),
             ),
             patch("omlx.integrations.get_integration", return_value=integration),
             patch("omlx.settings.GlobalSettings.load", return_value=settings),
@@ -1880,6 +2439,43 @@ class TestLaunchClaudeTierPrecedence:
         assert (ctx.opus_model, ctx.sonnet_model, ctx.haiku_model) == (None, None, None)
 
     @pytest.mark.parametrize(
+        "gateway_error",
+        [
+            ValueError("Invalid discovery JSON"),
+            requests.Timeout("Discovery timed out"),
+            requests.HTTPError("Discovery unavailable"),
+        ],
+    )
+    def test_failed_discovery_clamps_context_limits(self, capsys, gateway_error):
+        from omlx.integrations.claude import ClaudeCodeIntegration
+
+        context = self._run(
+            args_model="picked-model",
+            settings_tiers={"opus_model": "opus-cfg"},
+            gateway_error=gateway_error,
+        )
+
+        assert context.context_window == 49152
+        output = capsys.readouterr().out
+        assert "could not read Claude discovery context limits" in output
+        assert (
+            "Using the 48K discovery minimum as a conservative context limit." in output
+        )
+
+        with (
+            patch.object(
+                ClaudeCodeIntegration, "_find_claude_binary", return_value="claude"
+            ),
+            patch("omlx.integrations.claude.os.execvpe") as execute,
+        ):
+            ClaudeCodeIntegration().launch(context)
+
+        env = execute.call_args.args[2]
+        assert env["CLAUDE_CODE_ENABLE_GATEWAY_MODEL_DISCOVERY"] == "1"
+        assert env["CLAUDE_CODE_MAX_CONTEXT_TOKENS"] == "49152"
+        assert "CLAUDE_CODE_AUTO_COMPACT_WINDOW" not in env
+
+    @pytest.mark.parametrize(
         "windows, expected_window",
         [
             ((131072, 49152, 65536, 65536), "49152"),
@@ -1892,8 +2488,9 @@ class TestLaunchClaudeTierPrecedence:
             ((None, None, None, None), None),
         ],
     )
+    @pytest.mark.parametrize("discovered_window", [None, 49152, 65536])
     def test_launch_passes_initial_model_and_shared_context_limit(
-        self, windows, expected_window
+        self, windows, expected_window, discovered_window
     ):
         from omlx.cli import launch_command
         from omlx.integrations.claude import ClaudeCodeIntegration
@@ -1904,9 +2501,45 @@ class TestLaunchClaudeTierPrecedence:
             {"id": model_id, "max_context_window": window, "model_type": "llm"}
             for model_id, window in zip(model_ids, windows)
         ]
-        responses = [MagicMock(), MagicMock(), MagicMock()]
+        models.extend(
+            [
+                {
+                    "id": "discovered-model",
+                    "max_context_window": discovered_window,
+                    "model_type": "llm",
+                },
+                {"id": "too-small", "max_context_window": 32768, "model_type": "llm"},
+                {"id": "embed", "max_context_window": 1024, "model_type": "embedding"},
+                {
+                    "id": "hidden",
+                    "max_context_window": 49152,
+                    "model_type": "llm",
+                    "is_hidden": True,
+                },
+                {
+                    "id": "hidden-draft",
+                    "max_context_window": 49152,
+                    "model_type": "llm",
+                },
+            ]
+        )
+        if discovered_window is not None:
+            expected_window = str(
+                min(int(expected_window), discovered_window)
+                if expected_window is not None
+                else discovered_window
+            )
+        responses = [MagicMock(), MagicMock(), MagicMock(), MagicMock()]
         responses[1].json.return_value = {"models": models}
         responses[2].json.return_value = {"data": models}
+        responses[3].json.return_value = {
+            "data": [
+                {
+                    "id": "omlx-claude/discovered-model",
+                    "max_model_len": discovered_window,
+                }
+            ]
+        }
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
             tls=SimpleNamespace(enabled=False),
@@ -1921,7 +2554,7 @@ class TestLaunchClaudeTierPrecedence:
             tool="claude", host=None, port=None, api_key=None, model=None
         )
         with (
-            patch("requests.get", side_effect=responses),
+            patch("requests.get", side_effect=responses) as get,
             patch("omlx.settings.GlobalSettings.load", return_value=settings),
             patch("omlx.integrations.get_integration", return_value=integration),
             patch.object(integration, "is_installed", return_value=True),
@@ -1933,6 +2566,11 @@ class TestLaunchClaudeTierPrecedence:
             launch_command(args, extra_args=["--resume", "session-id"])
 
         execute.assert_called_once()
+        assert get.call_args.args == ("http://127.0.0.1:8000/claude/v1/models",)
+        assert get.call_args.kwargs == {
+            "headers": {"Authorization": "Bearer saved-key"},
+            "timeout": 5,
+        }
         binary, argv, env = execute.call_args.args
         assert binary == "claude"
         assert argv == [
@@ -1944,11 +2582,11 @@ class TestLaunchClaudeTierPrecedence:
             "--resume",
             "session-id",
         ]
-        assert env["ANTHROPIC_MODEL"] == "picked-model"
-        assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "opus-cfg"
-        assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "sonnet-cfg"
-        assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "haiku-cfg"
-        assert env["CLAUDE_CODE_SUBAGENT_MODEL"] == "haiku-cfg"
+        assert env["ANTHROPIC_MODEL"] == "omlx-claude/picked-model"
+        assert env["ANTHROPIC_DEFAULT_OPUS_MODEL"] == "omlx-claude/opus-cfg"
+        assert env["ANTHROPIC_DEFAULT_SONNET_MODEL"] == "omlx-claude/sonnet-cfg"
+        assert env["ANTHROPIC_DEFAULT_HAIKU_MODEL"] == "omlx-claude/haiku-cfg"
+        assert env["CLAUDE_CODE_SUBAGENT_MODEL"] == "omlx-claude/haiku-cfg"
         assert env.get("CLAUDE_CODE_MAX_CONTEXT_TOKENS") == expected_window
 
 
