@@ -81,14 +81,12 @@ def test_fused_oqh_affine_routed_experts_match_stock_slot_order(
     mx.random.seed(317)
     experts = 24
     switch = SwitchGLU(1536, 1536, experts, activation=ClampedSwiGLU(10.0))
-    signs_gu = (
-        mx.where(mx.random.uniform(shape=(1536 // block, block)) > 0.5, 1.0, -1.0)
-        .astype(mx.bfloat16)
-    )
-    signs_d = (
-        mx.where(mx.random.uniform(shape=(1536 // block, block)) > 0.5, 1.0, -1.0)
-        .astype(mx.bfloat16)
-    )
+    signs_gu = mx.where(
+        mx.random.uniform(shape=(1536 // block, block)) > 0.5, 1.0, -1.0
+    ).astype(mx.bfloat16)
+    signs_d = mx.where(
+        mx.random.uniform(shape=(1536 // block, block)) > 0.5, 1.0, -1.0
+    ).astype(mx.bfloat16)
     for name, signs, bits in (
         ("gate_proj", signs_gu, 4),
         ("up_proj", signs_gu, 4),

@@ -10,10 +10,10 @@ from unittest.mock import MagicMock, patch
 import pytest
 from pydantic import ValidationError
 
+import omlx.admin.routes as admin_routes
+import omlx.server  # noqa: F401 — ensure server module is imported first (triggers set_admin_getters)
 from omlx.admin.auth import validate_api_key, verify_any_api_key, verify_api_key
 from omlx.model_settings import ModelSettings
-import omlx.server  # noqa: F401 — ensure server module is imported first (triggers set_admin_getters)
-import omlx.admin.routes as admin_routes
 
 
 class TestListModelsSettings:
@@ -61,9 +61,17 @@ class TestListModelsSettings:
         mock_server_state.default_model = None
 
         with (
-            patch.object(admin_routes, "_get_engine_pool", return_value=mock_engine_pool),
-            patch.object(admin_routes, "_get_settings_manager", return_value=mock_settings_manager),
-            patch.object(admin_routes, "_get_server_state", return_value=mock_server_state),
+            patch.object(
+                admin_routes, "_get_engine_pool", return_value=mock_engine_pool
+            ),
+            patch.object(
+                admin_routes,
+                "_get_settings_manager",
+                return_value=mock_settings_manager,
+            ),
+            patch.object(
+                admin_routes, "_get_server_state", return_value=mock_server_state
+            ),
         ):
             result = asyncio.run(admin_routes.list_models(is_admin=True))
 
@@ -118,9 +126,15 @@ class TestListModelsSettings:
             patch.object(admin_routes, "_get_settings_manager", return_value=manager),
             patch.object(admin_routes, "_get_server_state", return_value=state),
             patch.object(admin_routes, "_get_global_settings", return_value=None),
-            patch.object(admin_routes, "_dflash_compat_for_model", return_value=(False, "")),
-            patch.object(admin_routes, "_mtp_compat_for_model", return_value=(False, "")),
-            patch.object(admin_routes, "_paroquant_compat_for_model", return_value=(False, "")),
+            patch.object(
+                admin_routes, "_dflash_compat_for_model", return_value=(False, "")
+            ),
+            patch.object(
+                admin_routes, "_mtp_compat_for_model", return_value=(False, "")
+            ),
+            patch.object(
+                admin_routes, "_paroquant_compat_for_model", return_value=(False, "")
+            ),
             patch(
                 "omlx.patches.mlx_vlm_qwen4_exp_compat.residency."
                 "qwen4_exp_residency_estimate",
@@ -179,8 +193,7 @@ class TestListModelsSettings:
                 admin_routes, "_paroquant_compat_for_model", return_value=(False, "")
             ),
             patch(
-                "omlx.patches.deepseek_v41.residency."
-                "deepseek_v41_residency_estimate",
+                "omlx.patches.deepseek_v41.residency.deepseek_v41_residency_estimate",
                 return_value=estimate,
             ),
         ):
@@ -434,7 +447,12 @@ class TestVerifyAnyApiKey:
 
     def test_matches_first_sub_key(self):
         from omlx.settings import SubKeyEntry
-        sub_keys = [SubKeyEntry(key="sub1"), SubKeyEntry(key="sub2"), SubKeyEntry(key="sub3")]
+
+        sub_keys = [
+            SubKeyEntry(key="sub1"),
+            SubKeyEntry(key="sub2"),
+            SubKeyEntry(key="sub3"),
+        ]
         assert verify_any_api_key("sub1", "main-key", sub_keys) is True
 
 
@@ -491,7 +509,9 @@ class TestSubKeyCRUD:
         mock_settings.auth.sub_keys = []
         original = _patch_getter(mock_settings)
         try:
-            request = admin_routes.CreateSubKeyRequest(key="new-sub-key", name="My Sub Key")
+            request = admin_routes.CreateSubKeyRequest(
+                key="new-sub-key", name="My Sub Key"
+            )
             result = asyncio.run(admin_routes.create_sub_key(request, is_admin=True))
             assert result["success"] is True
             assert result["sub_key"]["key"] == "new-sub-key"
@@ -520,6 +540,7 @@ class TestSubKeyCRUD:
     def test_create_sub_key_duplicate_existing(self):
         """Creating a sub key that already exists should fail."""
         from fastapi import HTTPException
+
         from omlx.settings import SubKeyEntry
 
         mock_settings = _mock_global_settings(api_key="main-key")
@@ -591,6 +612,7 @@ class TestSubKeyCRUD:
         import json
 
         from fastapi import HTTPException
+
         from omlx.settings import SubKeyEntry
 
         mock_settings = _mock_global_settings(api_key="main-key")
@@ -611,7 +633,7 @@ class TestSubKeyCRUD:
 
         mock_settings = _mock_global_settings(api_key="main-key")
         mock_settings.auth.sub_keys = []
-        mock_settings.save.side_effect = IOError("disk full")
+        mock_settings.save.side_effect = OSError("disk full")
         original = _patch_getter(mock_settings)
         try:
             request = admin_routes.CreateSubKeyRequest(key="new-sub-key")
@@ -673,89 +695,39 @@ class TestSetupApiKeyEndpoint:
         finally:
             _restore_getter(original)
 
-    def test_setup_rejects_when_key_already_set(self):
-        """Setup should fail if API key is already configured."""
+    @pytest.mark.parametrize(
+        ("existing_key", "api_key", "confirmation", "detail"),
+        [
+            pytest.param(
+                "existing-key",
+                "newkey",
+                "newkey",
+                "already configured",
+                id="already-set",
+            ),
+            pytest.param(None, "key1", "key2", "do not match", id="mismatched"),
+            pytest.param(None, "abc", "abc", "at least 4", id="too-short"),
+            pytest.param(None, "ab cd", "ab cd", "whitespace", id="whitespace"),
+        ],
+    )
+    def test_setup_rejects_invalid_key(
+        self, monkeypatch, existing_key, api_key, confirmation, detail
+    ):
         from fastapi import HTTPException
 
-        mock_settings = _mock_global_settings(api_key="existing-key")
-        original = _patch_getter(mock_settings)
-        try:
-            request = admin_routes.SetupApiKeyRequest(
-                api_key="newkey", api_key_confirm="newkey"
-            )
-            with pytest.raises(HTTPException) as exc_info:
-                asyncio.run(
-                    admin_routes.setup_api_key(
-                        request, MagicMock(), _loopback_http_request()
-                    )
+        mock_settings = _mock_global_settings(api_key=existing_key)
+        monkeypatch.setattr(admin_routes, "_get_global_settings", lambda: mock_settings)
+        request = admin_routes.SetupApiKeyRequest(
+            api_key=api_key, api_key_confirm=confirmation
+        )
+        with pytest.raises(HTTPException) as exc_info:
+            asyncio.run(
+                admin_routes.setup_api_key(
+                    request, MagicMock(), _loopback_http_request()
                 )
-            assert exc_info.value.status_code == 400
-            assert "already configured" in exc_info.value.detail
-        finally:
-            _restore_getter(original)
-
-    def test_setup_rejects_mismatched_keys(self):
-        """Setup should fail if api_key and api_key_confirm don't match."""
-        from fastapi import HTTPException
-
-        mock_settings = _mock_global_settings(api_key=None)
-        original = _patch_getter(mock_settings)
-        try:
-            request = admin_routes.SetupApiKeyRequest(
-                api_key="key1", api_key_confirm="key2"
             )
-            with pytest.raises(HTTPException) as exc_info:
-                asyncio.run(
-                    admin_routes.setup_api_key(
-                        request, MagicMock(), _loopback_http_request()
-                    )
-                )
-            assert exc_info.value.status_code == 400
-            assert "do not match" in exc_info.value.detail
-        finally:
-            _restore_getter(original)
-
-    def test_setup_rejects_short_key(self):
-        """Setup should fail if key is too short."""
-        from fastapi import HTTPException
-
-        mock_settings = _mock_global_settings(api_key=None)
-        original = _patch_getter(mock_settings)
-        try:
-            request = admin_routes.SetupApiKeyRequest(
-                api_key="abc", api_key_confirm="abc"
-            )
-            with pytest.raises(HTTPException) as exc_info:
-                asyncio.run(
-                    admin_routes.setup_api_key(
-                        request, MagicMock(), _loopback_http_request()
-                    )
-                )
-            assert exc_info.value.status_code == 400
-            assert "at least 4" in exc_info.value.detail
-        finally:
-            _restore_getter(original)
-
-    def test_setup_rejects_whitespace_key(self):
-        """Setup should fail if key contains whitespace."""
-        from fastapi import HTTPException
-
-        mock_settings = _mock_global_settings(api_key=None)
-        original = _patch_getter(mock_settings)
-        try:
-            request = admin_routes.SetupApiKeyRequest(
-                api_key="ab cd", api_key_confirm="ab cd"
-            )
-            with pytest.raises(HTTPException) as exc_info:
-                asyncio.run(
-                    admin_routes.setup_api_key(
-                        request, MagicMock(), _loopback_http_request()
-                    )
-                )
-            assert exc_info.value.status_code == 400
-            assert "whitespace" in exc_info.value.detail
-        finally:
-            _restore_getter(original)
+        assert exc_info.value.status_code == 400
+        assert detail in exc_info.value.detail
 
     def test_setup_rejects_non_loopback_configured_bind(self):
         """Initial setup is unavailable once the server is network-facing."""
@@ -905,11 +877,19 @@ class TestStatsSecurity:
         }
 
         with (
-            patch.object(admin_routes, "_get_global_settings", return_value=mock_settings),
+            patch.object(
+                admin_routes, "_get_global_settings", return_value=mock_settings
+            ),
             patch("omlx.server_metrics.get_server_metrics", return_value=mock_metrics),
             patch.object(admin_routes, "_get_engine_info", return_value={}),
-            patch.object(admin_routes, "_build_active_models_data", return_value={"models": []}),
-            patch.object(admin_routes, "_build_runtime_cache_observability", return_value={"models": []}),
+            patch.object(
+                admin_routes, "_build_active_models_data", return_value={"models": []}
+            ),
+            patch.object(
+                admin_routes,
+                "_build_runtime_cache_observability",
+                return_value={"models": []},
+            ),
         ):
             result = asyncio.run(admin_routes.get_server_stats(is_admin=True))
 
@@ -919,7 +899,9 @@ class TestStatsSecurity:
     def test_reveal_api_key_returns_stored_secret(self):
         mock_settings = MagicMock()
         mock_settings.auth.api_key = "super-secret-key"
-        with patch.object(admin_routes, "_get_global_settings", return_value=mock_settings):
+        with patch.object(
+            admin_routes, "_get_global_settings", return_value=mock_settings
+        ):
             result = asyncio.run(admin_routes.reveal_api_key(is_admin=True))
         assert result == {"api_key": "super-secret-key"}
 
@@ -932,7 +914,9 @@ class TestStatsSecurity:
                 "_build_active_models_data",
                 return_value=active_models,
             ),
-            patch.object(admin_routes, "_build_runtime_cache_observability") as build_runtime_cache,
+            patch.object(
+                admin_routes, "_build_runtime_cache_observability"
+            ) as build_runtime_cache,
         ):
             result = asyncio.run(admin_routes.get_server_activity(is_admin=True))
 
@@ -980,12 +964,20 @@ class TestStatsSecurity:
         }
 
         with (
-            patch.object(admin_routes, "_get_global_settings", return_value=mock_settings),
+            patch.object(
+                admin_routes, "_get_global_settings", return_value=mock_settings
+            ),
             patch("omlx.server_metrics.get_server_metrics", return_value=mock_metrics),
             patch("omlx.server.resolve_model_id", return_value="real-id"),
             patch.object(admin_routes, "_get_engine_info", return_value={}),
-            patch.object(admin_routes, "_build_active_models_data", return_value={"models": []}),
-            patch.object(admin_routes, "_build_runtime_cache_observability", return_value={"models": []}),
+            patch.object(
+                admin_routes, "_build_active_models_data", return_value={"models": []}
+            ),
+            patch.object(
+                admin_routes,
+                "_build_runtime_cache_observability",
+                return_value={"models": []},
+            ),
         ):
             asyncio.run(admin_routes.get_server_stats(model="my-alias", is_admin=True))
 
@@ -1011,12 +1003,20 @@ class TestStatsSecurity:
         }
 
         with (
-            patch.object(admin_routes, "_get_global_settings", return_value=mock_settings),
+            patch.object(
+                admin_routes, "_get_global_settings", return_value=mock_settings
+            ),
             patch("omlx.server_metrics.get_server_metrics", return_value=mock_metrics),
             patch("omlx.server.resolve_model_id") as mock_resolve,
             patch.object(admin_routes, "_get_engine_info", return_value={}),
-            patch.object(admin_routes, "_build_active_models_data", return_value={"models": []}),
-            patch.object(admin_routes, "_build_runtime_cache_observability", return_value={"models": []}),
+            patch.object(
+                admin_routes, "_build_active_models_data", return_value={"models": []}
+            ),
+            patch.object(
+                admin_routes,
+                "_build_runtime_cache_observability",
+                return_value={"models": []},
+            ),
         ):
             asyncio.run(admin_routes.get_server_stats(is_admin=True))
 
@@ -1092,16 +1092,12 @@ class TestRuntimeCacheObservability:
 
         entry_a = SimpleNamespace(
             engine=SimpleNamespace(
-                _engine=SimpleNamespace(
-                    engine=SimpleNamespace(scheduler=scheduler_a)
-                )
+                _engine=SimpleNamespace(engine=SimpleNamespace(scheduler=scheduler_a))
             )
         )
         entry_b = SimpleNamespace(
             engine=SimpleNamespace(
-                _engine=SimpleNamespace(
-                    engine=SimpleNamespace(scheduler=scheduler_b)
-                )
+                _engine=SimpleNamespace(engine=SimpleNamespace(scheduler=scheduler_b))
             )
         )
 
@@ -1237,9 +1233,7 @@ class TestRuntimeCacheObservability:
 
         bad_entry = SimpleNamespace(
             engine=SimpleNamespace(
-                _engine=SimpleNamespace(
-                    engine=SimpleNamespace(scheduler=bad_scheduler)
-                )
+                _engine=SimpleNamespace(engine=SimpleNamespace(scheduler=bad_scheduler))
             )
         )
         good_entry = SimpleNamespace(
@@ -1297,9 +1291,7 @@ class TestRuntimeCacheObservability:
 
         entry = SimpleNamespace(
             engine=SimpleNamespace(
-                _engine=SimpleNamespace(
-                    engine=SimpleNamespace(scheduler=scheduler)
-                )
+                _engine=SimpleNamespace(engine=SimpleNamespace(scheduler=scheduler))
             )
         )
 
