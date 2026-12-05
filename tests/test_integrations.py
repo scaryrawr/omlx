@@ -1052,6 +1052,47 @@ class TestOpenCodeIntegration:
     def test_get_command(self):
         assert "--model qwen" in OpenCodeIntegration().get_command(ctx(model="qwen"))
 
+    @pytest.mark.parametrize("reasoning", [None, True, False])
+    def test_reasoning_efforts(self, tmp_path, opencode_v2, reasoning):
+        levels = {
+            "qwen4": ["off", "low", "high", "xhigh"],
+            "qwen3.8": ["off", "low", "medium", "xhigh"],
+            "inkling": ["low", "medium", "high", "xhigh", "max"],
+        }
+        context = ctx(
+            model="qwen4",
+            models=tuple(
+                IntegrationModel(id=model_id, reasoning=reasoning)
+                for model_id in levels
+            ),
+            models_status_map={
+                model_id: {"reasoning_levels": efforts}
+                for model_id, efforts in levels.items()
+            },
+        )
+        opencode_v2.configure(context)
+        path = tmp_path / "opencode.json"
+        first = path.read_text()
+        opencode_v2.configure(context)
+        assert path.read_text() == first
+        models = json.loads(first)["providers"]["omlx"]["models"]
+        expected = {
+            "qwen4": ["low", "high", "xhigh"],
+            "qwen3.8": ["low", "medium", "xhigh"],
+            "inkling": ["low", "medium", "high", "xhigh", "max"],
+        }
+        assert {
+            model_id: entry["capabilities"]["reasoning"]
+            for model_id, entry in models.items()
+        } == {
+            model_id: (
+                {"supported": False}
+                if reasoning is False
+                else {"supported": True, "effort": efforts}
+            )
+            for model_id, efforts in expected.items()
+        }
+
     @pytest.mark.parametrize("reported_audio", [None, True, False])
     def test_warns_when_running_server_lacks_audio_metadata(
         self, opencode_v2, capsys, reported_audio
