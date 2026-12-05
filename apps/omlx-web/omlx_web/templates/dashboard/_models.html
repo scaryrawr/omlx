@@ -25,6 +25,31 @@
                             <p class="text-sm text-neutral-500 mt-2">{{ t('models.manager.description') }}</p>
                         </div>
 
+                        <div role="status" x-cloak>
+                            <template x-if="adapterIssues.length > 0">
+                                <div class="mb-4 px-4 py-3 bg-amber-50 border border-amber-200 rounded-lg text-sm text-amber-800">
+                                    <h4 class="flex items-center gap-1.5 font-semibold">
+                                        <i data-lucide="alert-triangle" class="w-4 h-4 shrink-0" aria-hidden="true"></i>
+                                        {{ t('models.manager.adapter_issues_heading') }}
+                                    </h4>
+                                    <ul role="list" class="mt-1">
+                                        <template x-for="issue in adapterIssues" :key="issue.path">
+                                            <li class="break-words">
+                                                <span class="font-medium" x-text="issue.id"></span>:
+                                                <span lang="en" x-text="issue.reason"></span>
+                                                <template x-if="['base_missing', 'base_ambiguous', 'override_invalid'].includes(issue.kind) && adapterIssues.filter(item => item.id === issue.id).length === 1">
+                                                    <div class="mt-2 mb-3">
+                                                        {% set adapter_picker_id = 'issue.id' %}
+                                                        {% include 'dashboard/_adapter_base_picker.html' %}
+                                                    </div>
+                                                </template>
+                                            </li>
+                                        </template>
+                                    </ul>
+                                </div>
+                            </template>
+                        </div>
+
                         <!-- Local Models Section -->
                         <div class="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
                             <div class="flex items-center justify-between px-4 sm:px-6 py-4 bg-neutral-100 border-b border-neutral-200">
@@ -1359,7 +1384,7 @@
 
                     <!-- ==================== QUANTIZER TAB ==================== -->
                     <div x-show="modelsTab === 'quantizer'" x-cloak
-                         x-effect="oqSelectedModelPath; oqLevel; oqPreserveNgram; oqApplyMtpDefault(); oqApplyModelPolicy(); oqRefreshEstimate()">
+                         x-effect="oqSelectedModelPath; oqLevel; oqPreserveNgram; oqEngramPrecision; oqApplyMtpDefault(); oqApplyModelPolicy(); oqRefreshEstimate()">
                         <!-- Header -->
                         <div class="mb-8">
                             <h2 class="text-xs font-bold uppercase tracking-widest text-neutral-400 mb-2">{{ t('models.oq.section_label') }}</h2>
@@ -1519,6 +1544,15 @@
                                         {{ t('models.oq.advanced_settings') }}
                                     </button>
                                     <div x-show="oqAdvancedOpen" x-cloak class="mt-3 space-y-3 pl-1">
+                                        <label for="oq-trust-remote-code" class="flex items-center justify-between gap-3 min-h-11 cursor-pointer">
+                                            <span class="flex-1 min-w-0">
+                                                <span class="text-sm text-neutral-600">{{ t('models.oq.trust_remote_code') }}</span>
+                                                <span id="oq-trust-remote-code-help" class="block text-xs text-neutral-400 mt-0.5 leading-relaxed">{{ t('models.oq.trust_remote_code_help') }}</span>
+                                            </span>
+                                            <input id="oq-trust-remote-code" type="checkbox" name="trust_remote_code"
+                                                   x-model="oqTrustRemoteCode" aria-describedby="oq-trust-remote-code-help"
+                                                   class="w-5 h-5 flex-shrink-0 accent-black">
+                                        </label>
                                         <!-- Text Only (VLM only) -->
                                         <div x-show="oqSelectedModelIsVLM() && oqSelectedModelType() !== 'deepseek_v41'" x-cloak class="flex items-center justify-between">
                                             <span class="text-sm text-neutral-600">{{ t('models.oq.text_only') }}</span>
@@ -1560,22 +1594,17 @@
                                                       class="block w-5 h-5 bg-white rounded-full shadow-sm transform transition-transform duration-300 absolute top-0.5 left-0.5"></span>
                                             </button>
                                         </div>
-                                        <div x-show="oqSelectedModelHasNgramTable()" x-cloak class="flex items-center justify-between">
-                                            <div class="flex-1 min-w-0 pr-3">
-                                                <span x-show="oqSelectedModelType() === 'deepseek_v41'" class="text-sm text-neutral-600">{{ t('models.oq.preserve_ngram') }}</span>
-                                                <p x-show="oqSelectedModelType() === 'deepseek_v41'" class="text-xs text-neutral-400 mt-0.5 leading-relaxed">{{ t('models.oq.preserve_ngram_help') }}</p>
-                                                <span x-show="oqSelectedModelType() !== 'deepseek_v41'" class="text-sm text-neutral-600">{{ t('models.oq.preserve_ngram_qwen4') }}</span>
-                                                <p x-show="oqSelectedModelType() !== 'deepseek_v41'" class="text-xs text-neutral-400 mt-0.5 leading-relaxed">{{ t('models.oq.preserve_ngram_qwen4_help') }}</p>
+                                        <div x-show="oqEngramPrecisionChoices().length > 1" x-cloak class="flex items-center justify-between">
+                                            <div class="mr-3">
+                                                <label for="oq-engram-precision" class="text-sm text-neutral-600">{{ t('models.oq.engram_precision') }}</label>
+                                                <p id="oq-engram-precision-help" class="text-xs text-neutral-400 mt-0.5 leading-relaxed">{{ t('models.oq.engramPrecisionHelp') }}</p>
                                             </div>
-                                            <button type="button"
-                                                    role="switch"
-                                                    :aria-checked="oqPreserveNgram"
-                                                    @click="oqPreserveNgram = !oqPreserveNgram"
-                                                    :class="oqPreserveNgram ? 'bg-black' : 'bg-neutral-200'"
-                                                    class="relative flex-shrink-0 w-11 h-6 rounded-full transition-colors duration-300 focus:outline-none focus:ring-2 focus:ring-offset-2 focus:ring-black">
-                                                <span :class="oqPreserveNgram ? 'translate-x-5' : 'translate-x-0'"
-                                                      class="block w-5 h-5 bg-white rounded-full shadow-sm transform transition-transform duration-300 absolute top-0.5 left-0.5"></span>
-                                            </button>
+                                            <select id="oq-engram-precision" x-model="oqEngramPrecision" aria-describedby="oq-engram-precision-help"
+                                                    class="flex-shrink-0 text-sm border border-neutral-200 rounded px-2 py-1 bg-white">
+                                                <template x-for="choice in oqEngramPrecisionChoices()" :key="choice.value">
+                                                    <option :value="choice.value" x-text="choice.label"></option>
+                                                </template>
+                                            </select>
                                         </div>
                                         <!-- Combine an MTP head: gemma4 assistant checkpoint, or a
                                              same-geometry donor's native mtp.* head for qwen3.5/3.6 -->
@@ -1883,14 +1912,26 @@
                         </div>
 
                         <!-- Upload Queue -->
-                        <div x-show="uploadTasks.length > 0" x-cloak>
+                        <div>
                             <div class="bg-white rounded-2xl border border-neutral-200 overflow-hidden">
-                                <div class="px-4 sm:px-6 py-4 border-b border-neutral-100">
+                                <div class="px-4 sm:px-6 py-4 border-b border-neutral-100 flex items-center justify-between">
                                     <h4 class="text-sm font-semibold text-neutral-900 flex items-center gap-2">
                                         <i data-lucide="list" class="w-4 h-4 text-neutral-400"></i>
                                         <span x-text="window.t('models.uploader.queue_section')"></span>
                                     </h4>
+                                    <button @click="loadUploadTasks()" :disabled="uploadTasksLoading"
+                                            class="px-3 py-1.5 text-xs font-medium text-neutral-500 hover:text-neutral-700 disabled:opacity-50"
+                                            x-text="window.t('models.uploader.queue_refresh')"></button>
                                 </div>
+                                <p x-show="uploadTasksLoading && !uploadTasksLoaded" role="status"
+                                   class="px-4 sm:px-6 py-4 text-sm text-neutral-500"
+                                   x-text="window.t('models.uploader.queue_loading')"></p>
+                                <p x-show="uploadTasksError" x-cloak role="alert"
+                                   class="px-4 sm:px-6 py-4 text-sm text-red-600"
+                                   x-text="uploadTasksError"></p>
+                                <p x-show="uploadTasksLoaded && !uploadTasksLoading && !uploadTasksError && uploadTasks.length === 0" x-cloak
+                                   class="px-4 sm:px-6 py-4 text-sm text-neutral-500"
+                                   x-text="window.t('models.uploader.queue_empty')"></p>
                                 <template x-for="task in uploadTasks" :key="task.task_id">
                                     <div class="px-4 sm:px-6 py-4 border-b border-neutral-50 last:border-b-0">
                                         <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-2">
@@ -1931,13 +1972,16 @@
                                                 </button>
                                             </div>
                                         </div>
-                                        <!-- Progress bar (for uploading) -->
                                         <div x-show="task.status === 'uploading' || task.status === 'pending'" class="mt-2">
                                             <div class="w-full bg-neutral-100 rounded-full h-1.5 overflow-hidden">
-                                                <div class="h-full rounded-full transition-all duration-500"
-                                                     :class="task.status === 'pending' ? 'bg-amber-400 animate-pulse' : 'bg-blue-500'"
-                                                     :style="'width: ' + (task.status === 'pending' ? 100 : Math.max(task.progress, 5)) + '%'"></div>
+                                                <div class="h-full rounded-full"
+                                                     :class="task.status === 'pending' ? 'bg-amber-400 animate-pulse w-full' : task.progress_available ? 'bg-blue-500' : 'bg-blue-500 animate-pulse w-full'"
+                                                     :style="task.status === 'pending' || !task.progress_available ? '' : 'width: ' + task.progress + '%'"></div>
                                             </div>
+                                            <p x-show="task.status === 'uploading' && task.progress_available" class="mt-1 text-xs text-neutral-400">
+                                                <span x-text="task.progress.toFixed(1) + '%'"></span>
+                                                <span x-show="task.total_size_formatted" x-text="' · ' + task.total_size_formatted"></span>
+                                            </p>
                                         </div>
                                         <!-- Error message -->
                                         <div x-show="task.status === 'failed' && task.error" x-cloak
@@ -2080,6 +2124,16 @@
                                                       class="badge bg-blue-50 text-blue-700 border-blue-200"
                                                       x-text="hfModelDetail.pipeline_tag"></span>
                                             </div>
+                                            <template x-if="hfModelDetail.adapter">
+                                                <div x-data="{ get missingBase() { const ids = hfModelDetail.adapter.local_base_ids; return Array.isArray(ids) && ids.length === 0; } }"
+                                                     class="mt-2 text-xs"
+                                                     :class="missingBase ? 'px-4 py-2 text-amber-800 bg-amber-50 border border-amber-200 rounded-lg flex items-center gap-1.5' : 'text-neutral-500'">
+                                                    <span x-show="missingBase" class="shrink-0" aria-hidden="true">
+                                                        <i data-lucide="alert-triangle" class="w-3.5 h-3.5"></i>
+                                                    </span>
+                                                    <span class="break-words min-w-0" x-text="window.t(missingBase ? 'models.detail.adapter_no_base' : 'models.detail.adapter_info').replace('{base}', () => hfModelDetail.adapter.base_repo_id)"></span>
+                                                </div>
+                                            </template>
                                         </div>
                                         <button @click="closeModelDetail()" class="p-1.5 text-neutral-400 hover:text-neutral-600 hover:bg-neutral-100 rounded-lg transition-all shrink-0">
                                             <i data-lucide="x" class="w-5 h-5"></i>
@@ -2126,7 +2180,7 @@
                                         <!-- Files content -->
                                         <div x-show="hfDetailTab === 'files'" class="flex-1 min-h-0 overflow-y-auto">
                                             <div x-show="hfModelDetail.files && hfModelDetail.files.length > 0" x-cloak>
-                                                <p x-show="!hfModelDetail.is_adapter && !hfModelDetail.unsupported_reason && hfModelDetail.layout !== 'other'"
+                                                <p x-show="!hfModelDetail.unsupported_reason && hfModelDetail.layout !== 'other'"
                                                    class="text-xs text-neutral-500 mb-2"
                                                    x-text="hfModelDetail.layout === 'safetensors' ? window.t('models.detail.pick_files_checkpoint') : window.t('models.detail.pick_files_gguf')"></p>
                                                 <div class="bg-neutral-50 rounded-xl border border-neutral-200 divide-y divide-neutral-200">
@@ -2190,12 +2244,6 @@
                                                 class="px-4 py-2 text-xs font-medium text-neutral-600 hover:bg-neutral-100 rounded-full transition-all">
                                             {{ t('models.detail.cancel') }}
                                         </button>
-                                        <template x-if="hfModelDetail.is_adapter">
-                                            <span class="px-4 py-2 text-xs font-medium text-neutral-600 bg-neutral-50 border border-neutral-200 rounded-lg flex items-center gap-1.5">
-                                                <i data-lucide="info" class="w-3.5 h-3.5"></i>
-                                                {{ t('models.detail.lora_info') }}
-                                            </span>
-                                        </template>
                                         <span x-show="hfModelDetail.layout !== 'gguf' && isModelDownloaded(hfModelDetail.repo_id) && !hfShowsUpdate()" x-cloak
                                               class="badge bg-green-50 text-green-700 border-green-200 shrink-0 gap-1">
                                             <i data-lucide="check" class="w-3 h-3"></i>

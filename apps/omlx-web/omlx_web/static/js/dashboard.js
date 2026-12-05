@@ -127,6 +127,94 @@
     };
     const ACC_PRESET_NAMES = ['quick', 'standard', 'full'];
 
+    function adapterBasePicker(adapterId) {
+        return {
+            adapterId,
+            candidates: [],
+            baseId: '',
+            savedBaseId: '',
+            resolvedBaseId: null,
+            canChange: false,
+            loading: true,
+            saving: false,
+            error: '',
+            status: '',
+            loadSeq: 0,
+            async init(preserveSelection = false) {
+                const selection = preserveSelection && this.baseId !== this.savedBaseId
+                    ? this.baseId : null;
+                const seq = ++this.loadSeq;
+
+                this.loading = true;
+
+                try {
+                    const response = await fetch(`/admin/api/adapters/${encodeURIComponent(this.adapterId)}/base`);
+                    const data = await response.json();
+
+                    if (seq !== this.loadSeq) return;
+
+                    if (!response.ok) {
+                        throw new Error(this.formatApiError(data.detail) || window.t('js.error.save_failed'));
+                    }
+
+                    this.candidates = data.candidates;
+                    this.savedBaseId = data.base_model_id || '';
+                    this.baseId = selection !== null && (selection === '' || this.candidates.includes(selection))
+                        ? selection : this.savedBaseId;
+                    this.resolvedBaseId = data.resolved_base_model_id;
+                    this.canChange = data.can_change;
+                    this.error = '';
+                } catch (error) {
+                    if (seq !== this.loadSeq) return;
+
+                    console.error('Failed to load adapter bases:', error);
+                    this.error = error.message;
+                } finally {
+                    if (seq === this.loadSeq) this.loading = false;
+                }
+            },
+            async saveBase() {
+                if (this.saving || !this.canChange || this.baseId === this.savedBaseId) return;
+
+                const baseId = this.baseId;
+                this.saving = true;
+                this.error = '';
+                this.status = '';
+                try {
+                    const response = await fetch(`/admin/api/adapters/${encodeURIComponent(this.adapterId)}/base`, {
+                        method: 'PUT',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ base_model_id: baseId || null }),
+                    });
+                    const data = await response.json();
+
+                    if (!response.ok) {
+                        throw new Error(this.formatApiError(data.detail) || window.t('js.error.save_failed'));
+                    }
+
+                    this.savedBaseId = data.base_model_id || '';
+                    this.baseId = this.savedBaseId;
+                    this.resolvedBaseId = data.adapter?.base_model_id || null;
+                    this.status = data.issue?.reason || window.t('modal.model_settings.adapter_base_saved');
+                    await this.init();
+                    await this.loadModels();
+
+                    if (this.selectedModel?.id === this.adapterId) {
+                        const model = this.models.find(model => model.id === this.adapterId);
+
+                        if (model) this.selectedModel = model;
+                        else this.showModelSettingsModal = false;
+                    }
+                } catch (error) {
+                    console.error('Failed to save adapter base:', error);
+                    this.error = error.message;
+                } finally {
+                    this.saving = false;
+                }
+            },
+        };
+    }
+
     function dashboard() {
         // GridStack instance and helpers stay outside the reactive Alpine state.
         let dashGrid = null;
@@ -270,7 +358,10 @@
 
             // Models
             models: [],
+            adapterIssues: [],
             loadingModels: false,
+            _modelsLoadSeq: 0,
+            _modelsLoadPromise: null,
             reloading: false,
             // Sort state persists across refreshes/restarts via localStorage.
             sortBy: localStorage.getItem('omlx_models_sort_by') || MODELS_SORT_DEFAULT.by,
@@ -655,6 +746,8 @@
             oqPreserveMtp: false,
             _oqMtpDefaultSource: '',
             oqPreserveNgram: false,
+            oqTrustRemoteCode: false,
+            oqEngramPrecision: 'auto',
             oqMtpAssistantPath: '',
             oqPrecision: 'oqe',
             oqeReuseImatrixCache: true,
@@ -672,9 +765,13 @@
             uploadAllModels: [],
             uploadOqModelsLoaded: false,
             uploadTasks: [],
+            uploadTasksLoading: false,
+            uploadTasksLoaded: false,
+            uploadTasksError: '',
             uploadError: '',
             uploadSuccess: '',
             _uploadRefreshTimer: null,
+            _uploadRefreshEnabled: false,
             // Upload modal
             uploadModalOpen: false,
             uploadModalModelPath: '',
@@ -908,6 +1005,7 @@
 
                 window.addEventListener('popstate', () => {
                     this.applyTabStateFromUrl();
+                    this.refreshUploadTab();
                     this.settingsScrollToHash();
                 });
 
@@ -956,9 +1054,7 @@
                     if (this.modelsTab === 'quantizer') {
                         loads.push(this.loadOQModels());
                     }
-                    if (this.modelsTab === 'uploader' && !this.uploadTokenValidated) {
-                        loads.push(this.validateUploadToken());
-                    }
+                    loads.push(this.refreshUploadTab());
                     if (this.msInitialized && this.msAvailable) {
                         loads.push(this.loadMSTasks());
                     }
@@ -973,6 +1069,9 @@
                         ['pending', 'loading', 'quantizing', 'saving'].includes(t.status));
                     if (hasOqActive) this.startOQRefresh();
                 } else {
+                    if (this.mainTab !== 'models' || this.modelsTab !== 'uploader') {
+                        this.stopUploadRefresh();
+                    }
                     this.stopHFRefresh();
                     this.stopMSRefresh();
                     this.stopOQRefresh();
@@ -1216,11 +1315,7 @@
                 if (tab === 'quantizer') {
                     this.loadOQModels();
                 }
-                if (tab === 'uploader') {
-                    if (!this.uploadTokenValidated) this.validateUploadToken();
-                    if (!this.uploadOqModelsLoaded) this.loadUploadOqModels();
-                    this.loadUploadTasks();
-                }
+                this.refreshUploadTab();
                 if (tab === 'downloader' && this.downloaderSource === 'recommended') {
                     this.loadRecommendations();
                 }
@@ -1656,21 +1751,50 @@
                 }
             },
 
-            async loadModels() {
+            loadModels() {
+                const loadSeq = ++this._modelsLoadSeq;
                 this.loadingModels = true;
-                try {
-                    const response = await fetch('/admin/api/models');
-                    if (response.ok) {
-                        const data = await response.json();
-                        this.models = data.models || [];
-                    } else if (response.status === 401) {
-                        window.location.href = '/admin';
+
+                const request = (async () => {
+                    try {
+                        const response = await fetch('/admin/api/models');
+
+                        if (loadSeq !== this._modelsLoadSeq) return;
+                        if (response.ok) {
+                            const data = await response.json();
+
+                            if (loadSeq === this._modelsLoadSeq) {
+                                this.models = data.models || [];
+
+                                const issues = data.adapter_issues || [];
+
+                                if (JSON.stringify(this.adapterIssues) !== JSON.stringify(issues)) {
+                                    this.adapterIssues = issues;
+                                }
+                            }
+                        } else if (response.status === 401) {
+                            window.location.href = '/admin';
+                        }
+                    } catch (err) {
+                        if (loadSeq === this._modelsLoadSeq) {
+                            console.error('Failed to load models:', err);
+                        }
+                    } finally {
+                        if (loadSeq === this._modelsLoadSeq) {
+                            this.loadingModels = false;
+                        }
                     }
-                } catch (err) {
-                    console.error('Failed to load models:', err);
-                } finally {
-                    this.loadingModels = false;
-                }
+                })();
+
+                const completion = request.then(() => {
+                    if (loadSeq !== this._modelsLoadSeq) {
+                        return this._modelsLoadPromise;
+                    }
+                });
+
+                this._modelsLoadPromise = completion;
+
+                return completion;
             },
 
             async reloadModels() {
@@ -1680,6 +1804,7 @@
                     const response = await fetch('/admin/api/reload', { method: 'POST' });
                     if (response.ok) {
                         await Promise.all([this.loadModels(), this.loadHFModels()]);
+                        window.dispatchEvent(new CustomEvent('models-reloaded'));
                     } else if (response.status === 401) {
                         window.location.href = '/admin';
                     } else {
@@ -1846,6 +1971,11 @@
                     if (k === 'guided_grammar') {
                         const g = ms.guided_grammar_enabled ? (ms.guided_grammar || '').trim() : '';
                         if (g) out.guided_grammar = g;
+                        continue;
+                    }
+                    if (k === 'mm_processor_kwargs') {
+                        const options = this.mmProcessorOptions(ms);
+                        if (options || ms.is_minicpm_model) out[k] = options || {};
                         continue;
                     }
                     // Standard field: omit unset values entirely — the server
@@ -2290,6 +2420,7 @@
             buildModelSettingsState(model, settings) {
                 const s = settings || {};
                 const isDiffusion = this.isDiffusionModel(model);
+                const isMiniCPM = model?.config_model_type === 'minicpmv4_7';
                 const ctKwargEntries = this.buildCtKwargEntries(
                     s.chat_template_kwargs,
                     s.forced_ct_kwargs,
@@ -2381,6 +2512,11 @@
                     qwen35_ane_prefill_cpu_threads: s.qwen35_ane_prefill_cpu_threads ?? 8,
                     qwen35_ane_prefill_cpu_shared_resource: s.qwen35_ane_prefill_cpu_shared_resource !== false,
                     specprefill_enabled: s.specprefill_enabled || false,
+                    mm_processor_kwargs: {
+                        downsample_mode: '',
+                        max_slice_nums: null,
+                        ...s.mm_processor_kwargs,
+                    },
                     specprefill_draft_model: s.specprefill_draft_model || '',
                     specprefill_keep_pct: s.specprefill_keep_pct ? String(s.specprefill_keep_pct) : '0.2',
                     specprefill_threshold: s.specprefill_threshold || null,
@@ -2391,7 +2527,8 @@
                     dflash_draft_quant_group_size: s.dflash_draft_quant_group_size || 64,
                     dflash_draft_window_size: s.dflash_draft_window_size ?? null,
                     dflash_block_size: s.dflash_block_size ?? null,
-                    dflash_verify_mode: s.dflash_verify_mode || 'adaptive',
+                    dflash_verify_mode: s.dflash_verify_mode || (isMiniCPM ? 'dflash' : 'adaptive'),
+                    is_minicpm_model: isMiniCPM,
                     dflash_compatible: model?.dflash_compatible !== false,
                     dflash_compatibility_reason: model?.dflash_compatibility_reason || '',
                     mtp_enabled: s.mtp_enabled || false,
@@ -2417,6 +2554,14 @@
                     embedding_audio_enabled: s.embedding_audio_enabled || false,
                     embedding_audio_max_seconds: s.embedding_audio_max_seconds ?? null,
                 };
+            },
+
+            mmProcessorOptions(ms = this.modelSettings) {
+                const options = { ...ms.mm_processor_kwargs };
+                for (const key of ['downsample_mode', 'max_slice_nums']) {
+                    if (options[key] == null || options[key] === '') delete options[key];
+                }
+                return Object.keys(options).length ? options : null;
             },
 
             moeExpertOffloadResidentInvalid() {
@@ -3769,8 +3914,9 @@
                         ? parseInt(ms.dflash_block_size)
                         : null,
                     dflash_verify_mode: ms.dflash_enabled
-                        ? (ms.dflash_verify_mode || 'adaptive')
+                        ? (ms.dflash_verify_mode || (ms.is_minicpm_model ? 'dflash' : 'adaptive'))
                         : null,
+                    mm_processor_kwargs: this.mmProcessorOptions(ms),
                     mtp_enabled: !!ms.mtp_enabled,
                     // Empty -> the model's own default ceiling.
                     mtp_adaptive_max_depth: ms.mtp_enabled && ms.mtp_adaptive_max_depth
@@ -4160,7 +4306,7 @@
                         this.modelSettings.dflash_draft_quant_group_size = 64;
                         this.modelSettings.dflash_draft_window_size = null;
                         this.modelSettings.dflash_block_size = null;
-                        this.modelSettings.dflash_verify_mode = 'adaptive';
+                        this.modelSettings.dflash_verify_mode = this.modelSettings.is_minicpm_model ? 'dflash' : 'adaptive';
                         this.modelSettings.mtp_enabled = false;
                         this.modelSettings.mtp_adaptive_max_depth = '';
                         this.modelSettings.trust_remote_code = false;
@@ -8632,6 +8778,7 @@
                     mtp_assistant_model_path: this.oqMtpAssistantCandidates().some(m => m.path === this.oqMtpAssistantPath)
                         ? this.oqMtpAssistantPath : '',
                     preserve_ngram_table: this.oqPreservesNgram(),
+                    engram_precision: this.oqSelectedEngramPrecision(),
                 };
             },
 
@@ -8644,6 +8791,7 @@
                     const payload = {
                         ...this.oqOutputOptions(),
                         sensitivity_model_path: this.oqSensitivityModelPath,
+                        trust_remote_code: this.oqTrustRemoteCode,
                     };
                     if (this.oqPrecision !== 'oq') {
                         payload.enhanced = true;
@@ -8803,12 +8951,38 @@
                 return this.oqSelectedModelHasNgramTable() && this.oqPreserveNgram;
             },
 
+            oqEngramPrecisionChoices() {
+                const model = this.oqModels.find(m => m.path === this.oqSelectedModelPath);
+                const table = model?.engram_precision;
+                const source = table?.source_precision;
+                const autoBits = table?.auto_bits?.[this.oqLevel];
+                const suffix16 = {bf16: 'BF16', fp16: 'FP16'}[source];
+                const labels = {
+                    auto: autoBits
+                        ? window.t('models.oq.engramPrecisionAutoBits').replace('{bits}', autoBits)
+                        : window.t('models.oq.engramPrecisionAuto'),
+                    8: window.t('models.oq.engramPrecision8') + (source === 'fp8' ? ' (FP8)' : ' (MLX affine)'),
+                    16: window.t('models.oq.engramPrecision16') + (suffix16 ? ' (' + suffix16 + ')' : ''),
+                };
+                return (table?.available || ['auto']).map(value => ({value, label: labels[value]}));
+            },
+
+            oqSelectedEngramPrecision() {
+                return this.oqEngramPrecisionChoices().some(choice => choice.value === this.oqEngramPrecision)
+                    ? this.oqEngramPrecision : 'auto';
+            },
+
             oqAvailableLevels() {
                 return this.oqSelectedModelType() === 'deepseek_v41'
                     ? [2, 2.5, 2.7, 3, 4] : [2, 2.5, 2.7, 3, 3.5, 4, 5, 6, 8];
             },
 
             oqApplyModelPolicy() {
+                if (this._oqEngramModelPath !== this.oqSelectedModelPath) {
+                    this._oqEngramModelPath = this.oqSelectedModelPath;
+                    this.oqEngramPrecision = 'auto';
+                    this.oqTrustRemoteCode = false;
+                }
                 if (this.oqSelectedModelType() !== 'deepseek_v41') return;
                 if (!this.oqAvailableLevels().includes(this.oqLevel)) this.oqLevel = 4;
                 this.oqDtype = 'bfloat16';
@@ -9017,20 +9191,47 @@
                 }
             },
 
+            async refreshUploadTab() {
+                if (this.mainTab !== 'models' || this.modelsTab !== 'uploader') {
+                    this.stopUploadRefresh();
+                    return;
+                }
+                this.startUploadRefresh();
+                const loads = [this.loadUploadTasks()];
+                if (!this.uploadTokenValidated) loads.push(this.validateUploadToken());
+                else if (!this.uploadOqModelsLoaded) loads.push(this.loadUploadOqModels());
+                await Promise.all(loads);
+            },
+
             async loadUploadTasks() {
+                if (this.uploadTasksLoading) return;
+                this.uploadTasksLoading = true;
+                if (this._uploadRefreshTimer !== null) {
+                    clearTimeout(this._uploadRefreshTimer);
+                    this._uploadRefreshTimer = null;
+                }
                 try {
                     const response = await fetch('/admin/api/upload/tasks');
-                    if (response.ok) {
-                        const data = await response.json();
-                        this.uploadTasks = data.tasks || [];
-                        const hasActive = this.uploadTasks.some(t =>
-                            ['pending', 'uploading'].includes(t.status));
-                        if (!hasActive) {
-                            this.stopUploadRefresh();
-                        }
+                    if (!response.ok) {
+                        this.uploadTasksError = `${window.t('models.uploader.queue_error')} (HTTP ${response.status})`;
+                        return;
                     }
+                    const data = await response.json();
+                    if (!data || !Array.isArray(data.tasks) || !data.tasks.every(task =>
+                        task && typeof task.task_id === 'string' &&
+                        typeof task.model_name === 'string' &&
+                        ['pending', 'uploading', 'completed', 'failed', 'cancelled'].includes(task.status))) {
+                        throw new Error('Invalid upload task response');
+                    }
+                    this.uploadTasks = data.tasks;
+                    this.uploadTasksLoaded = true;
+                    this.uploadTasksError = '';
                 } catch (err) {
+                    this.uploadTasksError = window.t('models.uploader.queue_error');
                     console.error('Failed to load upload tasks:', err);
+                } finally {
+                    this.uploadTasksLoading = false;
+                    if (this._uploadRefreshEnabled) this.startUploadRefresh();
                 }
             },
 
@@ -9053,15 +9254,25 @@
             },
 
             startUploadRefresh() {
-                this.stopUploadRefresh();
-                this._uploadRefreshTimer = setInterval(() => {
-                    this.loadUploadTasks();
-                }, 2000);
+                if (this.mainTab !== 'models' || this.modelsTab !== 'uploader') {
+                    this.stopUploadRefresh();
+                    return;
+                }
+                this._uploadRefreshEnabled = true;
+                if (this._uploadRefreshTimer !== null || this.uploadTasksLoading) return;
+                const hasActive = this.uploadTasks.some(task =>
+                    ['pending', 'uploading'].includes(task.status));
+                const delay = hasActive && !this.uploadTasksError ? 2000 : 6000;
+                this._uploadRefreshTimer = setTimeout(async () => {
+                    this._uploadRefreshTimer = null;
+                    await this.loadUploadTasks();
+                }, delay);
             },
 
             stopUploadRefresh() {
-                if (this._uploadRefreshTimer) {
-                    clearInterval(this._uploadRefreshTimer);
+                this._uploadRefreshEnabled = false;
+                if (this._uploadRefreshTimer !== null) {
+                    clearTimeout(this._uploadRefreshTimer);
                     this._uploadRefreshTimer = null;
                 }
             },
