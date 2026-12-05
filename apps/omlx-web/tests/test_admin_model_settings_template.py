@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: Apache-2.0
 """Regression tests for admin model-settings UI gates."""
 
 import json
@@ -61,11 +62,14 @@ def test_kv_compression_dashboard_state_and_profile_serialization():
     if node is None:
         pytest.skip("Node.js is required to exercise dashboard state")
     root = Path(__file__).resolve().parents[1]
-    script = """
+    script = (
+        """
 const assert = require('node:assert/strict');
 globalThis.localStorage = {getItem: () => null};
 globalThis.window = {t: key => key};
-""" + _dashboard_script() + """
+"""
+        + _dashboard_script()
+        + """
 const app = dashboard();
 const legacy = app.buildModelSettingsState({}, {turboquant_kv_enabled: true, turboquant_kv_bits: 2.5});
 assert.equal(legacy.turboquant_kv_scheme, 'turboquant');
@@ -88,7 +92,10 @@ for (const [scheme, bits] of [['affine8', 8], ['affine4', 4], ['turboquant', 4]]
     assert.equal(payload.turboquant_kv_bits, bits);
 }
 """
-    result = subprocess.run([node], input=script, cwd=root, capture_output=True, text=True)
+    )
+    result = subprocess.run(
+        [node], input=script, cwd=root, capture_output=True, text=True
+    )
     assert result.returncode == 0, result.stderr
 
 
@@ -152,6 +159,7 @@ def test_model_settings_feature_labels_use_i18n_keys():
     assert "{{ t('modal.model_settings.reasoning_parser') }}" in modal_html
     assert "{{ t('modal.model_settings.specprefill') }}" in modal_html
     assert "{{ t('modal.model_settings.dflash') }}" in modal_html
+    assert "{{ t('modal.model_settings.qwen_ane') }}" in modal_html
 
     assert ">Reasoning Parser</label>" not in modal_html
     assert ">SpecPrefill</span>" not in modal_html
@@ -174,6 +182,27 @@ def test_dflash_ui_omits_settings_removed_from_the_admin_api():
         assert field not in html
         assert field not in script
     assert 'value="ddtree"' not in html
+
+
+def test_minicpm_media_controls_are_editable_and_model_specific():
+    html = _model_settings_template()
+    section = _section(
+        html,
+        '<template x-if="modelSettings.is_minicpm_model">',
+        "<!-- Acceleration -->",
+    )
+    assert 'id="ms-media"' in section
+    assert 'x-model="modelSettings.mm_processor_kwargs.downsample_mode"' in section
+    assert (
+        'x-model.number="modelSettings.mm_processor_kwargs.max_slice_nums"' in section
+    )
+    for mode in ("", "4x", "16x"):
+        assert f'<option value="{mode}">' in section
+    assert 'min="1" step="1"' in section
+    assert (
+        "('ms-media', t('modal.model_settings.minicpm_media'), "
+        '"modelSettings.is_minicpm_model")'
+    ) in html
 
 
 def test_model_settings_feature_i18n_keys_exist_in_every_locale():
@@ -222,6 +251,11 @@ def test_model_settings_feature_i18n_keys_exist_in_every_locale():
         "modal.model_settings.qwen_ane_tune_test",
         "modal.model_settings.qwen_ane_tune_throughput",
         "modal.model_settings.qwen_ane_tail_padding",
+        "modal.model_settings.minicpm_media",
+        "modal.model_settings.minicpm_downsample_mode",
+        "modal.model_settings.minicpm_downsample_mode_hint",
+        "modal.model_settings.minicpm_max_slice_nums",
+        "modal.model_settings.minicpm_max_slice_nums_hint",
     }
 
     for locale_path in sorted(i18n_dir.glob("*.json")):
@@ -558,9 +592,9 @@ def test_profile_api_toggle_i18n_keys_exist_in_every_locale():
             assert catalog["modal.model_settings.profiles.expose_as_model_off"] == "AUS"
             continue
         for key, value in english.items():
-            assert (
-                catalog[key] == value
-            ), f"{path.name} {key} is not the English fallback"
+            assert catalog[key] == value, (
+                f"{path.name} {key} is not the English fallback"
+            )
 
 
 def test_moe_expert_offload_toggle_blocks_speculative_decoding():
@@ -605,6 +639,144 @@ function setup(fetch) {
     state.loadProfilesForModel = async () => {};
     return state;
 }
+
+test('Newest model-list request owns visible settings and loading state', async () => {
+    const pending = [];
+    const state = setup((url) => {
+        assert.equal(url, '/admin/api/models');
+        return new Promise(resolve => pending.push(resolve));
+    });
+
+    const older = state.loadModels();
+    const newer = state.loadModels();
+    let olderSettled = false;
+    older.then(() => { olderSettled = true; });
+    pending[0]({
+        ok: true,
+        json: async () => ({models: [{id: 'model-a', settings: {max_context_window: null}}]}),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    assert.equal(olderSettled, false);
+    assert.equal(state.loadingModels, true);
+
+    pending[1]({
+        ok: true,
+        json: async () => ({models: [{id: 'model-a', settings: {max_context_window: 49152}}]}),
+    });
+    await Promise.all([older, newer]);
+    assert.equal(olderSettled, true);
+    assert.equal(state.models[0].settings.max_context_window, 49152);
+    assert.equal(state.loadingModels, false);
+
+    const oldest = state.loadModels();
+    const latest = state.loadModels();
+    pending[2]({
+        ok: true,
+        json: async () => ({models: [{id: 'model-a', settings: {max_context_window: 65536}}]}),
+    });
+    pending[3]({
+        ok: true,
+        json: async () => ({models: [{id: 'model-a', settings: {max_context_window: 32768}}]}),
+    });
+    await latest;
+    await oldest;
+    assert.equal(state.models[0].settings.max_context_window, 32768);
+});
+
+test('MiniCPM uses fixed DSpark defaults without changing other families', async () => {
+    for (const [family, mode] of [['minicpmv4_7', 'dflash'], ['qwen3_5', 'adaptive']]) {
+        let payload;
+        const state = setup(async (url, options) => {
+            assert.equal(options.method, 'PUT');
+            payload = JSON.parse(options.body);
+            return {ok: true, json: async () => ({})};
+        });
+        state.selectedModel = {id: 'model-a', config_model_type: family};
+        const controls = family === 'minicpmv4_7' ? {downsample_mode: '4x', max_slice_nums: 36} : null;
+        state.modelSettings = state.buildModelSettingsState(state.selectedModel, {mm_processor_kwargs: controls});
+        assert.equal(state.modelSettings.dflash_verify_mode, mode);
+        state.modelSettings.dflash_enabled = true;
+        state.modelSettings.dflash_draft_model = '/paired/helper';
+        state.modelSettings.dflash_verify_mode = '';
+        state.loadModels = async () => {};
+        await state.saveModelSettings();
+        assert.equal(payload.dflash_verify_mode, mode);
+        assert.deepEqual(payload.mm_processor_kwargs, controls);
+        state.profileFields = {universal: [], model_specific: ['mm_processor_kwargs']};
+        const profile = JSON.parse(JSON.stringify(state.formValuesForProfile()));
+        assert.deepEqual(profile.mm_processor_kwargs, controls === null ? undefined : controls);
+        const explicit = state.buildModelSettingsState(state.selectedModel, {dflash_verify_mode: 'adaptive'});
+        assert.equal(explicit.dflash_verify_mode, 'adaptive');
+    }
+});
+
+test('MiniCPM media edits save without mutating stored settings', async () => {
+    let payload;
+    const state = setup(async (url, options) => {
+        payload = JSON.parse(options.body);
+        return {ok: true, json: async () => ({})};
+    });
+    state.selectedModel = {id: 'model-a', config_model_type: 'minicpmv4_7'};
+    const stored = {mm_processor_kwargs: {downsample_mode: '4x', max_slice_nums: 36}};
+    state.modelSettings = state.buildModelSettingsState(state.selectedModel, stored);
+    state.loadModels = async () => {};
+    state.profileFields = {universal: [], model_specific: ['mm_processor_kwargs']};
+
+    state.modelSettings.mm_processor_kwargs.downsample_mode = '16x';
+    state.modelSettings.mm_processor_kwargs.max_slice_nums = 3;
+    await state.saveModelSettings();
+    assert.deepEqual(payload.mm_processor_kwargs, {downsample_mode: '16x', max_slice_nums: 3});
+    assert.deepEqual(stored.mm_processor_kwargs, {downsample_mode: '4x', max_slice_nums: 36});
+    const profile = state.formValuesForProfile();
+    assert.deepEqual(JSON.parse(JSON.stringify(profile.mm_processor_kwargs)), payload.mm_processor_kwargs);
+
+    state.modelSettings.mm_processor_kwargs.downsample_mode = '';
+    state.modelSettings.mm_processor_kwargs.max_slice_nums = '';
+    await state.saveModelSettings();
+    assert.equal(payload.mm_processor_kwargs, null);
+    assert.deepEqual(JSON.parse(JSON.stringify(state.formValuesForProfile().mm_processor_kwargs)), {});
+    assert.equal(profile.mm_processor_kwargs.downsample_mode, '16x');
+    assert.equal(profile.mm_processor_kwargs.max_slice_nums, 3);
+
+    state.modelSettings.mm_processor_kwargs.downsample_mode = '4x';
+    await state.saveModelSettings();
+    assert.deepEqual(payload.mm_processor_kwargs, {downsample_mode: '4x'});
+    state.modelSettings.mm_processor_kwargs.downsample_mode = '';
+    state.modelSettings.mm_processor_kwargs.max_slice_nums = 1;
+    await state.saveModelSettings();
+    assert.deepEqual(payload.mm_processor_kwargs, {max_slice_nums: 1});
+});
+
+test('MiniCPM media controls restore applied profiles and preserve defaults', async () => {
+    let saved;
+    const applied = {active_profile_name: 'visual', mm_processor_kwargs: {downsample_mode: '16x', max_slice_nums: 7}};
+    const state = setup(async (url, options) => {
+        if (url.endsWith('/apply')) {
+            return {ok: true, json: async () => ({settings: applied})};
+        }
+        saved = JSON.parse(options.body);
+        return {ok: true, json: async () => ({profile: saved})};
+    });
+    state.selectedModel = {id: 'model-a', config_model_type: 'minicpmv4_7'};
+    state.models = [state.selectedModel];
+    state.profileFields = {universal: [], model_specific: ['mm_processor_kwargs']};
+    state.modelSettings = state.buildModelSettingsState(state.selectedModel, {});
+    assert.equal(state.modelSettings.mm_processor_kwargs.downsample_mode, '');
+    assert.equal(state.modelSettings.mm_processor_kwargs.max_slice_nums, null);
+    assert.deepEqual(JSON.parse(JSON.stringify(state.formValuesForProfile().mm_processor_kwargs)), {});
+    await state.applyProfileToForm({name: 'visual'});
+    assert.equal(state.modelSettings.mm_processor_kwargs.downsample_mode, '16x');
+    assert.equal(state.modelSettings.mm_processor_kwargs.max_slice_nums, 7);
+    state.modelSettings.mm_processor_kwargs.downsample_mode = '4x';
+    state.modelSettings.mm_processor_kwargs.max_slice_nums = 2;
+    state.applyProfileToForm = async () => {};
+    state.newProfile = {display_name: 'Detail', api_name: 'detail'};
+    await state.createProfile();
+    assert.equal(state.profileError, '');
+    assert.deepEqual(saved.settings.mm_processor_kwargs, {downsample_mode: '4x', max_slice_nums: 2});
+    assert.deepEqual(applied.mm_processor_kwargs, {downsample_mode: '16x', max_slice_nums: 7});
+});
 
 test('Template apply uses server identity and effective settings', async () => {
     const requests = [];
@@ -682,6 +854,35 @@ test('Save sends only fields edited since the modal opened', async () => {
     assert.deepEqual(body, {
         temperature: 0.9, chat_template_kwargs: null, forced_ct_kwargs: null, mtp_fixed_depth: null,
     });
+});
+
+test('MiniCPM media edits are compared with the original modal values', async () => {
+    let body;
+    const state = setup(async (url, options) => {
+        body = JSON.parse(options.body);
+        return {ok: true, json: async () => ({})};
+    });
+    state.loadModels = async () => {};
+    state.selectedModel = {id: 'model-a', config_model_type: 'minicpmv4_7'};
+    state.modelSettings = state.buildModelSettingsState(state.selectedModel, {
+        mm_processor_kwargs: {downsample_mode: '4x', max_slice_nums: 36},
+    });
+    state._modelSettingsBaseline = JSON.stringify(state.modelSettings);
+
+    await state.saveModelSettings();
+    assert.deepEqual(body, {mtp_fixed_depth: null});
+
+    state.modelSettings.mm_processor_kwargs.downsample_mode = '16x';
+    await state.saveModelSettings();
+    assert.deepEqual(body, {
+        mm_processor_kwargs: {downsample_mode: '16x', max_slice_nums: 36},
+        mtp_fixed_depth: null,
+    });
+
+    state.modelSettings.mm_processor_kwargs.downsample_mode = '';
+    state.modelSettings.mm_processor_kwargs.max_slice_nums = '';
+    await state.saveModelSettings();
+    assert.deepEqual(body, {mm_processor_kwargs: null, mtp_fixed_depth: null});
 });
 
 test('Apply response cannot replace another model editor', async () => {
@@ -975,9 +1176,7 @@ assert.equal(app.statsNumberScale, 'exact');
 
 def test_model_settings_header_wraps_only_below_sm():
     header = _section(_model_settings_template(), "<!-- Title bar;", "</h4>")
-    actions = _section(
-        _model_settings_template(), "</h4>", '<i data-lucide="x"'
-    )
+    actions = _section(_model_settings_template(), "</h4>", '<i data-lucide="x"')
     assert "max-sm:flex-wrap" in header
     assert "flex-shrink-0 max-sm:flex-shrink" in actions
     assert "max-sm:justify-end max-sm:ml-auto" in actions
