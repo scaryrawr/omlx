@@ -109,34 +109,63 @@ KL divergence from the original on general text (FLORES). Lower is better. Same 
 
 | Option | What it does |
 |---|---|
-| oQ Level | Size and quality level |
+| oQ Level | Size and quality level, see the table above |
 | Precision | oQ, oQe (default) or oQh. oQh runs only in oMLX |
-| Text Only | Drops the vision encoder |
-| Preserve MTP weights | Keeps MTP heads for Lightning MTP. On by default when the model has them. Adds `-mtp` |
-| Keep original Engram tables | DeepSeek V4.1 and Qwen4 (qwen4_exp/qwen4_moe). Keeps the Engram tables, or the Qwen4 n-gram PLE table, at original precision. Adds `-ngram` |
-| Combine other model's MTP head | Adds an MTP head from another checkpoint of the same model |
-| Non-quant weight dtype | bfloat16 (default) or float16. float16 adds `-fp16` |
-| Sensitivity Model | Measures on a quantized copy. Uses about 4x less memory |
-| Reuse imatrix cache, Imatrix cache path | Where the imatrix is saved and reused |
-| Calibration samples, Sequence length | How much text oQe uses |
-| Strict imatrix coverage | Stops if a tensor has no imatrix entry |
+| Enhanced quantization (oQe) | Uses the imatrix when rounding. Recommended |
+| Text Only | Leaves out the vision encoder of a vision-language model and writes a text-only model |
+| Preserve MTP weights | Keeps the MTP heads so Lightning MTP works after quantization. On by default when the model has them. Adds `-mtp` to the name |
+| Allow custom model code | Allows the checkpoint's Python code for this quantization job. Off by default and resets when the source changes. Existing Model Settings trust still applies |
+| Engram table precision | `Auto` follows the existing oQ policy. Where supported by the source and loader, `8-bit` writes MLX affine from floating-point tables or copies the source FP8 values and scales. `16-bit` copies source BF16 or FP16 bytes. Explicit choices add `-engram8` or `-engram16` to the output name. DeepSeek V4.1 FP8 copies use the existing `-ngram` suffix |
+| Keep original Engram tables | Legacy alias for keeping DeepSeek V4.1 and Qwen4 (qwen4_exp/qwen4_moe) Engram tables, or the Qwen4 n-gram PLE table, at original precision. Adds `-ngram` |
+| Combine other model's MTP head | Grafts an MTP head from another checkpoint of the same architecture, or a Gemma 4 assistant model, into the output |
+| Non-quant weight dtype | bfloat16 (default) or float16 for unquantized weights and quantization scales. float16 adds `-fp16` to the name |
+| Sensitivity Model | Measures sensitivity on an already quantized copy of the model to use about 4x less memory |
+| Reuse imatrix cache, Imatrix cache path | Control where the imatrix is stored and whether a compatible one is reused |
+| Calibration samples, Sequence length | How much text oQe runs for the imatrix |
+| Strict imatrix coverage | Stops with an error when a tensor has no imatrix entry, instead of quantizing that tensor with standard oQ |
 
 Qwen3.8-Flash-Next text-only exports use the mlx-vlm engine to serve text requests. The exported model advertises text input only.
 
 ## Memory and disk
 
-- Writing needs little memory. Tensors are handled one at a time.
-- Calibration needs the model in memory.
-- If the model does not fit, oQ calibrates on a temporary 4-bit copy. This needs extra disk space while it runs.
-- MiniMax M3 and Qwen4-Exp calibrate one layer at a time.
+Writing the quantized model reads and writes tensors incrementally. Calibration
+usually needs the model in memory:
+
+- If the model does not fit in about 75% of the available memory, oQ makes a temporary 4-bit copy on disk, calibrates on that copy and deletes it afterwards. This needs extra free disk space while it runs.
+- Supported streamed families, including Flint, MiniMax M3 and Qwen4-Exp,
+  calibrate one native decoder layer at a time instead of building that proxy.
 - If the model does not fit, some models skip oQe's output check. `oq_imatrix_report.json` records it.
+
+Streaming still needs memory for a decoder layer, saved/perturbed weights,
+activation boundaries and expert statistics; it is not a hard process-memory
+cap. Inspect `oq_imatrix_report.json` for collection and expert coverage before
+treating a conversion as validated. Calibration coverage alone is not a
+model-quality evaluation.
 
 ## Supported models
 
 oQ works with models that mlx-lm or mlx-vlm can load. The source must be the original BF16, FP16, FP8, MXFP8 or Gemma 4 QAT checkpoint. Already quantized MLX models do not work.
 
-- **DeepSeek V4.1:** oQ3, oQ3e, oQ4 and oQ4e, bfloat16 output. oQ4 keeps the original FP4 and FP8 projections.
-- **DeepSeek V4:** no float16 output.
+- BF16 or FP16 weights.
+- FP8 or MXFP8 weights. oQ reads them with their original scales, and keeps a tensor at its source precision when the plan would not lower it.
+- Gemma 4 QAT checkpoints.
+
+Models that are already MLX-quantized cannot be used as a source.
+
+In the web quantizer, **Engram table precision** controls the offloaded
+Engram or N-gram PLE tables independently of the model's oQ level.
+**Auto** follows the existing oQ policy and shows the table bit width for
+the selected level. For example, Hy4 Flash at oQ3.5e shows **Auto (4-bit)**.
+The output-size preview includes the selected table precision. The 8-bit
+and 16-bit choices appear only when supported by the source checkpoint
+and its SSD loader.
+
+Some models have their own rules:
+
+- **DeepSeek V4.1:** oQ2, oQ2.5, oQ2.7, oQ3 and oQ4 with bfloat16 output, from the original checkpoint. oQ4 keeps the original FP4/FP8 projection precision. Engram tables are 4-bit at `Auto`. The legacy API parameter `preserve_ngram_table=true` still copies the original tables and keeps the `-ngram` suffix.
+- **Hy4 Flash:** BF16 Engram can be copied with 16-bit, independently of the backbone output dtype. Explicit 8-bit affine uses BF16 scales and biases for the SSD loader.
+- **Qwen Flash-Next:** The 8-bit option on a source FP8 N-gram PLE copies the table shards and their shared weight scale. The 16-bit option preserves BF16 or FP16 table storage.
+- **DeepSeek V4:** float16 output is not supported.
 - **Muse Spark Open:** uses mlx-lm's layout and keeps the LM head in BF16. NVFP4 experts stay as they are at oQ4 and above.
 - **Inkling 2 with a DSpark drafter:** the drafter is always kept.
 
