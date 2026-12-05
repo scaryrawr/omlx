@@ -12,9 +12,9 @@ import json
 import logging
 import time
 import uuid
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Callable, Optional
 
 try:
     import mlx.core as mx
@@ -26,12 +26,14 @@ try:
 except ImportError:
     HAS_MLX = False
 
+import contextlib
+
 from ..model_discovery import _decode_hf_cache_model_id, _has_vision_subconfig
 
 logger = logging.getLogger(__name__)
 
 
-class _QuantCancelled(Exception):
+class _QuantCancelledError(Exception):
     """Raised by progress callback when task is cancelled."""
 
     pass
@@ -94,6 +96,7 @@ class QuantTask:
     preserve_ngram_table: bool = False
     hadamard: bool = False
     trust_remote_code: bool = False
+    engram_precision: str = "auto"
 
     @property
     def variant(self) -> str:
@@ -122,6 +125,7 @@ class QuantTask:
             "dtype": self.dtype,
             "enhanced": self.enhanced,
             "hadamard": self.hadamard,
+            "engram_precision": self.engram_precision,
             "imatrix_cache_path": self.imatrix_cache_path,
         }
 
@@ -175,7 +179,7 @@ class OQManager:
     def __init__(
         self,
         model_dirs: list[str],
-        on_complete: Optional[Callable] = None,
+        on_complete: Callable | None = None,
     ):
         self._model_dirs = [Path(d) for d in model_dirs]
         self._output_dir = self._model_dirs[0] if self._model_dirs else Path(".")
@@ -196,12 +200,19 @@ class OQManager:
         """Scan all model dirs. Returns (source_models, all_models)."""
 
         def _scan() -> tuple[list[dict], list[dict]]:
+            from ..model_classification import normalize_nemotron_config
             from ..model_discovery import (
                 _is_readable_dir,
                 _iter_readable_entries,
                 _resolve_hf_cache_entry,
             )
-            from ..oq import estimate_memory, validate_quantizable
+            from ..oq import (
+                OQ_LEVELS,
+                _offload_table_bits,
+                detect_engram_table_precision,
+                estimate_memory,
+                validate_quantizable,
+            )
             from ..utils.model_loading import (
                 _checkpoint_has_mtp_weights,
                 _has_mtp_heads,
@@ -253,6 +264,7 @@ class OQManager:
                         try:
                             with open(path / "config.json") as f:
                                 config = json.load(f)
+                            config = normalize_nemotron_config(config)
                             size = _safetensors_size(path)
                             if size == 0:
                                 continue
@@ -303,13 +315,35 @@ class OQManager:
                                 ) or tc.get("num_hidden_layers", 0)
                                 info_full["num_experts"] = config.get(
                                     "num_local_experts", 0
-                                )
+                                ) or tc.get("n_routed_experts", 0)
                                 if is_v41:
-                                    info_full["num_layers"] = (
-                                        info_full["num_layers"] or tc.get("n_layers", 0)
+                                    info_full["num_layers"] = info_full[
+                                        "num_layers"
+                                    ] or tc.get("n_layers", 0)
+                                    info_full["num_experts"] = tc.get(
+                                        "n_routed_experts", 0
                                     )
-                                    info_full["num_experts"] = tc.get("n_routed_experts", 0)
                                 info_full["memory_streaming"] = estimate_memory(size)
+                                try:
+                                    table = detect_engram_table_precision(path, config)
+                                except (OSError, ValueError, KeyError) as exc:
+                                    logger.debug(
+                                        "Cannot inspect Engram in %s: %s", path, exc
+                                    )
+                                else:
+                                    info_full["engram_precision"] = {
+                                        "source_precision": table["source_precision"],
+                                        "available": table["available"],
+                                        "auto_bits": (
+                                            {
+                                                str(level): _offload_table_bits(level)
+                                                for level in sorted(OQ_LEVELS)
+                                            }
+                                            if len(table["available"]) > 1
+                                            and table.get("auto_affine")
+                                            else {}
+                                        ),
+                                    }
                                 source_models.append(info_full)
                         except Exception:
                             continue
@@ -337,6 +371,7 @@ class OQManager:
         preserve_ngram_table: bool = False,
         hadamard: bool = False,
         trust_remote_code: bool = False,
+        engram_precision: str = "auto",
     ) -> QuantTask:
         """Start a quantization job.
 
@@ -360,17 +395,24 @@ class OQManager:
             ValueError: On invalid inputs or output conflict.
         """
         from ..oq import (
+            _ENGRAM_PRECISION_CHOICES,
             GEMMA4_ASSISTANT_TYPES,
             OQ_DTYPES,
             OQ_LEVELS,
             _validate_oq_dtype_for_model,
             _validate_v41_oq_settings,
+            resolve_engram_precision,
             resolve_output_name,
             validate_gemma4_assistant_pair,
             validate_mtp_donor_pair,
         )
         from ..utils.model_loading import _checkpoint_has_mtp_weights
 
+        if engram_precision not in _ENGRAM_PRECISION_CHOICES:
+            raise ValueError(
+                f"Invalid engram_precision {engram_precision!r}. "
+                f"Must be one of {_ENGRAM_PRECISION_CHOICES}"
+            )
         if oq_level not in OQ_LEVELS:
             raise ValueError(
                 f"Invalid oQ level {oq_level}. Must be one of {sorted(OQ_LEVELS)}"
@@ -382,15 +424,41 @@ class OQManager:
         if not source.exists() or not (source / "config.json").exists():
             raise ValueError(f"Model not found: {model_path}")
 
-        with open(source / "config.json") as f:
-            config = json.load(f)
+        try:
+            with open(source / "config.json") as f:
+                config = json.load(f)
+        except OSError as exc:
+            raise ValueError(f"Cannot read model config.json: {exc}") from exc
+        if not isinstance(config, dict):
+            raise ValueError("Model config.json must be an object")
         if config.get("model_type") == "deepseek_v41":
             _validate_v41_oq_settings(oq_level, dtype, group_size)
+            if text_only:
+                raise ValueError(
+                    "V4.1 oQ export currently preserves the vision encoder"
+                )
+            if "omlx_deepseek_v41" in config:
+                raise ValueError("V4.1 quantization requires the original checkpoint")
         elif preserve_ngram_table:
             raise ValueError(
-                "Keeping the original Engram tables is only available for "
-                "DeepSeek V4.1"
+                "Keeping the original Engram tables is only available for DeepSeek V4.1"
             )
+        if preserve_ngram_table:
+            # The legacy option owns the storage recipe and output name.
+            engram_precision = "auto"
+        engram_plan = await asyncio.to_thread(
+            resolve_engram_precision,
+            source,
+            config,
+            engram_precision,
+            preserve_ngram_table,
+        )
+        # The native toggle and the web selector must reserve the same output
+        # directory when both retain the published DeepSeek FP8 table.
+        source_ngram_name = preserve_ngram_table or (
+            config.get("model_type") == "deepseek_v41"
+            and engram_plan["mode"] == "preserve_fp8"
+        )
         _validate_oq_dtype_for_model(config, dtype)
 
         source_size = _safetensors_size(source)
@@ -409,8 +477,7 @@ class OQManager:
 
         if preserve_mtp and mtp_assistant_model_path:
             raise ValueError(
-                "Choose either 'Preserve MTP weights' or 'Combine MTP head', "
-                "not both"
+                "Choose either 'Preserve MTP weights' or 'Combine MTP head', not both"
             )
         if mtp_assistant_model_path:
             assistant = Path(mtp_assistant_model_path)
@@ -440,8 +507,9 @@ class OQManager:
             dtype,
             preserve_mtp=preserve_mtp,
             enhanced=enhanced,
-            preserve_ngram_table=preserve_ngram_table,
+            preserve_ngram_table=source_ngram_name,
             hadamard=hadamard,
+            engram_precision=engram_precision,
         )
         if mtp_assistant_model_path and not output_name.endswith("-mtp"):
             output_name += "-mtp"
@@ -462,6 +530,7 @@ class OQManager:
                 and task.enhanced == enhanced
                 and task.hadamard == hadamard
                 and task.preserve_ngram_table == preserve_ngram_table
+                and task.engram_precision == engram_precision
                 and task.status in _ACTIVE_STATUSES
             ):
                 raise ValueError(
@@ -514,6 +583,7 @@ class OQManager:
             preserve_ngram_table=preserve_ngram_table,
             hadamard=hadamard,
             trust_remote_code=trust_remote_code,
+            engram_precision=engram_precision,
         )
         self._tasks[task_id] = task
 
@@ -557,7 +627,7 @@ class OQManager:
         # asyncio wrapper and causes the await to return immediately while
         # the OS thread continues running Metal commands. Instead, rely on
         # cooperative cancellation: the progress callback raises
-        # _QuantCancelled when it sees the flag, terminating quantize_oq
+        # _QuantCancelledError when it sees the flag, terminating quantize_oq
         # at the next callback point (per-layer in GPTQ, per-tensor in
         # streaming).
         if active_task and not active_task.done():
@@ -566,7 +636,7 @@ class OQManager:
                     asyncio.shield(active_task),
                     timeout=30.0,
                 )
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 # Thread didn't exit cooperatively (e.g. stuck in long GPTQ
                 # block). Force-cancel as last resort and wait a bit for
                 # Metal to settle.
@@ -574,10 +644,8 @@ class OQManager:
                     "oQ cancel: cooperative exit timed out, force-cancelling"
                 )
                 active_task.cancel()
-                try:
+                with contextlib.suppress(asyncio.CancelledError, Exception):
                     await active_task
-                except (asyncio.CancelledError, Exception):
-                    pass
                 await asyncio.sleep(2.0)
             except (asyncio.CancelledError, Exception):
                 pass
@@ -652,7 +720,7 @@ class OQManager:
                     meta: dict | None = None,
                 ) -> None:
                     if task_id in self._cancelled:
-                        raise _QuantCancelled(f"Task {task_id} cancelled")
+                        raise _QuantCancelledError(f"Task {task_id} cancelled")
                     base_phase = phase.split("|", 1)[0]
                     if base_phase.startswith("quantizing") or base_phase == "refine":
                         task.status = QuantStatus.QUANTIZING
@@ -696,6 +764,7 @@ class OQManager:
                     imatrix_seq_length=task.imatrix_seq_length,
                     preserve_ngram_table=task.preserve_ngram_table,
                     hadamard=task.hadamard,
+                    engram_precision=task.engram_precision,
                 )
 
                 if task_id in self._cancelled:
@@ -740,7 +809,7 @@ class OQManager:
         except asyncio.CancelledError:
             if task.status not in (QuantStatus.CANCELLED, QuantStatus.FAILED):
                 task.status = QuantStatus.CANCELLED
-        except _QuantCancelled:
+        except _QuantCancelledError:
             if task.status != QuantStatus.CANCELLED:
                 task.status = QuantStatus.CANCELLED
         except Exception as e:
