@@ -80,8 +80,7 @@ class DecoderLayer(nn.Module):
         return (
             hasattr(switch, "oqh_experts")
             and all(
-                type(proj) is OqhAffineSwitchLinear
-                and proj.group_size in (32, 64, 128)
+                type(proj) is OqhAffineSwitchLinear and proj.group_size in (32, 64, 128)
                 for proj in projs
             )
             and switch.gate_proj.bits == 4

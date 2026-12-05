@@ -434,7 +434,6 @@ class TestBinary:
 
 
 class TestCompatibility:
-
     def test_qwen4_uses_its_dflash2_draft_and_native_1m_context_on_splash_1_7_6(
         self, tmp_path, launchers
     ):
@@ -1957,7 +1956,6 @@ def _pool(tmp_path, with_draft=True) -> tuple[EnginePool, EngineEntry]:
 
 
 class TestEnginePool:
-
     async def test_cancelled_start_stops_splash_without_waiting_for_readiness(
         self, tmp_path, lifecycle, monkeypatch
     ):

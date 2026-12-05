@@ -50,7 +50,9 @@ _GATE_UP_DOTS = r"""
 """
 
 
-_GATE_UP = _GATE_UP_DOTS + r"""
+_GATE_UP = (
+    _GATE_UP_DOTS
+    + r"""
     for (int c = 0; c < COLS; ++c) {
         const float g1 = simd_sum(gate[c]);
         const float u1 = simd_sum(up[c]);
@@ -63,9 +65,12 @@ _GATE_UP = _GATE_UP_DOTS + r"""
         }
     }
 """
+)
 
 
-_GATE_UP_PAIR = _GATE_UP_DOTS + r"""
+_GATE_UP_PAIR = (
+    _GATE_UP_DOTS
+    + r"""
     for (int c = 0; c < COLS; ++c) {
         const float g1 = simd_sum(gate[c]);
         const float u1 = simd_sum(up[c]);
@@ -76,6 +81,7 @@ _GATE_UP_PAIR = _GATE_UP_DOTS + r"""
         }
     }
 """
+)
 
 
 @cache
