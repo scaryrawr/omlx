@@ -159,7 +159,15 @@ class TestUtilsPatch:
             is True
         )
 
-    @pytest.mark.parametrize("location", ["quantization", "quantization_config", "text_quantization", "text_quantization_config"])
+    @pytest.mark.parametrize(
+        "location",
+        [
+            "quantization",
+            "quantization_config",
+            "text_quantization",
+            "text_quantization_config",
+        ],
+    )
     @pytest.mark.parametrize("bits", [2, 3, 3.5])
     def test_nested_sub4_override_disables_native_attention(self, location, bits):
         from omlx.patches.deepseek_v4.utils_patch import (
@@ -180,7 +188,10 @@ class TestUtilsPatch:
             _native_ratio128_attention_enabled,
         )
 
-        config = {"model_type": "deepseek_v4", "quantization": {"layers": {"bits": bits}}}
+        config = {
+            "model_type": "deepseek_v4",
+            "quantization": {"layers": {"bits": bits}},
+        }
         assert _native_ratio128_attention_enabled(config) is True
         config = {"model_type": "qwen3", "quantization": {"bits": 2}}
         assert _native_ratio128_attention_enabled(config) is True
@@ -268,9 +279,9 @@ class TestBatchCacheConversion:
     """Model-owned caches retain batch conversion with upstream cache creation."""
 
     def test_pooling_cache_conversion(self, applied_patch):
-        from omlx.scheduler import _patched_merge_caches
-
         from mlx_lm.models.cache import BatchPoolingCache, PoolingCache
+
+        from omlx.scheduler import _patched_merge_caches
 
         class FakeModel:
             def __init__(self):
@@ -347,8 +358,9 @@ class TestTokenizerPatch:
     def test_fallback_on_max_position_embeddings_error(self, applied_patch):
         """The exact AttributeError that transformers raises when it cannot
         recognize deepseek_v4 must trigger a retry with PreTrainedConfig()."""
-        import pytest as _pytest
         from unittest.mock import patch as mock_patch
+
+        import pytest as _pytest
 
         from omlx.patches.deepseek_v4 import tokenizer_patch
 
@@ -379,8 +391,9 @@ class TestTokenizerPatch:
 
     def test_fallback_on_deepseek_v4_value_error(self, applied_patch):
         """ValueError mentioning deepseek_v4 also triggers fallback."""
-        import pytest as _pytest
         from unittest.mock import patch as mock_patch
+
+        import pytest as _pytest
 
         from omlx.patches.deepseek_v4 import tokenizer_patch
 
@@ -453,10 +466,10 @@ class TestTokenizerPatch:
         forward to the upstream class so mlx-lm's NewlineTokenizer
         registration still works."""
         import mlx_lm.tokenizer_utils as tu
-        from transformers import AutoTokenizer as upstream_at
+        from transformers import AutoTokenizer as UpstreamAutoTokenizer
 
         # register is an upstream classmethod — wrapped class must expose it.
-        assert tu.AutoTokenizer.register is upstream_at.register
+        assert tu.AutoTokenizer.register is UpstreamAutoTokenizer.register
 
 
 class TestDSMLToolParser:
@@ -663,7 +676,7 @@ class TestChatTemplateV4:
         )
 
         assert prompt == (
-            "<｜begin▁of▁sentence｜>Be helpful." "<｜User｜>Hello<｜Assistant｜><think>"
+            "<｜begin▁of▁sentence｜>Be helpful.<｜User｜>Hello<｜Assistant｜><think>"
         )
 
     def test_official_latest_reminder_before_user(self, applied_patch):
@@ -1043,9 +1056,9 @@ class TestVlmTokenizerProtocol:
         assert render(user, add_generation_prompt=True).endswith(
             "<｜deepseek_image｜>what?<｜Assistant｜></think>"
         )
-        assert render(
-            user, add_generation_prompt=True, enable_thinking=True
-        ).endswith("<｜Assistant｜><think>")
+        assert render(user, add_generation_prompt=True, enable_thinking=True).endswith(
+            "<｜Assistant｜><think>"
+        )
         partial_turn = [*user, {"role": "assistant", "content": "Sure"}]
         assert render(partial_turn, continue_final_message=True).endswith("Sure")
 
@@ -1058,6 +1071,129 @@ class TestVlmTokenizerProtocol:
         assert prompt == render(text, tools=tools)
         assert copied.has_tool_calling
         assert copied.tool_call_start == "<｜DSML｜tool_calls>"
+
+
+class TestDSV4CanonicalChatEncoder:
+    """Canonical DSV4 encoder shim — reasoning mode and idempotent install."""
+
+    @pytest.mark.parametrize(
+        ("enable_thinking", "reasoning_effort", "expected"),
+        [
+            (False, None, ("chat", None)),
+            (True, None, ("thinking", None)),
+            (True, "low", ("thinking", "high")),
+            (True, "medium", ("thinking", "high")),
+            (True, "high", ("thinking", "high")),
+            (None, "medium", ("thinking", "high")),
+            (False, "max", ("thinking", "max")),
+        ],
+    )
+    def test_reasoning_kwargs_map_to_canonical_modes(
+        self, enable_thinking, reasoning_effort, expected
+    ):
+        from omlx.patches.deepseek_v4 import dsv4_chat_encoder as enc
+
+        assert (
+            enc._resolve_mode_and_effort(enable_thinking, reasoning_effort) == expected
+        )
+
+    def test_apply_chat_template_passes_canonical_kwargs(self, monkeypatch):
+        from omlx.patches.deepseek_v4 import dsv4_chat_encoder as enc
+
+        class FakeEncoding:
+            def __init__(self):
+                self.calls = []
+
+            def encode_messages(self, messages, **kwargs):
+                self.calls.append({"messages": messages, **kwargs})
+                return (
+                    f"{kwargs['thinking_mode']}|"
+                    f"{kwargs['reasoning_effort']}|"
+                    f"{kwargs['drop_thinking']}"
+                )
+
+        fake = FakeEncoding()
+        monkeypatch.setattr(enc, "_encoding_cache", {})
+        monkeypatch.setattr(enc, "_load_encoding_dsv4_module", lambda **kwargs: fake)
+
+        messages = [
+            {"role": "user", "content": "Weather?"},
+            {
+                "role": "assistant",
+                "content": "",
+                "tool_calls": [
+                    {
+                        "type": "function",
+                        "function": {
+                            "name": "get_weather",
+                            "arguments": {"city": "서울"},
+                        },
+                    }
+                ],
+            },
+        ]
+        tools = [{"type": "function", "function": {"name": "get_weather"}}]
+
+        prompt = enc.apply_chat_template(
+            messages,
+            enable_thinking=True,
+            reasoning_effort="medium",
+            drop_earlier_reasoning=False,
+            tools=tools,
+            model_path="/models/dsv4",
+        )
+
+        assert prompt == "thinking|high|False"
+        call = fake.calls[-1]
+        assert call["messages"][0] == {
+            "role": "system",
+            "content": "",
+            "tools": tools,
+        }
+        arguments = call["messages"][2]["tool_calls"][0]["function"]["arguments"]
+        assert isinstance(arguments, str)
+        assert "서울" in arguments
+        assert call["add_default_bos_token"] is True
+
+    def test_install_canonical_chat_template_is_idempotent(self, monkeypatch):
+        from omlx.patches.deepseek_v4 import dsv4_chat_encoder as enc
+
+        class FakeEncoding:
+            def __init__(self):
+                self.calls = []
+
+            def encode_messages(self, messages, **kwargs):
+                self.calls.append(kwargs)
+                return "canonical"
+
+        class DummyTokenizer:
+            has_chat_template = False
+
+            @staticmethod
+            def _chat_template(*args, **kwargs):
+                return "original"
+
+        fake = FakeEncoding()
+        tokenizer = DummyTokenizer()
+        monkeypatch.setattr(enc, "_encoding_cache", {})
+        monkeypatch.setattr(enc, "_load_encoding_dsv4_module", lambda **kwargs: fake)
+
+        assert enc.install_canonical_chat_template(tokenizer, "/models/dsv4") is True
+        installed = tokenizer._chat_template
+        assert enc.install_canonical_chat_template(tokenizer, "/models/dsv4") is False
+        assert tokenizer._chat_template is installed
+        assert tokenizer._omlx_dsv4_chat_template_orig is DummyTokenizer._chat_template
+        assert tokenizer.has_chat_template is True
+
+        assert (
+            tokenizer._chat_template(
+                [{"role": "user", "content": "Hi"}],
+                enable_thinking=False,
+            )
+            == "canonical"
+        )
+        assert fake.calls[-1]["thinking_mode"] == "chat"
+        assert fake.calls[-1]["reasoning_effort"] is None
 
 
 class TestChatTemplateModuleRegistration:
@@ -2515,9 +2651,9 @@ class TestIndexerFallbackTiling:
             k = min(topk, pool_count)
             ia = mx.sort(mx.argpartition(-a, k - 1, axis=-1)[..., :k], axis=-1)
             ib = mx.sort(mx.argpartition(-b, k - 1, axis=-1)[..., :k], axis=-1)
-            assert (
-                int((ia != ib).sum()) == 0
-            ), f"top-k differs at pool_count={pool_count}"
+            assert int((ia != ib).sum()) == 0, (
+                f"top-k differs at pool_count={pool_count}"
+            )
 
     def test_tile_stays_under_int32_index_limit(self, applied_patch):
         # The prefill chunk is 512 and index heads are 64; the tiled matmul
@@ -2531,9 +2667,9 @@ class TestAffineBlockRouteThreshold:
     """Affine blocks require enough routes to amortize their setup cost."""
 
     def _linear(self):
-        from omlx.patches.deepseek_v4 import switch_layers as sl
-
         import mlx.core as mx
+
+        from omlx.patches.deepseek_v4 import switch_layers as sl
 
         linear = sl.QuantizedSwitchLinear(
             64, 64, num_experts=2, bias=False, group_size=64, bits=2
