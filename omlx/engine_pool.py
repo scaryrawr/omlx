@@ -14,6 +14,7 @@ when memory limits are exceeded. It supports:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import copy
 import gc
 import json
@@ -21,18 +22,21 @@ import logging
 import time
 from collections import OrderedDict
 from contextlib import asynccontextmanager, suppress
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Protocol, TypeAlias, cast
 
 if TYPE_CHECKING:
     from .cluster.deployment import ClusterDeployment
     from .cluster.registry import ClusterRegistry
-    from .model_settings import ModelSettingsManager
+    from .engine.image import ImageEngine
+    from .lora_adapter import AdapterBinding, AdapterIssue, BaseCandidate
+    from .model_settings import ModelSettings, ModelSettingsManager
 
 import mlx.core as mx
 
 from . import gguf
+from .custom_kernels.quant_matmul import fast as quant_fast
 from .engine import BaseEngine, BatchedEngine
 from .engine.decision import DecisionEngine
 from .engine.embedding import EmbeddingEngine
@@ -59,6 +63,7 @@ from .engine.transformers_engine import (
 )
 from .engine.transformers_llm import TransformersLLMEngine
 from .engine.tts import TTSEngine
+from .engine.video import VideoEngine
 from .engine.vlm import OCR_MODEL_GENERATION_DEFAULTS, VLMBatchedEngine
 from .engine_core import get_mlx_executor, shutdown_mlx_executor
 from .exceptions import (
@@ -74,19 +79,22 @@ from .exceptions import (
 )
 from .lora_adapters import adapter_info
 from .model_discovery import (
+    IMAGE_MANIFEST_NAME,
     VLM_NATIVE_TEXT_MODEL_TYPES,
+    EngineType,
+    ModelType,
     detect_model_type,
     format_size,
     is_realtime_stt_model,
+    model_unavailable_reason,
 )
-from .custom_kernels.quant_matmul import fast as quant_fast
 from .model_settings import (
     ModelSettings,
     a8_prefill_on,
-    ced_prefill_on,
     dflash_draft_quant_on,
     ane_prefill_backend,
     ane_prefill_fraction,
+    ced_prefill_on,
     is_qwen4_exp_model_type,
     specprefill_draft,
     validate_ane_prefill,
@@ -116,6 +124,7 @@ from .utils.model_loading import (
     dflash_draft_for,
     lightning_mtp_supported,
 )
+from .utils.optional_deps import MLX_VLM_MISSING_MESSAGE, is_mlx_vlm_available
 from .utils.proc_memory import get_phys_footprint
 
 logger = logging.getLogger(__name__)
@@ -348,33 +357,41 @@ def _set_decode_cap(scheduler: object, value: int) -> None:
         logger.warning("Live decode cap update failed", exc_info=True)
 
 
+class ProcessMemoryEnforcerLike(Protocol):
+    max_bytes: int
+
+    def _propagate_memory_limit(self) -> None: ...
+
+
+def _clear_mlx_cache_sync() -> None:
+    mx.synchronize()
+    mx.clear_cache()
+
+
+if TYPE_CHECKING:
+    EngineInstance: TypeAlias = (
+        BaseEngine
+        | EmbeddingEngine
+        | RerankerEngine
+        | DecisionEngine
+        | STTEngine
+        | STSEngine
+        | TTSEngine
+        | ImageEngine
+        | VideoEngine
+    )
+else:
+    EngineInstance: TypeAlias = object
+
+
 @dataclass
 class EngineEntry:
     """Per-model state in the engine pool."""
 
     model_id: str  # Directory name (e.g., "llama-3b")
     model_path: str  # Full path to model directory
-    model_type: Literal[
-        "llm",
-        "vlm",
-        "embedding",
-        "reranker",
-        "audio_stt",
-        "audio_tts",
-        "audio_sts",
-        "decision",
-    ]  # Model type
-    engine_type: Literal[
-        "batched",
-        "simple",
-        "embedding",
-        "reranker",
-        "vlm",
-        "audio_stt",
-        "audio_tts",
-        "audio_sts",
-        "decision",
-    ]  # Engine type to use
+    model_type: ModelType  # Model type
+    engine_type: EngineType  # Engine type to use
     estimated_size: int  # Pre-calculated from safetensors (bytes)
     text_only_size: int = 0  # Language-only estimate for VLM checkpoints (0 = n/a)
     actual_size: int | None = None  # Observed process-memory delta after load settles
@@ -384,6 +401,8 @@ class EngineEntry:
         ""  # Raw model_type from config.json (e.g., "deepseekocr_2")
     )
     realtime_voice: bool = False  # Its model type and config allow /v1/realtime
+    realtime_duplex: bool = False
+    supports_audio_input: bool | None = None
     thinking_default: bool | None = (
         None  # True if model thinks by default, False if not, None if unknown
     )
@@ -396,21 +415,17 @@ class EngineEntry:
     model_context_length: int | None = (
         None  # Declared context length from config.json (None if unknown)
     )
+    reasoning_effort_options: list[str] = field(default_factory=list)
+    reasoning_effort_default: str | None = None
     source_type: str = "local"
     source_repo_id: str | None = None
+    capabilities: list[str] = field(default_factory=list)
+    tasks: list[str] = field(default_factory=list)
+    image_metadata: dict[str, object] | None = None
     is_helper: bool = False  # Speculative-decoding drafter (dFlash/Assistant/MTP)
     model_format: str | None = None  # "gguf": served by an external engine only
     source_path: str | None = None  # The GGUF file a generated folder links to
-    engine: (
-        BaseEngine
-        | EmbeddingEngine
-        | RerankerEngine
-        | DecisionEngine
-        | STTEngine
-        | STSEngine
-        | TTSEngine
-        | None
-    ) = None  # Loaded engine instance
+    engine: EngineInstance | None = None  # Loaded engine instance
     last_access: float = 0.0  # Latest load/acquire/release for LRU and TTL
     is_loading: bool = False  # Prevent concurrent loads
     loading_started_at: float | None = None  # Timestamp when current load started
@@ -427,6 +442,7 @@ class EngineEntry:
     load_failed: bool = False  # Sticky until the next discovery refresh
     load_failure_message: str | None = None
     load_failure_at: float | None = None
+    adapter: AdapterBinding | None = None
 
 
 class EnginePool:
@@ -462,22 +478,27 @@ class EnginePool:
             are wired up the pool admits unconditionally.
         """
         self._entries: dict[str, EngineEntry] = {}
+        self._adapter_issues: tuple[AdapterIssue, ...] = ()
+        self._changed_adapter_ids: set[str] = set()
         self._lock = asyncio.Lock()
         self._current_model_memory = 0
         # Splash engines between launch and load completion, which the memory
         # guard must count before entry.engine is set.
         self._starting_external: dict[str, SplashEngine] = {}
+        self._deferred_mlx_cleanup = False
         # Scanned model roots, kept for org-qualified display/upload names.
         self._model_dirs: list[Path] = []
         # LoRA adapter folders found in the model roots, by adapter id.
         self._lora_adapters: dict[str, str] = {}
         self._scheduler_config = scheduler_config or SchedulerConfig()
-        self._process_memory_enforcer: object | None = None  # Set by server
+        self._process_memory_enforcer: ProcessMemoryEnforcerLike | None = (
+            None  # Set by server
+        )
         self._get_final_ceiling: object | None = None  # Set by server
+        self._settings_manager: ModelSettingsManager | None = None  # Set by server
         self._get_admission_ceiling: object | None = None  # Set by server
         self._get_admission_soft_target: object | None = None  # Set by server
         self._get_residency_ceiling: object | None = None  # Set by server
-        self._settings_manager: object | None = None  # Set by server
         self._cluster_registry: ClusterRegistry | None = None  # Set by server
         self._suppress_ttl: bool = False  # Suppress TTL during benchmarks
         self.single_model_mode = False
@@ -585,6 +606,8 @@ class EnginePool:
     def _distributed_deployment_for_entry(
         self, entry: EngineEntry
     ) -> ClusterDeployment | None:
+        if entry.adapter is not None:
+            return None
         if entry.engine is not None:
             # A newly activated registry record must not retroactively relabel
             # an already-loaded local engine. The deployment applies only
@@ -632,6 +655,9 @@ class EnginePool:
         recording forced offload decisions.
         """
 
+        runtime_settings = self._effective_adapter_model_settings(
+            entry, runtime_settings
+        )
         base = self._entry_resident_size(entry) if base_size is None else base_size
         if self._distributed_deployment_for_entry(entry) is not None:
             return base
@@ -659,9 +685,7 @@ class EnginePool:
         )
         if v41_estimate is not None:
             base = (
-                v41_estimate.mmap_bytes
-                if v41_offload
-                else v41_estimate.resident_bytes
+                v41_estimate.mmap_bytes if v41_offload else v41_estimate.resident_bytes
             )
         if (
             entry.engine_type == "vlm"
@@ -735,9 +759,7 @@ class EnginePool:
                     entry.model_path,
                     base,
                     fraction,
-                    mtp_resident=bool(
-                        getattr(runtime_settings, "mtp_enabled", False)
-                    ),
+                    mtp_resident=bool(getattr(runtime_settings, "mtp_enabled", False)),
                 )
         drafter_id = dflash_draft_for(runtime_settings, entry.model_path)
         if drafter_id and dflash_batched_supported(
@@ -1043,7 +1065,7 @@ class EnginePool:
         if not enabled or not forced or settings is None:
             return settings
         effective = copy.copy(settings)
-        setattr(effective, "qwen4_ple_ssd_offload", True)
+        effective.qwen4_ple_ssd_offload = True
         return effective
 
     def _deepseek_v41_engram_offload_status(
@@ -1142,6 +1164,33 @@ class EnginePool:
         effective.deepseek_v41_engram_ssd_offload = True
         return effective
 
+    def _effective_adapter_model_settings(
+        self,
+        entry: EngineEntry,
+        settings: object | None,
+        *,
+        log_decision: bool = False,
+    ) -> object | None:
+        if entry.adapter is None:
+            return settings
+        if settings is None and self._settings_manager is not None:
+            settings = self._settings_manager.get_settings(entry.model_id)
+        if not (
+            getattr(settings, "mtp_enabled", False)
+            or getattr(settings, "vlm_mtp_enabled", False)
+        ):
+            return settings
+        if log_decision:
+            logger.warning(
+                "LoRA adapter '%s' runs without multi-token prediction (MTP); "
+                "disabling MTP for this load without changing saved settings",
+                entry.model_id,
+            )
+        effective = copy.copy(settings)
+        effective.mtp_enabled = False
+        effective.vlm_mtp_enabled = False
+        return effective
+
     @property
     def current_model_memory(self) -> int:
         """Current memory used by loaded models in bytes."""
@@ -1173,7 +1222,7 @@ class EnginePool:
             return 0
         try:
             return int(cb())
-        except Exception:  # noqa: BLE001
+        except Exception:
             return 0
 
     def _fallback_admission_ceiling(self) -> int:
@@ -1190,7 +1239,7 @@ class EnginePool:
             return 0
         try:
             return int(cb())
-        except Exception:  # noqa: BLE001
+        except Exception:
             return 0
 
     def _residency_ceiling(self) -> int:
@@ -1206,7 +1255,7 @@ class EnginePool:
             return 0
         try:
             return int(cb())
-        except Exception:  # noqa: BLE001
+        except Exception:
             return 0
 
     def _admission_soft_target(self) -> int:
@@ -1223,7 +1272,7 @@ class EnginePool:
             return 0
         try:
             return int(cb())
-        except Exception:  # noqa: BLE001
+        except Exception:
             return 0
 
     def _dynamic_ceiling_binds(self) -> bool:
@@ -1240,7 +1289,7 @@ class EnginePool:
             others = [
                 int(breakdown[k]) for k in ("static", "metal_cap") if breakdown[k] > 0
             ]
-        except Exception:  # noqa: BLE001
+        except Exception:
             return False
         return 0 < dynamic < min(others, default=dynamic + 1)
 
@@ -1275,7 +1324,7 @@ class EnginePool:
             metal_cap = int(breakdown["metal_cap"])
             raw_getter = getattr(enforcer, "_get_effective_metal_cap_bytes", None)
             metal_cap_raw = int(raw_getter()) if callable(raw_getter) else 0
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None, None
         if max(static, dynamic, metal_cap) <= 0:
             return None, None
@@ -1315,9 +1364,11 @@ class EnginePool:
         if settings is None:
             return None
 
+        entry = self._entries.get(model_id)
+        if entry is not None:
+            settings = self._effective_adapter_model_settings(entry, settings)
         to_dict = getattr(settings, "to_dict", None)
         data = to_dict() if callable(to_dict) else {}
-        entry = self._entries.get(model_id)
         is_diffusion = bool(entry and self._entry_is_diffusion_model(entry))
 
         def has_value(key: str) -> bool:
@@ -1340,6 +1391,7 @@ class EnginePool:
         # Security/load gates.
         add("trust_remote_code", bool(data.get("trust_remote_code", False)))
         add("external_engine", data.get("external_engine") or None)
+        add("mm_processor_kwargs", data.get("mm_processor_kwargs") or None)
         add("index_cache_freq", normalized_index_cache_freq())
         # Embedding audio tower residency is decided at load. The audio length
         # only matters while the tower is loaded.
@@ -1448,8 +1500,14 @@ class EnginePool:
                 "qwen35_ane_prefill_fused_down",
                 data.get("qwen35_ane_prefill_fused_down", False),
             )
-            add("qwen35_ane_prefill_max_layers", data.get("qwen35_ane_prefill_max_layers", 64))
-            add("qwen35_ane_prefill_dual_ane", data.get("qwen35_ane_prefill_dual_ane", True))
+            add(
+                "qwen35_ane_prefill_max_layers",
+                data.get("qwen35_ane_prefill_max_layers", 64),
+            )
+            add(
+                "qwen35_ane_prefill_dual_ane",
+                data.get("qwen35_ane_prefill_dual_ane", True),
+            )
             add("qwen35_ane_prefill_gdn", data.get("qwen35_ane_prefill_gdn", True))
             if data.get("qwen35_ane_prefill_gdn", True):
                 add(
@@ -1637,6 +1695,7 @@ class EnginePool:
             model_dirs: Model directories to scan. Omit to rescan the current roots.
             pinned_models: List of model IDs to pin (never evict)
         """
+        from .lora_adapter import discover_adapters
         from .model_discovery import discover_models_from_dirs
 
         if isinstance(model_dirs, str):
@@ -1645,13 +1704,43 @@ class EnginePool:
             self._model_dirs = [Path(d) for d in model_dirs]
 
         gguf_root = _gguf_model_root()
-        adapters: dict[str, str] = {}
-        discovered = discover_models_from_dirs(self._model_dirs, gguf_root, adapters)
-        self._lora_adapters = adapters
+        adapter_paths: dict[str, str] = {}
+        adapter_dirs: list[Path] = []
+        discovered = discover_models_from_dirs(
+            self._model_dirs, gguf_root, adapter_paths, adapter_dirs=adapter_dirs
+        )
+        self._lora_adapters = adapter_paths
+        get_bases = getattr(self._settings_manager, "get_adapter_bases", None)
+        adapters = discover_adapters(
+            adapter_dirs, discovered, get_bases() if callable(get_bases) else {}
+        )
+        discovered.update(adapters.entries)
+        previous = {
+            (issue.public_id, issue.kind, issue.detail)
+            for issue in self._adapter_issues
+        }
+        for issue in adapters.issues:
+            key = (issue.public_id, issue.kind, issue.detail)
+            if key not in previous:
+                logger.warning("Adapter '%s': %s", issue.public_id, issue.detail)
+                previous.add(key)
+        self._adapter_issues = adapters.issues
 
         pinned_set = set(pinned_models or [])
+        self._changed_adapter_ids.clear()
+        for issue in adapters.issues:
+            existing = self._entries.get(issue.public_id)
+            if (
+                existing is not None
+                and existing.adapter is None
+                and (existing.engine is not None or existing.is_loading)
+                and Path(existing.model_path).resolve() == issue.path.resolve()
+                and issue.public_id not in discovered
+            ):
+                self._changed_adapter_ids.add(issue.public_id)
 
         for model_id, info in discovered.items():
+            adapter = getattr(info, "adapter", None)
             existing = self._entries.get(model_id)
             if existing is not None and (
                 existing.engine is not None or existing.is_loading
@@ -1660,6 +1749,13 @@ class EnginePool:
                 # update the pinned flag. Replacing an in-flight entry would
                 # orphan the engine the load attaches on completion (#2307).
                 existing.is_pinned = model_id in pinned_set
+                if (existing.adapter is None) != (adapter is None) or (
+                    existing.adapter is not None
+                    and adapter is not None
+                    and existing.adapter.source.path.resolve()
+                    != adapter.source.path.resolve()
+                ):
+                    self._changed_adapter_ids.add(model_id)
             else:
                 # New or unloaded model: create fresh entry
                 self._entries[model_id] = EngineEntry(
@@ -1671,6 +1767,14 @@ class EnginePool:
                     text_only_size=getattr(info, "text_only_size", 0),
                     config_model_type=getattr(info, "config_model_type", ""),
                     realtime_voice=getattr(info, "realtime_voice", False),
+                    realtime_duplex=getattr(info, "realtime_duplex", False),
+                    supports_audio_input=getattr(info, "supports_audio_input", None),
+                    reasoning_effort_options=list(
+                        getattr(info, "reasoning_effort_options", [])
+                    ),
+                    reasoning_effort_default=getattr(
+                        info, "reasoning_effort_default", None
+                    ),
                     thinking_default=getattr(info, "thinking_default", None),
                     preserve_thinking_default=getattr(
                         info, "preserve_thinking_default", None
@@ -1679,10 +1783,14 @@ class EnginePool:
                     model_context_length=getattr(info, "model_context_length", None),
                     source_type=getattr(info, "source_type", "local"),
                     source_repo_id=getattr(info, "source_repo_id", None),
+                    capabilities=list(getattr(info, "capabilities", [])),
+                    tasks=list(getattr(info, "tasks", [])),
+                    image_metadata=getattr(info, "image_metadata", None),
                     is_helper=getattr(info, "is_helper", False),
                     model_format=getattr(info, "model_format", None),
                     source_path=getattr(info, "source_path", None),
                     is_pinned=model_id in pinned_set,
+                    adapter=adapter,
                 )
 
             if model_id in pinned_set:
@@ -1720,7 +1828,18 @@ class EnginePool:
         """LoRA adapter folders found in the model roots, by adapter id."""
         return dict(self._lora_adapters)
 
-    _MODEL_TYPE_TO_ENGINE: dict[str, str] = {
+    @property
+    def adapter_issues(self) -> tuple[AdapterIssue, ...]:
+        return self._adapter_issues
+
+    def adapter_base_candidates(self) -> tuple[BaseCandidate, ...]:
+        from .lora_adapter import base_candidates
+
+        return base_candidates(
+            entry for entry in self._entries.values() if entry.source_type != "cluster"
+        )
+
+    _MODEL_TYPE_TO_ENGINE: dict[ModelType, EngineType] = {
         "llm": "batched",
         "vlm": "vlm",
         "embedding": "embedding",
@@ -1729,6 +1848,8 @@ class EnginePool:
         "audio_tts": "audio_tts",
         "audio_sts": "audio_sts",
         "decision": "decision",
+        "image": "image",
+        "video": "video",
     }
 
     @staticmethod
@@ -1736,9 +1857,19 @@ class EnginePool:
         model_type = (entry.config_model_type or "").lower().replace("-", "_")
         return model_type == "diffusion_gemma"
 
-    def apply_settings_overrides(
-        self, settings_manager: ModelSettingsManager
-    ) -> None:
+    def _raise_if_entry_unavailable(self, entry: EngineEntry) -> None:
+        if entry.model_id in self._changed_adapter_ids:
+            raise ModelLoadingError(
+                entry.model_id,
+                f"Model '{entry.model_id}' changed between a base and a LoRA adapter "
+                "or changed adapter directory. "
+                "Unload it and rediscover models before serving it.",
+            )
+        reason = model_unavailable_reason(entry.config_model_type)
+        if reason is not None:
+            raise ModelUnavailableError(entry.model_id, reason)
+
+    def apply_settings_overrides(self, settings_manager: ModelSettingsManager) -> None:
         """Apply persisted settings to discovered entries.
 
         Applies model_type_override, then saves the recommended sampling
@@ -1748,9 +1879,10 @@ class EnginePool:
         for model_id, entry in self._entries.items():
             settings = settings_manager.get_settings(model_id)
             if settings.model_type_override:
-                entry.model_type = settings.model_type_override
+                model_type_override = cast(ModelType, settings.model_type_override)
+                entry.model_type = model_type_override
                 entry.engine_type = self._MODEL_TYPE_TO_ENGINE.get(
-                    settings.model_type_override, "batched"
+                    model_type_override, "batched"
                 )
                 logger.info(
                     f"Applied model_type override for {model_id}: "
@@ -1777,7 +1909,8 @@ class EnginePool:
     @classmethod
     def _starts_with_lightning_mtp(cls, entry: EngineEntry) -> bool:
         if (
-            entry.is_helper
+            entry.adapter is not None
+            or entry.is_helper
             or entry.source_type == "cluster"
             or entry.model_type not in ("llm", "vlm")
             or cls._entry_is_diffusion_model(entry)
@@ -1791,7 +1924,8 @@ class EnginePool:
 
         Values come from generation_config.json and family defaults. OCR
         defaults replace them, so OCR models keep their request-time values.
-        Temporary cluster entries get none.
+        Adapters with a thinking toggle start with thinking off. Temporary
+        cluster entries get none.
         """
         if (
             entry.is_helper
@@ -1805,6 +1939,8 @@ class EnginePool:
             return {k: v for k, v in values.items() if k == "temperature"}
         ocr = OCR_MODEL_GENERATION_DEFAULTS.get(entry.config_model_type, {})
         values.update({k: v for k, v in ocr.items() if k in SAMPLING_SETTING_KEYS})
+        if entry.adapter is not None and entry.thinking_default is not None:
+            values["enable_thinking"] = False
         return values
 
     def get_model_ids(self) -> list[str]:
@@ -1839,8 +1975,7 @@ class EnginePool:
         if len(signatures) > 1:
             raise ValueError(
                 "cluster model path is ambiguous across incompatible public "
-                "model IDs: "
-                + ", ".join(sorted(model_id for model_id, _ in matches))
+                "model IDs: " + ", ".join(sorted(model_id for model_id, _ in matches))
             )
         return min(
             matches,
@@ -1867,6 +2002,8 @@ class EnginePool:
         )
         matches = []
         for model_id, entry in self._entries.items():
+            if entry.adapter is not None:
+                continue
             entry_path = Path(entry.model_path).expanduser()
             entry_key = (
                 str(entry_path.resolve()) if entry_path.exists() else str(entry_path)
@@ -1910,7 +2047,8 @@ class EnginePool:
         exact = [
             (model_id, entry)
             for model_id, entry in self._entries.items()
-            if str(Path(entry.model_path).expanduser().resolve()) == candidate_key
+            if entry.adapter is None
+            and str(Path(entry.model_path).expanduser().resolve()) == candidate_key
         ]
         if exact:
             model_id, entry = self._select_cluster_path_match(exact)
@@ -1970,7 +2108,10 @@ class EnginePool:
                 f"cluster model '{model_id}' is still loaded and cannot be removed"
             )
         registry = self._cluster_registry
-        if registry is not None and registry.get_for_model(entry.model_path) is not None:
+        if (
+            registry is not None
+            and registry.get_for_model(entry.model_path) is not None
+        ):
             return False
         del self._entries[model_id]
         logger.info("Removed cluster-only model registration %s", model_id)
@@ -2030,8 +2171,17 @@ class EnginePool:
         source = entry.source_path
         if (
             model_path.exists()
-            and (model_path / "config.json").exists()
             and (source is None or Path(source).exists())
+            and (
+                (model_path / "config.json").exists()
+                or (
+                    entry.engine_type == "image"
+                    and (
+                        (model_path / IMAGE_MANIFEST_NAME).exists()
+                        or entry.image_metadata is not None
+                    )
+                )
+            )
         ):
             return
 
@@ -2083,10 +2233,38 @@ class EnginePool:
                 return mid
         return None
 
+    def get_active_model_aliases(
+        self, settings_manager: ModelSettingsManager | None
+    ) -> dict[str, str]:
+        """Return aliases that can resolve unambiguously to discovered models."""
+        if settings_manager is None:
+            return {}
+
+        aliases_by_name: dict[str, list[str]] = {}
+        for model_id, settings in settings_manager.get_all_settings().items():
+            if model_id not in self._entries or not settings.model_alias:
+                continue
+            alias = settings.model_alias.strip()
+            if not alias:
+                continue
+            aliases_by_name.setdefault(alias, []).append(str(model_id))
+
+        active_aliases: dict[str, str] = {}
+        lower_entry_ids = {model_id.lower(): model_id for model_id in self._entries}
+        for alias, model_ids in aliases_by_name.items():
+            if len(model_ids) != 1:
+                continue
+            model_id = model_ids[0]
+            conflicting_entry = lower_entry_ids.get(alias.lower())
+            if conflicting_entry is not None and conflicting_entry != model_id:
+                continue
+            active_aliases[model_id] = alias
+        return active_aliases
+
     def resolve_model_id(
         self,
         model_id_or_alias: str,
-        settings_manager,
+        settings_manager: ModelSettingsManager | None,
         claude_tier_aliases: dict[str, str] | None = None,
     ) -> str:
         """Resolve a model alias to its actual model_id (directory name).
@@ -2109,6 +2287,8 @@ class EnginePool:
         if ci_match is not None:
             return ci_match
 
+        active_aliases = self.get_active_model_aliases(settings_manager)
+
         # Cluster deployment IDs are private runtime handles, but older Chat
         # sessions and clients may have persisted one before the public model
         # ID was returned consistently. Accept an active deployment ID as a
@@ -2128,15 +2308,18 @@ class EnginePool:
         if settings_manager is not None:
             # Exposed profiles resolve to the physical model they overlay
             # (handles provider prefixes internally).
-            if hasattr(settings_manager, "get_exposed_profile_source_model_id"):
-                profile_source = settings_manager.get_exposed_profile_source_model_id(
-                    model_id_or_alias
-                )
-                if profile_source is not None:
+            get_profile_source = getattr(
+                settings_manager,
+                "get_exposed_profile_source_model_id",
+                None,
+            )
+            if callable(get_profile_source):
+                profile_source = get_profile_source(model_id_or_alias)
+                if isinstance(profile_source, str) and profile_source:
                     return profile_source
-            alias_target = settings_manager.get_model_id_for_alias(model_id_or_alias)
-            if alias_target is not None:
-                return alias_target
+            for mid, alias in active_aliases.items():
+                if alias == model_id_or_alias:
+                    return mid
 
         # Claude Desktop tier aliases are derived at runtime and resolve only
         # after exact directory matches and custom aliases.
@@ -2154,9 +2337,9 @@ class EnginePool:
             if ci_match is not None:
                 return ci_match
             if settings_manager is not None:
-                alias_target = settings_manager.get_model_id_for_alias(stripped)
-                if alias_target is not None:
-                    return alias_target
+                for mid, alias in active_aliases.items():
+                    if alias == stripped:
+                        return mid
             if claude_tier_aliases:
                 tier_target = claude_tier_aliases.get(stripped)
                 if tier_target is not None:
@@ -2198,9 +2381,13 @@ class EnginePool:
 
     @staticmethod
     def _has_mlx_lm_path(entry: EngineEntry) -> bool:
-        """False for text families that only mlx-vlm implements."""
+        """False for families that only mlx-vlm implements."""
         model_type = (entry.config_model_type or "").replace("-", "_").lower()
-        return model_type not in VLM_NATIVE_TEXT_MODEL_TYPES
+        return (
+            model_type not in VLM_NATIVE_TEXT_MODEL_TYPES
+            and model_type != "minicpmv4_7"
+            and not (entry.adapter is not None and model_type.startswith("lfm3_"))
+        )
 
     def _force_lm_replaces_engine(self, model_id: str) -> bool:
         """True when ``get_engine(force_lm=True)`` would reload a resident VLM."""
@@ -2265,6 +2452,8 @@ class EnginePool:
         entry = self._entries.get(model_id)
         if entry is None:
             return None, f"Model '{model_id}' not found"
+        if entry.adapter is not None:
+            return None, f"Splash cannot apply LoRA adapter '{model_id}'"
         if entry.engine_type not in ("batched", "vlm"):
             return None, "Splash serves language models only"
         return resolve_splash_target(
@@ -2396,6 +2585,11 @@ class EnginePool:
             if callable(get_settings):
                 settings = get_settings(model_id)
         if self.external_engine_id(model_id, settings):
+            entry = self._entries.get(model_id)
+            if entry is not None and entry.adapter is not None:
+                raise ModelLoadingError(
+                    model_id, f"Splash cannot apply LoRA adapter '{model_id}'"
+                )
             await asyncio.to_thread(
                 find_splash_binary, get_global_settings().integrations.splash_path
             )
@@ -2564,20 +2758,22 @@ class EnginePool:
         )
 
     def external_process_memory_bytes(self) -> int:
-        """Memory held by models that run in their own processes (Splash)."""
+        """Memory held by models that run in their own processes."""
         engines = [entry.engine for entry in list(self._entries.values())]
         engines += list(self._starting_external.values())
         total = 0
         for engine in engines:
-            if not isinstance(engine, SplashEngine):
+            if not isinstance(engine, (SplashEngine, VideoEngine)):
                 continue
             try:
                 total += engine.process_memory_bytes()
-            except Exception:  # noqa: BLE001
+            except Exception:
                 logger.debug("external process memory read failed", exc_info=True)
         return total
 
-    def _start_prefill_helper_early(self, entry: Any, settings: Any) -> bool:
+    def _start_prefill_helper_early(
+        self, entry: EngineEntry, settings: ModelSettings | None
+    ) -> bool:
         """Start the chosen Prefill Accelerator while this Mac loads the model."""
         node_id = getattr(settings, "prefill_helper_node_id", None)
         model_type = (entry.config_model_type or "").replace("-", "_").lower()
@@ -2889,14 +3085,7 @@ class EnginePool:
         force_lm: bool = False,
         _lease: bool = False,
         runtime_settings: object | None = None,
-    ) -> (
-        BaseEngine
-        | EmbeddingEngine
-        | RerankerEngine
-        | STTEngine
-        | STSEngine
-        | TTSEngine
-    ):
+    ) -> EngineInstance:
         """
         Get or load engine for the specified model.
 
@@ -2926,6 +3115,13 @@ class EnginePool:
             ModelLoadingError: If model is already being loaded
         """
         entry = self._entries.get(model_id)
+        requested_runtime_settings = runtime_settings
+        if entry is not None:
+            runtime_settings = self._effective_adapter_model_settings(
+                entry, runtime_settings
+            )
+        if entry is not None and model_id in self._changed_adapter_ids:
+            self._raise_if_entry_unavailable(entry)
         if force_lm and entry is not None and not self._has_mlx_lm_path(entry):
             # The VLM engine is the only text engine for these families.
             force_lm = False
@@ -2942,6 +3138,7 @@ class EnginePool:
             entry = self._entries.get(model_id)
             if not entry:
                 raise ModelNotFoundError(model_id, list(self._entries.keys()))
+            self._raise_if_entry_unavailable(entry)
             if entry.pending_unload_reason:
                 raise ModelBusyError(model_id, "start work while unload is pending")
             expected_signature = self._engine_runtime_signature(
@@ -3025,6 +3222,12 @@ class EnginePool:
 
             self._raise_if_model_path_missing_locked(model_id, entry)
             self._raise_if_load_failed(model_id, entry)
+
+            # mlx-vlm is required by oMLX, but keep this image admission check
+            # explicit so a damaged or incompatible core install fails before
+            # reserving memory or evicting another model.
+            if entry.engine_type == "image" and not is_mlx_vlm_available():
+                raise ModelLoadingError(model_id, MLX_VLM_MISSING_MESSAGE)
 
             # Pre-load admission against the memory ceiling from the
             # process memory enforcer (min of static and dynamic). Try
@@ -3110,9 +3313,10 @@ class EnginePool:
                     # the committed total. Using only live memory lets a second
                     # large model load without evicting the first, over-
                     # committing past the ceiling (#1623).
+                    external_usage = self.external_process_memory_bytes()
                     current = max(
-                        mx.get_active_memory(),
-                        _settled_phys_footprint(),
+                        mx.get_active_memory() + external_usage,
+                        _settled_phys_footprint() + external_usage,
                         self._current_model_memory,
                     )
                     projected = current + admission_size
@@ -3162,7 +3366,8 @@ class EnginePool:
                         # keep trusting phys_footprint because it may be
                         # unrelated process pressure rather than model residue.
                         committed = max(
-                            mx.get_active_memory(), self._current_model_memory
+                            mx.get_active_memory() + external_usage,
+                            self._current_model_memory,
                         )
                         committed_projected = committed + admission_size
                         if committed_projected <= ceiling:
@@ -3248,6 +3453,9 @@ class EnginePool:
                     )
 
             # Now load the model
+            self._effective_adapter_model_settings(
+                entry, requested_runtime_settings, log_decision=True
+            )
             await self._load_engine(
                 model_id,
                 force_lm=force_lm,
@@ -3256,6 +3464,8 @@ class EnginePool:
             self._latest_model_id = model_id
 
             loaded = self._entries[model_id]
+            if model_id in self._changed_adapter_ids:
+                self._raise_if_entry_unavailable(loaded)
             if ngram_admission_override and expected_signature is not None:
                 # Automatic mmap is local to this admission attempt. Keep the
                 # user's requested variant as the reuse key so the next request
@@ -3280,6 +3490,7 @@ class EnginePool:
                 e.in_use -= 1
                 e.last_access = time.time()
             await self._unload_pending_if_idle_locked(model_id)
+            await self._run_deferred_mlx_cleanup_if_idle()
 
     def _finish_lease_release_task(self, task: asyncio.Task[None]) -> None:
         self._lease_release_tasks.discard(task)
@@ -3842,8 +4053,7 @@ class EnginePool:
         )
         if executor is None or model is None:
             logger.info(
-                "ANE bank release skipped for request %s: %s not resolvable "
-                "on '%s'",
+                "ANE bank release skipped for request %s: %s not resolvable on '%s'",
                 request_id,
                 "executor" if executor is None else "model object",
                 model_id,
@@ -3851,7 +4061,7 @@ class EnginePool:
             return 0
         try:
             from .patches.qwen35_ane_prefill import release_qwen35_ane_prefill
-        except Exception:  # noqa: BLE001 - patch optional at runtime
+        except Exception:
             return 0
 
         def _release_on_engine_thread() -> tuple[int, int]:
@@ -3926,6 +4136,44 @@ class EnginePool:
                 return True
         return False
 
+    async def _run_deferred_mlx_cleanup_if_idle(self) -> None:
+        """Run cleanup deferred by an unload once all leased work has drained."""
+        if not self._deferred_mlx_cleanup:
+            return
+        if any(
+            entry.is_loading
+            or entry.in_use > 0
+            or self._entry_has_active_requests(entry)
+            for entry in self._entries.values()
+            if entry.engine is not None or entry.is_loading
+        ):
+            return
+
+        gc.collect()
+        loop = asyncio.get_running_loop()
+        await loop.run_in_executor(get_mlx_executor(), _clear_mlx_cache_sync)
+        self._deferred_mlx_cleanup = False
+        self._wake_process_memory_enforcer()
+
+    def _finish_engine_unload_task(
+        self,
+        model_id: str,
+        task: asyncio.Task[None],
+    ) -> None:
+        if self._unloading_models.get(model_id) is task:
+            self._unloading_models.pop(model_id)
+        try:
+            task.result()
+        except asyncio.CancelledError:
+            logger.error("Engine unload task was cancelled for '%s'", model_id)
+        except Exception:
+            logger.exception("Engine unload task failed for '%s'", model_id)
+
+    async def _drain_engine_unload_tasks(self) -> None:
+        while self._unloading_models:
+            tasks = tuple(self._unloading_models.values())
+            await asyncio.gather(*tasks, return_exceptions=True)
+
     async def _unload_engine(self, model_id: str, *, local_only: bool = False) -> None:
         task = self._unloading_models.get(model_id)
         if task is None:
@@ -3935,16 +4183,20 @@ class EnginePool:
                 )
             )
             self._unloading_models[model_id] = task
-            task.add_done_callback(lambda _: self._unloading_models.pop(model_id))
-        cancelled = False
-        while not task.done():
-            try:
-                await asyncio.shield(task)
-            except asyncio.CancelledError:
-                cancelled = True
-        task.result()
-        if cancelled:
-            raise asyncio.CancelledError
+            task.add_done_callback(
+                lambda completed: self._finish_engine_unload_task(model_id, completed)
+            )
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError:
+            while not task.done():
+                try:
+                    await asyncio.shield(task)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
+            raise
 
     async def _metal_sync_clear_cache(self, model_id: str) -> None:
         """Synchronize and clear the Metal cache during unload."""
@@ -3987,8 +4239,9 @@ class EnginePool:
 
         logger.info(f"Unloading model: {model_id} (immediate abort)")
         distributed = self._distributed_deployment_for_entry(entry) is not None
-        # Splash, like cluster ranks, holds its memory in its own process.
-        external = distributed or isinstance(entry.engine, SplashEngine)
+        video = isinstance(entry.engine, VideoEngine)
+        # External engines hold their memory in separate processes.
+        external = distributed or video or isinstance(entry.engine, SplashEngine)
         resident_size = self._entry_resident_size(entry)
         settle_size = (
             entry.runtime_settle_size
@@ -3997,6 +4250,9 @@ class EnginePool:
         )
         pre_unload_active = 0 if external else mx.get_active_memory()
         pre_unload_footprint = 0 if external else get_phys_footprint()
+        concurrent_activity = (
+            False if external else self._other_entries_serving(model_id)
+        )
 
         if self._entry_has_active_requests(entry):
             await self._abort_requests_for_unload(entry, model_id)
@@ -4007,18 +4263,19 @@ class EnginePool:
                 await asyncio.sleep(0.1)
 
         try:
-            await entry.engine.stop(
-                **({"local_only": True} if local_only and distributed else {})
-            )
+            concurrent_stop = getattr(entry.engine, "stop_without_global_cleanup", None)
+            if concurrent_activity and callable(concurrent_stop):
+                await concurrent_stop()
+            else:
+                await entry.engine.stop(
+                    **({"local_only": True} if local_only and distributed else {})
+                )
         except Exception as e:
-            if distributed:
-                # The supervisor raises (DistributedTeardownError) when the
-                # final SIGKILL cannot be verified, so this path is now
-                # reachable: keep the supervisor reachable and the planned
-                # memory accounted so a later unload can retry process
-                # teardown instead of releasing the budget over a live rank.
+            if distributed or video:
+                # Keep memory accounted until supervised processes are stopped.
+                kind = "Distributed" if distributed else "Video"
                 logger.error(
-                    f"Distributed teardown failed for {model_id} ({e}); "
+                    f"{kind} teardown failed for {model_id} ({e}); "
                     "keeping the engine registered for retry",
                     exc_info=True,
                 )
@@ -4056,8 +4313,7 @@ class EnginePool:
         entry.runtime_settle_size = None
 
         if external:
-            # Cluster weights live in supervised rank processes and Splash's
-            # in its server process, not this process's Metal allocator.
+            # External weights live outside this process's Metal allocator.
             # Successful process teardown is the memory barrier; polling
             # mx.get_active_memory() here would wait against an unrelated
             # gauge and then run emergency reclaim.
@@ -4066,7 +4322,7 @@ class EnginePool:
                 0,
                 self._current_model_memory - resident_size,
             )
-            kind = "distributed" if distributed else "Splash"
+            kind = "distributed" if distributed else "video" if video else "Splash"
             logger.info(
                 f"Unloaded {kind} model: {model_id}, released its process "
                 f"({format_size(resident_size)} planned)"
@@ -4074,13 +4330,12 @@ class EnginePool:
             self._wake_process_memory_enforcer()
             return
 
-        # Force garbage collection to release memory.
-        # Run mx.clear_cache on the global MLX executor to avoid concurrent
-        # Metal operations with running engines. See issue #85.
-        # Synchronize before clearing to prevent releasing Metal buffers
-        # still referenced by in-flight command buffers. See issue #300.
+        # Force garbage collection to release the target engine's references.
+        # A global synchronize/clear-cache must not be queued behind another
+        # active engine: doing so makes an otherwise idle model's unload wait
+        # for that inference to finish. Live memory remains visible to future
+        # admission checks if allocator cache is not immediately reclaimable.
         gc.collect()
-        await self._metal_sync_clear_cache(model_id)
 
         # RAM Engram tables share MLX buffers with CPU views, so their packed
         # bytes are included in both admission and Metal unload settlement.
@@ -4099,7 +4354,26 @@ class EnginePool:
         settle_indeterminate = False
         settle_stalled = False
         last_freed: int | None = None
-        for _settle_round in range(10):
+        active_now = pre_unload_active
+        actual_freed = 0
+        concurrent_activity = self._other_entries_serving(model_id)
+        if concurrent_activity:
+            active_now = mx.get_active_memory()
+            actual_freed = pre_unload_active - active_now
+            settle_indeterminate = True
+            self._deferred_mlx_cleanup = True
+            logger.info(
+                f"Settle for '{model_id}' indeterminate under concurrent "
+                f"activity (freed={format_size(actual_freed)}, "
+                f"need>={format_size(min_expected_freed)}); skipping "
+                f"global MLX cleanup and settle wait"
+            )
+        else:
+            # Run mx.clear_cache on the global MLX executor only while the
+            # pool is otherwise idle. See issues #85 and #300.
+            await self._metal_sync_clear_cache(model_id)
+
+        for _settle_round in range(10 if not settle_indeterminate else 0):
             active_now = mx.get_active_memory()
             actual_freed = pre_unload_active - active_now
             # Metal can release arrays before macOS updates its footprint
@@ -4107,8 +4381,7 @@ class EnginePool:
             # measurable; otherwise an immediate settings reload can fail 507.
             footprint_pending = (
                 0 < min_expected_freed <= pre_unload_footprint
-                and get_phys_footprint()
-                > pre_unload_footprint - min_expected_freed
+                and get_phys_footprint() > pre_unload_footprint - min_expected_freed
             )
             if actual_freed >= min_expected_freed and not footprint_pending:
                 settled = True
@@ -4132,7 +4405,7 @@ class EnginePool:
                     f"Settle for '{model_id}' indeterminate under concurrent "
                     f"activity (freed={format_size(actual_freed)}, "
                     f"need>={format_size(min_expected_freed)}); skipping "
-                    f"settle wait"
+                    f"further global MLX cleanup and settle wait"
                 )
                 break
             if (
@@ -4327,9 +4600,48 @@ class EnginePool:
             ModelLoadingError: If model is already being loaded
         """
         entry = self._entries[model_id]
+        self._raise_if_entry_unavailable(entry)
         if entry.is_loading:
             raise ModelLoadingError(model_id)
         await self._check_splash_launcher(model_id, runtime_settings)
+
+        model_settings = runtime_settings
+        if model_settings is None and self._settings_manager is not None:
+            model_settings = self._settings_manager.get_settings(model_id)
+        model_settings = self._effective_adapter_model_settings(
+            entry, model_settings, log_decision=True
+        )
+
+        if entry.adapter is not None:
+            force_lm = force_lm and self._has_mlx_lm_path(entry)
+            registry = self._cluster_registry
+            if entry.source_type == "cluster" or (
+                registry is not None
+                and registry.get_for_model(entry.model_path) is not None
+            ):
+                feature = "distributed cluster inference"
+            elif getattr(model_settings, "prefill_helper_node_id", None):
+                feature = "a remote prefill helper"
+            elif entry.engine_type not in ("batched", "vlm"):
+                feature = f"the {entry.engine_type} engine"
+            elif entry.engine_type == "batched" and not self._has_mlx_lm_path(entry):
+                feature = "the batched language engine for this model family"
+            elif getattr(model_settings, "qwen35_ane_prefill_enabled", False):
+                feature = "ANE prefill"
+            elif entry.adapter.source.has_routed_targets and getattr(
+                model_settings, "moe_expert_offload_enabled", False
+            ):
+                feature = "MoE expert offload"
+            elif entry.adapter.source.has_routed_targets and getattr(
+                model_settings, "dflash_enabled", False
+            ):
+                feature = "DFlash"
+            else:
+                feature = None
+            if feature is not None:
+                raise ModelLoadingError(
+                    model_id, f"LoRA adapter '{model_id}' cannot run with {feature}"
+                )
 
         entry.is_loading = True
         entry.loading_started_at = time.monotonic()
@@ -4348,10 +4660,6 @@ class EnginePool:
             else:
                 logger.info(f"Loading model: {model_id}")
 
-            # Retrieve per-model settings for post-load transforms
-            model_settings = runtime_settings
-            if model_settings is None and self._settings_manager is not None:
-                model_settings = self._settings_manager.get_settings(model_id)
             # A status read may have logged a forced offload long before this
             # load. Log it again next to the load.
             for kind in ("qwen4_ple_ssd_offload", "deepseek_v41_engram_ssd_offload"):
@@ -4365,6 +4673,16 @@ class EnginePool:
             )
             if hy4_engram_on_ssd and effective_type != "vlm":
                 raise ValueError("Hy4 Engram SSD offload requires the VLM engine")
+            if entry.config_model_type == "minicpmv4_7" and model_settings is not None:
+                from .model_settings import validate_minicpm_speculation
+
+                validate_minicpm_speculation(
+                    model_settings.to_dict(), entry.config_model_type
+                )
+                if model_settings.dflash_enabled and effective_type != "vlm":
+                    raise ValueError(
+                        "MiniCPM DSpark requires the native batched VLM engine."
+                    )
             if getattr(model_settings, "qwen35_ane_prefill_enabled", False):
                 validate_ane_prefill(model_settings.to_dict(), entry.config_model_type)
 
@@ -4547,6 +4865,7 @@ class EnginePool:
                         scheduler_config=self._scheduler_config,
                         model_settings=model_settings,
                         prefill_eviction_callback=prefill_eviction_callback,
+                        lora=entry.adapter,
                     )
                 elif entry.engine_type == "audio_stt":
                     engine = STTEngine(model_name=entry.model_path)
@@ -4557,6 +4876,30 @@ class EnginePool:
                         model_name=entry.model_path,
                         config_model_type=entry.config_model_type,
                     )
+                elif effective_type == "image":
+                    if not is_mlx_vlm_available():
+                        raise ModelLoadingError(model_id, MLX_VLM_MISSING_MESSAGE)
+                    try:
+                        from .engine.image import ImageEngine
+                    except ImportError as exc:
+                        raise ModelLoadingError(
+                            model_id, MLX_VLM_MISSING_MESSAGE
+                        ) from exc
+
+                    engine = ImageEngine(
+                        model_name=entry.model_path,
+                        model_id=model_id,
+                        model_path=entry.model_path,
+                        config_model_type=entry.config_model_type,
+                        image_metadata=entry.image_metadata or {},
+                        capabilities=list(entry.capabilities),
+                        tasks=list(entry.tasks),
+                        model_settings=model_settings,
+                    )
+                elif effective_type == "video":
+                    engine = VideoEngine(
+                        model_name=entry.model_path, estimated_size=resident_size
+                    )
                 else:
                     engine = BatchedEngine(
                         model_name=entry.model_path,
@@ -4564,6 +4907,7 @@ class EnginePool:
                         scheduler_config=self._scheduler_config,
                         model_settings=model_settings,
                         prefill_eviction_callback=prefill_eviction_callback,
+                        lora=entry.adapter,
                     )
 
             if isinstance(engine, SplashEngine):
@@ -4599,15 +4943,13 @@ class EnginePool:
                         f"(force_lm=True), falling back to VLM engine: "
                         f"{start_error}"
                     )
-                    try:
+                    with contextlib.suppress(Exception):
                         await engine.stop()
-                    except Exception:
-                        pass
                     gc.collect()
                     loop = asyncio.get_running_loop()
                     await loop.run_in_executor(
                         get_mlx_executor(),
-                        lambda: (mx.synchronize(), mx.clear_cache()),
+                        _clear_mlx_cache_sync,
                     )
 
                     engine = VLMBatchedEngine(
@@ -4616,6 +4958,7 @@ class EnginePool:
                         scheduler_config=self._scheduler_config,
                         model_settings=model_settings,
                         prefill_eviction_callback=prefill_eviction_callback,
+                        lora=entry.adapter,
                     )
                     try:
                         await self._start_engine(engine)
@@ -4635,15 +4978,13 @@ class EnginePool:
                         f"VLM loading failed for {model_id}, "
                         f"falling back to LLM: {start_error}"
                     )
-                    try:
+                    with contextlib.suppress(Exception):
                         await engine.stop()
-                    except Exception:
-                        pass
                     gc.collect()
                     loop = asyncio.get_running_loop()
                     await loop.run_in_executor(
                         get_mlx_executor(),
-                        lambda: (mx.synchronize(), mx.clear_cache()),
+                        _clear_mlx_cache_sync,
                     )
 
                     engine = BatchedEngine(
@@ -4652,6 +4993,7 @@ class EnginePool:
                         scheduler_config=self._scheduler_config,
                         model_settings=model_settings,
                         prefill_eviction_callback=prefill_eviction_callback,
+                        lora=entry.adapter,
                     )
                     try:
                         await self._start_engine(engine)
@@ -4667,6 +5009,26 @@ class EnginePool:
                     logger.info(
                         f"Successfully loaded {model_id} as LLM (fallback from VLM)"
                     )
+                elif entry.engine_type == "image" and isinstance(
+                    start_error, ImportError
+                ):
+                    # ImageEngine imports mlx-vlm lazily during model load.
+                    # If the core package went missing after admission, surface
+                    # the centralized dependency error instead of raw import.
+                    with contextlib.suppress(Exception):
+                        await engine.stop()
+                    raise ModelLoadingError(
+                        model_id, MLX_VLM_MISSING_MESSAGE
+                    ) from start_error
+                elif entry.engine_type == "image" and isinstance(
+                    start_error, ValueError
+                ):
+                    # ImageEngine validates the manifest before loading model
+                    # weights. Surface unsupported families and stale
+                    # quantize settings as ordinary model-load failures.
+                    with contextlib.suppress(Exception):
+                        await engine.stop()
+                    raise ModelLoadingError(model_id, str(start_error)) from start_error
                 else:
                     raise
             finally:
@@ -4686,7 +5048,7 @@ class EnginePool:
                 loop = asyncio.get_running_loop()
                 await loop.run_in_executor(
                     get_mlx_executor(),
-                    lambda: (mx.synchronize(), mx.clear_cache()),
+                    _clear_mlx_cache_sync,
                 )
                 raise ModelLoadingError(
                     model_id,
@@ -4724,6 +5086,7 @@ class EnginePool:
                         path,
                         engine.prepare_dflash_target(),
                         tokenizer=engine.tokenizer,
+                        target_path=entry.model_path,
                         block_size=getattr(model_settings, "dflash_block_size", None),
                         quant_enabled=dflash_draft_quant_on(model_settings),
                         quant_bits=int(
@@ -4746,6 +5109,10 @@ class EnginePool:
                         get_mlx_executor(), _load_dflash_sync
                     )
                 except Exception as e:
+                    if entry.config_model_type == "minicpmv4_7":
+                        await self._unload_engine(model_id)
+                        load_completed = False
+                        raise
                     logger.warning(
                         f"DFlash drafter load raised for {model_id} "
                         f"(drafter={drafter_id}): {e} -- toggle ignored"
@@ -4872,7 +5239,7 @@ class EnginePool:
             loop = asyncio.get_running_loop()
             await loop.run_in_executor(
                 get_mlx_executor(),
-                lambda: (mx.synchronize(), mx.clear_cache()),
+                _clear_mlx_cache_sync,
             )
 
             post_load_memory = max(mx.get_active_memory(), get_phys_footprint())
@@ -5029,6 +5396,7 @@ class EnginePool:
         if pending_tasks:
             await asyncio.gather(*pending_tasks, return_exceptions=True)
         await self._drain_lease_release_tasks()
+        await self._drain_engine_unload_tasks()
         async with self._lock:
             for model_id in list(self._entries.keys()):
                 entry = self._entries.get(model_id)
@@ -5051,6 +5419,7 @@ class EnginePool:
         models = []
         for mid, e in sorted(self._entries.items()):
             deployment = self._distributed_deployment_for_entry(e)
+            realtime_duplex = e.engine_type == "audio_sts" and e.realtime_duplex
             actual_size = e.actual_size
             external_engine = None
             if isinstance(e.engine, SplashEngine):
@@ -5078,20 +5447,42 @@ class EnginePool:
                     "engine_type": e.engine_type,
                     "model_type": e.model_type,
                     "config_model_type": e.config_model_type,
+                    "supports_tool_calling": (
+                        not self._entry_is_diffusion_model(e)
+                        or bool(getattr(e.engine, "supports_tool_calling", False))
+                    ),
+                    "unavailable_reason": model_unavailable_reason(e.config_model_type),
                     "realtime_stt": is_realtime_stt_model(
                         e.model_type, e.config_model_type
                     ),
                     # d1 decision checkpoints share lfm3_omni but run on the decision engine.
-                    "realtime_voice": e.engine_type == "vlm" and e.realtime_voice,
+                    "realtime_voice": (
+                        realtime_duplex
+                        or (
+                            e.engine_type == "vlm"
+                            and e.realtime_voice
+                            and not e.realtime_duplex
+                        )
+                    ),
+                    "realtime_duplex": realtime_duplex,
+                    "supports_audio_input": (
+                        e.supports_audio_input if e.engine_type == "vlm" else False
+                    ),
                     "model_context_length": e.model_context_length,
                     "is_helper": e.is_helper,
+                    "reasoning_effort_options": list(e.reasoning_effort_options),
+                    "reasoning_effort_default": e.reasoning_effort_default,
                     "thinking_default": e.thinking_default,
                     "preserve_thinking_default": e.preserve_thinking_default,
                     "reasoning_efforts": e.reasoning_efforts,
                     "source_type": e.source_type,
+                    "adapter": e.adapter.as_status() if e.adapter else None,
                     "source_repo_id": e.source_repo_id,
                     "model_format": e.model_format,
                     "source_path": e.source_path,
+                    "capabilities": e.capabilities,
+                    "tasks": e.tasks,
+                    "image_metadata": e.image_metadata,
                     "last_access": e.last_access if e.last_access > 0 else None,
                 }
             )

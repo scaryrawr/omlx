@@ -1,15 +1,3 @@
-import gc
-import math
-import os
-import struct
-import subprocess
-import sys
-import zlib
-
-# MLX 0.32.2 runs fp32 GPU matmuls at TF32 precision on M5-class tensor units;
-# the fp32 parity tests assert 2e-5, which TF32 cannot hold. Test session only.
-os.environ.setdefault("MLX_ENABLE_TF32", "0")
-
 # SPDX-License-Identifier: Apache-2.0
 """
 Pytest configuration and fixtures for oMLX tests.
@@ -17,9 +5,19 @@ Pytest configuration and fixtures for oMLX tests.
 This module provides common fixtures used across test files.
 """
 
+import gc
+import math
+import os
+import struct
+import subprocess
+import sys
+import zlib
 from pathlib import Path
-from typing import Any, Dict, List, Optional
+from typing import Any
 from unittest.mock import MagicMock
+
+# MLX reads this at import time; parity tests need full fp32, not TF32.
+os.environ.setdefault("MLX_ENABLE_TF32", "0")
 
 import mlx.core as mx
 import pytest
@@ -29,16 +27,16 @@ import pytest
 # present this is a no-op; in the DMG layout it satisfies xgrammar's
 # import-time torch references so the package can load.
 from omlx._torch_stub import install as _install_torch_stub
-_install_torch_stub()
 
 # Run tests under the same M5 sorted gather_qmm reroute the server
 # installs at model load (issue #2267). Without it, kernel-sensitive
 # tests (e.g. the SwitchGLU fusion bit-exactness test, whose inter=32
 # down_proj runs at K=32) fail on M5 hardware. No-op elsewhere.
 from omlx.patches.m5_gather_qmm import apply_m5_gather_qmm_workaround
-apply_m5_gather_qmm_workaround()
-
 from omlx.request import Request, SamplingParams
+
+_install_torch_stub()
+apply_m5_gather_qmm_workaround()
 
 # Tests that keep the GPU busy for seconds on the CI runner. Under --dist
 # loadgroup they share one worker so concurrent command buffers do not trip the
@@ -174,7 +172,11 @@ def use_qmv_wide_reference(monkeypatch):
 
     def quantized_matmul(x, w, *args, **kwargs):
         rows = x.size // x.shape[-1]
-        if not 4 <= rows <= 8 or w.ndim != 2 or kwargs.get("mode", "affine") != "affine":
+        if (
+            not 4 <= rows <= 8
+            or w.ndim != 2
+            or kwargs.get("mode", "affine") != "affine"
+        ):
             return stock(x, w, *args, **kwargs)
         pieces = mx.split(x.reshape(rows, -1), list(range(2, rows - 1, 2)))
         out = mx.concatenate([stock(piece, w, *args, **kwargs) for piece in pieces])
@@ -265,14 +267,14 @@ class MockTokenizer:
         self.pad_token_id = 0
         self.bos_token_id = 1
 
-    def encode(self, text: str, add_special_tokens: bool = True) -> List[int]:
+    def encode(self, text: str, add_special_tokens: bool = True) -> list[int]:
         """Encode text to token ids (simple simulation)."""
         # Simple simulation: each word becomes a token
         tokens = []
         if add_special_tokens:
             tokens.append(self.bos_token_id)
         # Simulate tokenization by splitting on spaces
-        for i, word in enumerate(text.split()):
+        for _i, word in enumerate(text.split()):
             # crc32, unlike hash(), is stable across processes.
             token_id = (zlib.crc32(word.encode()) % (self.vocab_size - 10)) + 10
             tokens.append(token_id)
@@ -280,7 +282,7 @@ class MockTokenizer:
 
     def decode(
         self,
-        token_ids: List[int],
+        token_ids: list[int],
         skip_special_tokens: bool = True,
     ) -> str:
         """Decode token ids to text (simple simulation)."""
@@ -296,9 +298,9 @@ class MockTokenizer:
     def __call__(
         self,
         text: str,
-        return_tensors: Optional[str] = None,
+        return_tensors: str | None = None,
         **kwargs: Any,
-    ) -> Dict[str, Any]:
+    ) -> dict[str, Any]:
         """Tokenize text and return dict with input_ids."""
         input_ids = self.encode(text)
         return {"input_ids": input_ids}
@@ -325,17 +327,21 @@ class MockModelConfig:
 class MockModel:
     """Mock model for testing without loading real models."""
 
-    def __init__(self, config: Optional[MockModelConfig] = None):
+    def __init__(self, config: MockModelConfig | None = None):
         self.config = config or MockModelConfig()
-        self._parameters: Dict[str, Any] = {}
+        self._parameters: dict[str, Any] = {}
 
     def __call__(self, input_ids: Any, **kwargs: Any) -> Any:
         """Forward pass (returns mock logits)."""
         mock_output = MagicMock()
-        mock_output.shape = (1, len(input_ids) if hasattr(input_ids, "__len__") else 1, self.config.vocab_size)
+        mock_output.shape = (
+            1,
+            len(input_ids) if hasattr(input_ids, "__len__") else 1,
+            self.config.vocab_size,
+        )
         return mock_output
 
-    def parameters(self) -> Dict[str, Any]:
+    def parameters(self) -> dict[str, Any]:
         """Return model parameters."""
         return self._parameters
 
@@ -420,6 +426,88 @@ def write_gguf():
         header += data
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(header + b"\0" * max(0, size - len(header)))
+        return path
+
+    return write
+
+
+@pytest.fixture
+def write_lora_adapter():
+    """Write a tiny valid PEFT LoRA directory and return it.
+
+    Other test files use this. ``modules`` maps an HF module path to its
+    ``(in_features, out_features)``. ``tensors`` maps full tensor names to arrays and
+    replaces generated tensors of the same name. ``config`` is merged over the
+    generated adapter_config.json.
+    """
+    import json
+    from collections.abc import Mapping
+
+    import numpy as np
+    from safetensors.numpy import save_file
+
+    def write(
+        path: Path,
+        *,
+        base_ref: str = "Qwen/Qwen3.8-27B",
+        rank: int = 4,
+        alpha: float = 8.0,
+        modules: Mapping[str, tuple[int, int]] | None = None,
+        tensors: Mapping[str, np.ndarray] | None = None,
+        config: Mapping[str, Any] | None = None,
+    ) -> Path:
+        if modules is None:
+            modules = {"model.layers.0.mlp.gate_proj": (8, 16)}
+        rng = np.random.default_rng(0)
+        weights = {}
+        for hf_path, (in_features, out_features) in modules.items():
+            prefix = f"base_model.model.{hf_path}"
+            lora_a = rng.standard_normal((rank, in_features)) * 0.1
+            lora_b = rng.standard_normal((out_features, rank)) * 0.1
+            weights[f"{prefix}.lora_A.weight"] = lora_a.astype(np.float32)
+            weights[f"{prefix}.lora_B.weight"] = lora_b.astype(np.float32)
+        weights.update(tensors or {})
+
+        path.mkdir(parents=True, exist_ok=True)
+        document = {
+            "peft_type": "LORA",
+            "r": rank,
+            "lora_alpha": alpha,
+            "base_model_name_or_path": base_ref,
+            "bias": "none",
+            "use_dora": False,
+            "use_rslora": False,
+            "fan_in_fan_out": False,
+            "rank_pattern": {},
+            "alpha_pattern": {},
+            "modules_to_save": None,
+            "target_parameters": None,
+            **(config or {}),
+        }
+        (path / "adapter_config.json").write_text(json.dumps(document))
+        save_file(
+            weights, str(path / "adapter_model.safetensors"), metadata={"format": "pt"}
+        )
+        return path
+
+    return write
+
+
+@pytest.fixture
+def write_z_image_checkpoint():
+    pytest.importorskip("mlx_vlm")
+
+    def write(path: Path, weight_size: int = 100) -> Path:
+        (path / "model_index.json").parent.mkdir(parents=True, exist_ok=True)
+        (path / "model_index.json").write_text('{"_class_name": "ZImagePipeline"}')
+        for component in ("transformer", "text_encoder", "vae"):
+            (path / component).mkdir()
+            (path / component / "config.json").write_text("{}")
+            (path / component / "model.safetensors").write_bytes(b"0" * weight_size)
+        (path / "scheduler").mkdir()
+        (path / "scheduler" / "scheduler_config.json").write_text("{}")
+        (path / "tokenizer").mkdir()
+        (path / "tokenizer" / "tokenizer.json").write_text("{}")
         return path
 
     return write
