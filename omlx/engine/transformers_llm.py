@@ -149,9 +149,9 @@ def _sample(
             selected / params.repetition_penalty,
         )
     if params.presence_penalty != 0.0:
-        logits[
-            torch.tensor(recent[-20:], device=logits.device)
-        ] -= params.presence_penalty
+        logits[torch.tensor(recent[-20:], device=logits.device)] -= (
+            params.presence_penalty
+        )
     if params.frequency_penalty != 0.0:
         ids = torch.tensor(recent[-20:], device=logits.device)
         logits.index_add_(
@@ -1452,10 +1452,9 @@ class TransformersLLMEngine(BatchedEngine):
             repair_tool_parser(self._tokenizer)
         self._prefix_tokens = prefix_token_cache_for(self._tokenizer)
         auto_class = AutoModelForCausalLM
-        if (
-            checkpoint_config.get("model_type") in _IMAGE_MODEL_TYPES
-            and checkpoint_config.get("vision_config")
-        ):
+        if checkpoint_config.get(
+            "model_type"
+        ) in _IMAGE_MODEL_TYPES and checkpoint_config.get("vision_config"):
             hf_config = await asyncio.to_thread(
                 AutoConfig.from_pretrained,
                 self._model_name,

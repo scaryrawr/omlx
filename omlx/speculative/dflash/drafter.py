@@ -645,9 +645,7 @@ class DFlashDrafter:
         """Commit the queued block: ``count`` verify rows entered the context."""
         self.adopt_predraft_batch([state], [count])
 
-    def predraft_batch(
-        self, items: Sequence[tuple]
-    ) -> bool:
+    def predraft_batch(self, items: Sequence[tuple]) -> bool:
         """Queue the next block for a multi-row cohort before host sync."""
         if not items:
             return False
@@ -661,9 +659,7 @@ class DFlashDrafter:
             if row.restored is not None:
                 return False
             unfed = row.pending_len
-            context = mx.concatenate(
-                [*row.pending, _concat_captured(captured)], axis=1
-            )
+            context = mx.concatenate([*row.pending, _concat_captured(captured)], axis=1)
             if int(context.shape[1]) > self.ring_slots:
                 return False
             sampler = None
@@ -711,9 +707,7 @@ class DFlashDrafter:
             self._take_pending(row)
             if row.end is not None:
                 row.end += int(count)
-            self._remember(
-                row, pre.contexts[idx][:, : pre.unfed[idx] + int(count)]
-            )
+            self._remember(row, pre.contexts[idx][:, : pre.unfed[idx] + int(count)])
             tokens, accept_lps = pre.proposals[idx]
             self._commit_proposals(state, tokens, accept_lps)
 
