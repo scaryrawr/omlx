@@ -8,6 +8,7 @@ settings.json so a restart resumes interrupted downloads.
 """
 
 import asyncio
+import contextlib
 import enum
 import errno
 import fcntl
@@ -26,9 +27,9 @@ from collections import deque
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Optional
 from urllib.parse import urlparse
 
+import httpx
 from huggingface_hub import HfApi, hf_hub_download, snapshot_download
 from huggingface_hub._local_folder import read_download_metadata
 from huggingface_hub.utils import (
@@ -46,11 +47,17 @@ from huggingface_hub.utils._xet import abort_xet_session
 from .. import gguf
 from ..oqh import format as oqh_format
 
+try:
+    from httpx2 import RequestError as HubRequestError
+except ImportError:
+    HubRequestError = httpx.RequestError
+
 logger = logging.getLogger(__name__)
 
 # Timeout for HuggingFace API calls (seconds).
 # Prevents server from hanging when HF is unreachable.
 _HF_API_TIMEOUT = 10
+_ADAPTER_CONFIG_MAX_BYTES = 1024 * 1024
 
 # Seconds with no disk or wire activity before considering the download
 # stalled.
@@ -195,7 +202,7 @@ def _resolve_endpoint(endpoint: str) -> str:
                     original_host = target.netloc
                 current_url = location
                 r = client.head(current_url)
-    except Exception as e:  # noqa: BLE001 — probe is best-effort
+    except Exception as e:
         logger.debug(f"HF endpoint probe failed for {endpoint}: {e}")
         return endpoint
 
@@ -208,7 +215,7 @@ def _resolve_endpoint(endpoint: str) -> str:
     return resolved
 
 
-class _DownloadCancelled(Exception):
+class _DownloadCancelledError(Exception):
     """Raised inside the download thread to interrupt a cancelled download."""
 
 
@@ -281,7 +288,7 @@ def _is_xet_transport_error(error: BaseException) -> bool:
     if isinstance(
         error,
         (
-            _DownloadCancelled,
+            _DownloadCancelledError,
             _DownloadStalledError,
             GatedRepoError,
             RepositoryNotFoundError,
@@ -369,10 +376,10 @@ def _make_cancellable_tqdm(
             if self._wire_bar and n:
                 try:
                     on_wire_bytes(int(n))
-                except Exception:  # noqa: BLE001 - metering must not break a transfer
+                except Exception:
                     logger.debug("wire-byte hook failed", exc_info=True)
             if should_cancel():
-                raise _DownloadCancelled()
+                raise _DownloadCancelledError()
             return super().update(n)
 
     return _CancellableTqdm
@@ -511,9 +518,18 @@ class DownloadTask:
 
 
 _DTYPE_BYTES = {
-    "F64": 8, "F32": 4, "F16": 2, "BF16": 2,
-    "I64": 8, "I32": 4, "I16": 2, "I8": 1,
-    "U64": 8, "U32": 4, "U16": 2, "U8": 1,
+    "F64": 8,
+    "F32": 4,
+    "F16": 2,
+    "BF16": 2,
+    "I64": 8,
+    "I32": 4,
+    "I16": 2,
+    "I8": 1,
+    "U64": 8,
+    "U32": 4,
+    "U16": 2,
+    "U8": 1,
     "BOOL": 1,
 }
 
@@ -684,9 +700,24 @@ _SAFETENSORS_REPO_IGNORE = ["*.bin", "original/**", "consolidated.*.pth"]
 
 # Files a safetensors checkpoint loads without: docs, media, other formats.
 _OPTIONAL_SUFFIXES = (
-    ".md", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".webp", ".pdf",
-    ".gguf", ".bin", ".pth", ".pt", ".onnx", ".onnx_data", ".h5",
-    ".msgpack", ".ckpt", ".tflite",
+    ".md",
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".svg",
+    ".webp",
+    ".pdf",
+    ".gguf",
+    ".bin",
+    ".pth",
+    ".pt",
+    ".onnx",
+    ".onnx_data",
+    ".h5",
+    ".msgpack",
+    ".ckpt",
+    ".tflite",
 )
 _OPTIONAL_DIRS = frozenset({"original", "onnx", "openvino", "coreml"})
 
@@ -984,9 +1015,7 @@ def _is_oqh_trellis(model) -> bool:
 def _fetch_safetensors_blob_bytes(api: HfApi, repo_id: str) -> int:
     """Look up *.safetensors blob bytes for one repo. 0 on failure."""
     try:
-        info = api.model_info(
-            repo_id, files_metadata=True, timeout=_HF_API_TIMEOUT
-        )
+        info = api.model_info(repo_id, files_metadata=True, timeout=_HF_API_TIMEOUT)
     except HfHubHTTPError as e:
         if e.response is None or e.response.status_code != 401:
             logger.debug("Could not fetch blob sizes for %s: %s", repo_id, e)
@@ -996,9 +1025,7 @@ def _fetch_safetensors_blob_bytes(api: HfApi, repo_id: str) -> int:
                 repo_id, files_metadata=True, token=False, timeout=_HF_API_TIMEOUT
             )
         except Exception as retry_error:
-            logger.debug(
-                "Could not fetch blob sizes for %s: %s", repo_id, retry_error
-            )
+            logger.debug("Could not fetch blob sizes for %s: %s", repo_id, retry_error)
             return 0
     except Exception as e:
         logger.debug("Could not fetch blob sizes for %s: %s", repo_id, e)
@@ -1130,8 +1157,7 @@ def _calc_safetensors_disk_size(safetensors: dict) -> int:
         return 0
     try:
         return sum(
-            int(count) * _DTYPE_BYTES.get(dtype, 1)
-            for dtype, count in params.items()
+            int(count) * _DTYPE_BYTES.get(dtype, 1) for dtype, count in params.items()
         )
     except (TypeError, ValueError):
         return 0
@@ -1192,8 +1218,7 @@ def _write_tasks_file(path: Path, tasks) -> None:
             # Only a row that can still resume keeps its token on disk.
             row["token"] = (
                 task.token
-                if task.status
-                in (DownloadStatus.PENDING, DownloadStatus.DOWNLOADING)
+                if task.status in (DownloadStatus.PENDING, DownloadStatus.DOWNLOADING)
                 else ""
             )
             payload.append(row)
@@ -1205,9 +1230,7 @@ def _write_tasks_file(path: Path, tasks) -> None:
             handle.write(json.dumps(payload))
         tmp_path.replace(path)
     except OSError as exc:
-        logger.warning(
-            "Could not persist download tasks to %s: %s", path, exc
-        )
+        logger.warning("Could not persist download tasks to %s: %s", path, exc)
 
 
 def _read_tasks_file(path: Path | None) -> list[dict]:
@@ -1217,9 +1240,7 @@ def _read_tasks_file(path: Path | None) -> list[dict]:
     try:
         data = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
-        logger.warning(
-            "Could not read persisted download tasks from %s: %s", path, exc
-        )
+        logger.warning("Could not read persisted download tasks from %s: %s", path, exc)
         return []
     return data if isinstance(data, list) else []
 
@@ -1321,9 +1342,7 @@ class _QueuePersistenceMixin:
                             entry.get("created_at", task.created_at)
                         )
                         task.retry_count = int(entry.get("retry_count", 0))
-                        logger.info(
-                            "Resumed interrupted download: %s", task.repo_id
-                        )
+                        logger.info("Resumed interrupted download: %s", task.repo_id)
                     elif status in (
                         DownloadStatus.FAILED,
                         DownloadStatus.CANCELLED,
@@ -1398,11 +1417,12 @@ class HFDownloader(_QueuePersistenceMixin):
                 timeout=_HF_API_TIMEOUT,
             )
 
-        (trending_models, trending_rejected), (popular_models, popular_rejected) = (
-            await asyncio.gather(
-                _list("trendingScore"),
-                _list("downloads"),
-            )
+        (
+            (trending_models, trending_rejected),
+            (popular_models, popular_rejected),
+        ) = await asyncio.gather(
+            _list("trendingScore"),
+            _list("downloads"),
         )
 
         tag_curated = model_format == "oqh"
@@ -1476,10 +1496,10 @@ class HFDownloader(_QueuePersistenceMixin):
         limit: int = 100,
         model_format: str = "mlx",
         # Filtering options
-        min_params: Optional[int] = None,
-        max_params: Optional[int] = None,
-        min_size: Optional[int] = None,
-        max_size: Optional[int] = None,
+        min_params: int | None = None,
+        max_params: int | None = None,
+        min_size: int | None = None,
+        max_size: int | None = None,
         # Sorting options
         sort_by_size: bool = False,
         sort_ascending: bool = False,
@@ -1605,6 +1625,57 @@ class HFDownloader(_QueuePersistenceMixin):
         }
 
     @staticmethod
+    async def _get_adapter_info(
+        repo_id: str,
+        endpoint: str | None,
+        token: str | None,
+        file_sizes: dict[str, int],
+    ) -> tuple[dict | None, str | None]:
+        from ..exceptions import AdapterError
+        from ..lora_adapter import (
+            ADAPTER_CONFIG_NAME,
+            ADAPTER_WEIGHTS_NAME,
+            parse_adapter_config,
+        )
+
+        filename = ADAPTER_CONFIG_NAME
+        if ADAPTER_WEIGHTS_NAME not in file_sizes:
+            if "adapter_model.bin" in file_sizes:
+                return None, (
+                    "The adapter ships adapter_model.bin, and oMLX never loads "
+                    f"pickled weights. Re-save it as {ADAPTER_WEIGHTS_NAME}."
+                )
+            return None, (
+                f"{ADAPTER_WEIGHTS_NAME} is missing. Choose a repo that includes it."
+            )
+        if file_sizes[filename] > _ADAPTER_CONFIG_MAX_BYTES:
+            return None, f"{filename} is larger than 1 MiB."
+
+        try:
+            config_path = await asyncio.wait_for(
+                asyncio.to_thread(
+                    hf_hub_download,
+                    repo_id=repo_id,
+                    filename=filename,
+                    endpoint=endpoint,
+                    token=token,
+                ),
+                timeout=_HF_API_TIMEOUT,
+            )
+            with Path(config_path).open("rb") as handle:
+                raw = handle.read(_ADAPTER_CONFIG_MAX_BYTES + 1)
+        except TimeoutError:
+            return None, f"Could not read {filename}: request timed out."
+        except (HfHubHTTPError, HubRequestError, httpx.RequestError, OSError) as error:
+            return None, f"Could not read {filename}: {error}"
+
+        try:
+            config = parse_adapter_config(raw)
+        except AdapterError as error:
+            return None, str(error)
+        return {"base_repo_id": config.base_ref, "rank": config.rank}, None
+
+    @staticmethod
     async def get_model_info(
         repo_id: str, local_dir: Path | None = None, token: str | None = None
     ) -> dict:
@@ -1636,8 +1707,14 @@ class HFDownloader(_QueuePersistenceMixin):
         )
         update_files = await asyncio.to_thread(_update_files, files, local_dir)
 
-        # Detect LoRA/adapter repos (adapter_config.json is peft standard)
-        is_adapter = any(f["name"] == "adapter_config.json" for f in files)
+        adapter = None
+        unsupported_reason = _unsupported_repo_reason(info)
+        if unsupported_reason is None:
+            file_sizes = {row["name"]: row["size"] for row in files}
+            if "adapter_config.json" in file_sizes:
+                adapter, unsupported_reason = await HFDownloader._get_adapter_info(
+                    repo_id, endpoint, token, file_sizes
+                )
 
         # Params from the dtype histogram (logical count). Size from current
         # revision blob bytes — U32 packed quants are not 4 bytes/param (#3401).
@@ -1681,7 +1758,7 @@ class HFDownloader(_QueuePersistenceMixin):
                 if card_text.startswith("---"):
                     end = card_text.find("---", 3)
                     if end != -1:
-                        card_text = card_text[end + 3:].strip()
+                        card_text = card_text[end + 3 :].strip()
                 model_card = card_text
         except Exception:
             pass  # README not available
@@ -1695,7 +1772,7 @@ class HFDownloader(_QueuePersistenceMixin):
             "layout": layout,
             "update_files": update_files,
             "download_all_size": download_all_size or 0,
-            "unsupported_reason": _unsupported_repo_reason(info),
+            "unsupported_reason": unsupported_reason,
             "tags": list(info.tags) if info.tags else [],
             "pipeline_tag": info.pipeline_tag or "",
             "params": params,
@@ -1708,13 +1785,13 @@ class HFDownloader(_QueuePersistenceMixin):
             "updated_at": (
                 info.last_modified.isoformat() if info.last_modified else ""
             ),
-            "is_adapter": is_adapter,
+            "adapter": adapter,
         }
 
     def __init__(
         self,
         model_dir: str,
-        on_complete: Optional[Callable] = None,
+        on_complete: Callable | None = None,
         tasks_file: str | Path | None = None,
     ):
         self._model_dir = Path(model_dir)
@@ -1833,9 +1910,7 @@ class HFDownloader(_QueuePersistenceMixin):
                 DownloadStatus.PENDING,
                 DownloadStatus.DOWNLOADING,
             ):
-                raise ValueError(
-                    f"Download for '{repo_id}' is already in progress"
-                )
+                raise ValueError(f"Download for '{repo_id}' is already in progress")
 
         task_id = str(uuid.uuid4())
         task = DownloadTask(task_id=task_id, repo_id=repo_id, files=files)
@@ -1904,9 +1979,10 @@ class HFDownloader(_QueuePersistenceMixin):
             task = self._tasks.get(task_id)
             if task is None or (self._model_dir / task.repo_id).resolve() != resolved:
                 continue
-            if files is not None and task.files is not None:
-                if not set(task.files) & set(files):
-                    continue
+            if (files is not None and task.files is not None) and (
+                not set(task.files) & set(files)
+            ):
+                continue
             await self.cancel_download(task_id)
             await asyncio.gather(active, return_exceptions=True)
 
@@ -1931,9 +2007,7 @@ class HFDownloader(_QueuePersistenceMixin):
         self._persist()
         return True
 
-    async def retry_download(
-        self, task_id: str, hf_token: str = ""
-    ) -> DownloadTask:
+    async def retry_download(self, task_id: str, hf_token: str = "") -> DownloadTask:
         """Retry a failed or cancelled download, resuming from existing files.
 
         Finalized shards are preserved on disk so snapshot_download will
@@ -1986,7 +2060,7 @@ class HFDownloader(_QueuePersistenceMixin):
         # resumes them.
         self._shutting_down = True
         # Cancel all progress polling tasks
-        for task_id, progress_task in list(self._progress_tasks.items()):
+        for _task_id, progress_task in list(self._progress_tasks.items()):
             if not progress_task.done():
                 progress_task.cancel()
         self._progress_tasks.clear()
@@ -2046,7 +2120,7 @@ class HFDownloader(_QueuePersistenceMixin):
                     await asyncio.to_thread(
                         self._cleanup_partial, task, orphans_only=True
                     )
-                except Exception as e:  # noqa: BLE001 - progress only
+                except Exception as e:
                     logger.warning(
                         f"Could not clean up partial files for {task.repo_id}: {e}"
                     )
@@ -2104,9 +2178,7 @@ class HFDownloader(_QueuePersistenceMixin):
                 except (_MissingFilesError, _UnsupportedRepoError):
                     raise
                 except Exception as e:
-                    logger.warning(
-                        f"Could not fetch repo info for {task.repo_id}: {e}"
-                    )
+                    logger.warning(f"Could not fetch repo info for {task.repo_id}: {e}")
 
                 dl_kwargs: dict = {
                     "repo_id": task.repo_id,
@@ -2141,7 +2213,7 @@ class HFDownloader(_QueuePersistenceMixin):
                         stale = await asyncio.to_thread(
                             _stale_local_files, target_dir, dry_result
                         )
-                    except Exception as e:  # noqa: BLE001 - progress only
+                    except Exception as e:
                         logger.debug(
                             "Could not find outdated files for %s: %s",
                             task.repo_id,
@@ -2154,9 +2226,7 @@ class HFDownloader(_QueuePersistenceMixin):
                         detail = "Estimated total size from Hub metadata."
                     else:
                         detail = "Progress estimation will be unavailable."
-                    logger.warning(
-                        f"Dry run failed for {task.repo_id}: {e}. {detail}"
-                    )
+                    logger.warning(f"Dry run failed for {task.repo_id}: {e}. {detail}")
 
                 wire_counter = _WireCounter()
                 self._progress_tasks[task_id] = asyncio.create_task(
@@ -2195,10 +2265,9 @@ class HFDownloader(_QueuePersistenceMixin):
 
                 if xet_error is not None:
                     if task_id in self._cancelled:
-                        raise _DownloadCancelled()
+                        raise _DownloadCancelledError()
                     logger.warning(
-                        "Xet download failed for %s: %s. "
-                        "Retrying once over HTTP.",
+                        "Xet download failed for %s: %s. Retrying once over HTTP.",
                         task.repo_id,
                         xet_error,
                     )
@@ -2236,7 +2305,7 @@ class HFDownloader(_QueuePersistenceMixin):
                                 f"Removed {len(removed)} file(s) no longer in "
                                 f"{task.repo_id}: {', '.join(removed)}"
                             )
-                    except Exception as e:  # noqa: BLE001 - the download succeeded
+                    except Exception as e:
                         logger.warning(
                             f"Could not remove old files for {task.repo_id}: {e}"
                         )
@@ -2263,11 +2332,9 @@ class HFDownloader(_QueuePersistenceMixin):
                     try:
                         await self._on_complete()
                     except Exception as e:
-                        logger.error(
-                            f"Error in download completion callback: {e}"
-                        )
+                        logger.error(f"Error in download completion callback: {e}")
 
-        except (_DownloadCancelled, asyncio.CancelledError):
+        except (_DownloadCancelledError, asyncio.CancelledError):
             if task.status not in (
                 DownloadStatus.CANCELLED,
                 DownloadStatus.FAILED,
@@ -2296,10 +2363,7 @@ class HFDownloader(_QueuePersistenceMixin):
             logger.error(f"Repository not found: {task.repo_id}")
         except Exception as e:
             # Do not clobber an earlier terminal error or a user cancellation.
-            if (
-                task_id not in self._cancelled
-                and task.status != DownloadStatus.FAILED
-            ):
+            if task_id not in self._cancelled and task.status != DownloadStatus.FAILED:
                 task.status = DownloadStatus.FAILED
                 task.error = str(e)
                 logger.error(f"Download failed for {task.repo_id}: {e}")
@@ -2496,9 +2560,7 @@ class HFDownloader(_QueuePersistenceMixin):
                     continue
 
                 timeout = (
-                    _STALL_TIMEOUT
-                    if observed_activity
-                    else _STARTUP_STALL_TIMEOUT
+                    _STALL_TIMEOUT if observed_activity else _STARTUP_STALL_TIMEOUT
                 )
                 if time.monotonic() - last_activity_at > timeout:
                     phase = "active" if observed_activity else "startup"
@@ -2539,10 +2601,8 @@ class HFDownloader(_QueuePersistenceMixin):
         try:
             for f in path.rglob("*"):
                 if f.is_file():
-                    try:
+                    with contextlib.suppress(OSError):
                         total += f.stat().st_size
-                    except OSError:
-                        pass
         except OSError:
             pass
         return total
@@ -2576,6 +2636,5 @@ class HFDownloader(_QueuePersistenceMixin):
                 logger.error(f"Failed to clean up {partial}: {e}")
         if partials:
             logger.info(
-                f"Cleaned up {len(partials)} in-progress file(s): "
-                f"{staging_dir}"
+                f"Cleaned up {len(partials)} in-progress file(s): {staging_dir}"
             )
