@@ -1374,7 +1374,7 @@
         </div>
 
         <!-- Sidebar Footer -->
-        <div class="p-2 border-t border-line flex-shrink-0">
+        <div class="p-2 border-t border-line space-y-0.5 flex-shrink-0">
             <button @click="showChatSettingsModal = true"
                 class="w-full flex items-center gap-1.5 px-2 py-1 text-xs text-fg-tertiary hover:bg-surface-muted rounded">
                 <i data-lucide="settings" class="w-3 h-3"></i>
@@ -1400,7 +1400,7 @@
             <i data-lucide="settings" class="w-5 h-5"></i>
         </button>
 
-        <button @click="toggleTemporaryChat()" :disabled="messages.length > 0"
+        <button @click="toggleTemporaryChat()" :disabled="messages.length > 0 || micSession?.chatId === currentChatId"
             class="absolute p-1.5 bg-surface hover:bg-surface-muted rounded-lg border border-line z-[100] shadow-sm disabled:cursor-not-allowed"
             :class="{ 'disabled:opacity-40': !isTemporaryChat() }"
             style="top: 1rem; right: 3.75rem; color: var(--text-primary);"
@@ -1496,7 +1496,7 @@
                                             <div class="flex flex-wrap gap-2 mb-2">
                                                 <template x-for="imgUrl in getImageUrls(msg.content)"
                                                     :key="imgUrl.substring(0, 50)">
-                                                    <img :src="imgUrl" @click="openImageModal(imgUrl)"
+                                                    <img :src="imgUrl" :alt="window.t('chat.image_preview')" @click="openImageModal(imgUrl)"
                                                         class="max-w-48 max-h-48 object-cover rounded-lg cursor-pointer">
                                                 </template>
                                             </div>
@@ -1618,9 +1618,9 @@
                                         x-html="renderMarkdown(msg._thinking)"></div>
                                 </div>
                             </template>
-                            <div x-show="msg.content" class="message-body markdown-content" data-math-pending="true"
+                            <div x-show="getTextContent(msg.content).trim()" class="message-body markdown-content" data-math-pending="true"
                                 :data-math-version="typeof msg.content === 'string' ? String(msg.content.length) : '0'"
-                                x-html="renderMarkdown(msg.content)"></div>
+                                x-html="renderMarkdown(getTextContent(msg.content))"></div>
                         </div>
                         </template>
 
@@ -1664,7 +1664,7 @@
                                             : window.t('chat.web_card.searched')"></span>
                                     <span x-show="msg._web?.query" class="truncate"
                                         style="color: var(--text-tertiary);"
-                                        x-text="'“' + msg._web.query + '”'"></span>
+                                        x-text="'“' + (msg._web?.query || '') + '”'"></span>
                                 </div>
                                 <div x-show="msg._web?.results?.length" class="mt-2 flex flex-col gap-1">
                                     <template x-for="(r, ri) in (msg._web?.results || [])" :key="ri">
@@ -1696,8 +1696,16 @@
                         <div class="max-w-3xl">
                             <div x-show="msg._images?.length" class="my-1 flex flex-wrap gap-2">
                                 <template x-for="(imgUrl, ii) in (msg._images || [])" :key="ii">
-                                    <img :src="imgUrl" @click="openImageModal(imgUrl)"
-                                        class="max-w-48 max-h-48 object-cover rounded-lg cursor-pointer">
+                                    <div>
+                                        <img :src="imgUrl" :alt="window.t('chat.image_preview')" @click="openImageModal(imgUrl)"
+                                            class="max-w-48 max-h-48 object-cover rounded-lg cursor-pointer">
+                                        <div class="flex gap-2 text-xs mt-1">
+                                            <a :href="imgUrl" download="image">{{ t('chat.image_download') }}</a>
+                                            <button type="button" @click="reuseToolImage(msg, ii)">{{ t('chat.image_reuse') }}</button>
+                                        </div>
+                                        <code class="block text-xs" style="overflow-wrap:anywhere"
+                                            x-text="imageReference(msg, ii)"></code>
+                                    </div>
                                 </template>
                             </div>
                             <div x-show="!msg._images?.length && msg._imagesStripped"
@@ -1706,6 +1714,28 @@
                                 x-text="window.t('chat.tool_images_stripped').replace('{count}', msg._imagesStripped)">
                             </div>
                         </div>
+                        </template>
+
+                        <template x-if="msg.role === 'tool' && msg._video">
+                            <div x-data="{ videoCard: { busy: false, error: '' } }"
+                                class="my-1 max-w-3xl rounded-xl border border-line bg-surface-muted px-3.5 py-2.5 text-xs">
+                                <div class="font-medium">{{ t('chat.video.job') }}</div>
+                                <div aria-live="polite">
+                                    <span x-text="window.t('chat.video.' + msg._video.status)"></span>
+                                    <span x-show="msg._video.status === 'in_progress'"
+                                        x-text="msg._video.progress + '%'"></span>
+                                    <div x-show="msg._video.error" x-text="msg._video.error"></div>
+                                </div>
+                                <div class="mt-1 flex gap-2">
+                                    <button type="button" x-show="['queued', 'in_progress'].includes(msg._video.status)"
+                                        :disabled="videoCard.busy" @click="runVideoCardAction(msg, 'refresh', videoCard)"
+                                        class="underline">{{ t('chat.video.refresh') }}</button>
+                                    <button type="button" x-show="msg._video.status === 'completed'"
+                                        :disabled="videoCard.busy" @click="runVideoCardAction(msg, 'download', videoCard)"
+                                        class="underline">{{ t('chat.video.download') }}</button>
+                                </div>
+                                <div role="alert" x-text="videoCard.error" style="color: var(--text-danger);"></div>
+                            </div>
                         </template>
 
                         <!-- Assistant Message -->
@@ -1839,7 +1869,7 @@
                             </template>
                             <div class="message-body markdown-content" data-math-pending="true"
                                 :data-math-version="typeof msg.content === 'string' ? String(msg.content.length) : '0'"
-                                x-html="renderMarkdown(msg.content)"></div>
+                                x-html="renderMarkdown(getTextContent(msg.content))"></div>
                         </div>
                         </template>
                     </div>
@@ -2080,7 +2110,7 @@
                             </button>
                             <div x-show="open" x-transition.opacity x-cloak class="composer-popover left-0 p-1.5"
                                 style="--popover-w: 15rem;">
-                                <button x-show="hasVisionSupport()" class="composer-menu-item"
+                                <button x-show="!hasAsrSupport()" class="composer-menu-item"
                                     @click="open = false; $refs.imageInput.click()"
                                     :disabled="isCurrentChatStreaming() || imageLimitReached()">
                                     <i data-lucide="image" class="w-4 h-4" style="color: var(--text-tertiary);"></i>
@@ -2098,7 +2128,7 @@
                                     <i data-lucide="audio-lines" class="w-4 h-4" style="color: var(--text-tertiary);"></i>
                                     <span>{{ t('chat.upload_audio') }}</span>
                                 </button>
-                                <div x-show="!hasAsrSupport() && (hasVisionSupport() || hasDocumentSupport())"
+                                <div x-show="!hasAsrSupport()"
                                     class="my-1 border-t border-line"></div>
                                 <button x-show="!hasAsrSupport()" class="composer-menu-item" @click="toggleWebSearch()"
                                     :title="window.t(chatSettings.webSearchEnabled ? 'chat.web_search_on' : 'chat.web_search_off')">
@@ -2805,11 +2835,18 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ static('js/chat-image-tools.js') }}"></script>
+<script src="{{ static('js/chat-video-tools.js') }}"></script>
+<script src="{{ static('js/chat-history.js') }}"></script>
 <script>
     // Configure marked.js
     marked.use({
         breaks: true,
-        gfm: true
+        gfm: true,
+        renderer: {
+            image: ChatImageTools.renderReference,
+            link: ChatImageTools.renderReference,
+        },
     });
 
     if (typeof markedHighlight !== 'undefined') {
@@ -2824,7 +2861,6 @@
 
     const CHAT_UNTITLED_I18N_KEY = 'chat.untitled_title';
     const MAX_CHAT_HISTORY_SIZE = 100;
-    const CHAT_HISTORY_STORAGE_KEY = 'omlx_chat_history';
     const API_KEY_STORAGE_KEY = 'omlx_chat_api_key';
     const THEME_STORAGE_KEY = 'omlx-chat-theme';
     const ALLOW_SVG_STORAGE_KEY = 'omlx-chat-allow-svg';
@@ -2893,6 +2929,13 @@
             currentChatId: null,
             chatHistory: [],
             chatHistoryPending: true,
+            historyStore: null,
+            historyLoading: null,
+            historyDirty: new Map(),
+            historyWriteVersion: 0,
+            pendingHistoryRemovals: new Set(),
+            historyDeleted: new Set(),
+            historyErrorShown: false,
             _thinkingDomSeq: 0,
             _adminModelsList: null,
             _adminModelsListPromise: null,
@@ -2955,7 +2998,10 @@
             },
 
             // VLM Detection State
-            modelTypeMap: {},            // { modelId: "llm"|"vlm"|"embedding"|"reranker" }
+            modelTypeMap: {},            // { modelId: "llm"|"vlm"|"embedding"|"reranker"|"image" }
+            videoDiscoveryPossible: false,
+            modelEngineTypeMap: {},      // { modelId: "llm"|"vlm"|"embedding"|"reranker"|"image" }
+            modelToolSupportMap: {},
             aliasToGateway: {},          // { aliasName: gatewayId } maps alias to directory name
 
             // Session Prompt
@@ -2976,6 +3022,7 @@
 
             // MODEL SETTINGS Section State (shared prompt profiles from PROFILE tab)
             TOOL_TIMEOUT_MS: 30000,      // Per-tool execution timeout (ms)
+            IMAGE_TOOL_TIMEOUT_MS: 600000,
 
             // MCP tools & prefill polling
             mcpTools: [],                // OpenAI-format tool definitions loaded from /v1/mcp/tools
@@ -3271,7 +3318,7 @@
                     speculativeDraftModel: snap.speculativeDraftModel,
                     modelSettingsByModel: this.cloneData(session.modelSettingsByModel || {}),
                 };
-                this.saveChatHistory();
+                this.saveChatHistory([chatId]);
             },
 
             emptyStats() {
@@ -3552,8 +3599,11 @@
                 // Tool-round turns and web tool cards are _ui:false for the
                 // API/variant machinery but still render, following their
                 // segment's final assistant variant.
-                if (msg._toolRound
-                    || (msg.role === 'tool' && (msg._web || msg._images || msg._imagesStripped))) {
+                if (msg.role === 'assistant' && msg._toolRound) {
+                    return (this.getTextContent(msg.content).trim().length > 0
+                        || this.hasVisibleThinking(msg._thinking)) && this.isToolFlowVisible(index);
+                }
+                if (msg.role === 'tool' && (msg._web || msg._images || msg._imagesStripped || msg._video)) {
                     return this.isToolFlowVisible(index);
                 }
                 if (msg._ui === false) return false;
@@ -3938,7 +3988,10 @@
                 const out = this.getApiTurnMessages(messages, excludeVariantsAtUserIndex, regenChainId)
                     .filter(msg => ['user', 'assistant', 'tool', 'system'].includes(msg.role))
                     .map(msg => {
-                        const m = { role: msg.role, content: this.buildContentForApi(msg.content) };
+                        const content = opts.chatId
+                            ? ChatImageTools.project(msg, opts.chatId, opts.vision)
+                            : msg.content;
+                        const m = { role: msg.role, content: this.buildContentForApi(content) };
                         if (this.hasVisibleThinking(msg.reasoning_content)) {
                             m.reasoning_content = msg.reasoning_content;
                         }
@@ -3972,6 +4025,8 @@
                         variantUserIndex,
                         excludeVariantsAtUserIndex,
                         regenChainId,
+                        chatId: context.chatId,
+                        vision: this.modelTypeMap[this.resolveGatewayModelId(model)] === 'vlm',
                     }),
                     stream: true,
                     stream_options: { include_usage: true },
@@ -3981,7 +4036,7 @@
                     // mutating the session's saved settings.
                     ...(context._generationOverride || {}),
                     ...(() => {
-                        const tools = this.activeTools();
+                        const tools = this.activeTools(model, context._videoModels);
                         return tools.length > 0 ? { tools } : {};
                     })(),
                 };
@@ -4312,15 +4367,9 @@
                 }
             },
 
-            stopAllStreams() {
-                Object.values(this.streamSessions).forEach((stream) => {
-                    this.cancelStreamTransport(stream);
-                    this.resetStreamSession(stream);
-                });
-            },
-
             async init() {
 
+        this.loadChatHistory();
         this.loadPromptProfiles();
         this.resetProfileParamsDraft();
         this.$watch('activePromptProfile', () => this.resetProfileParamsDraft());
@@ -4409,22 +4458,43 @@
 
             // ===== VLM Detection =====
 
-            async fetchModelTypes() {
+            async fetchModelTypes(signal) {
         try {
             const resp = await fetch('/v1/models/status', {
+                signal,
                 headers: { 'Authorization': `Bearer ${this.getApiKey()}` }
             });
             if (!resp.ok) return;
             const data = await resp.json();
             const map = {};
+            const engineMap = {};
+            const toolSupportMap = {};
             const rtMap = {};
             for (const m of (data.models || [])) {
-                map[m.id] = m.model_type || 'llm';
-                rtMap[m.id] = Boolean(m.realtime_stt);
+                if (m.id) {
+                    map[m.id] = m.model_type || 'llm';
+                    engineMap[m.id] = m.engine_type || '';
+                    toolSupportMap[m.id] = m.supports_tool_calling !== false;
+                    rtMap[m.id] = Boolean(m.realtime_stt);
+                }
+            }
+            for (const m of (data.models || [])) {
+                if (m.model_alias && map[m.model_alias] === undefined) {
+                    map[m.model_alias] = m.model_type || 'llm';
+                    engineMap[m.model_alias] = m.engine_type || '';
+                    toolSupportMap[m.model_alias] = m.supports_tool_calling !== false;
+                    rtMap[m.model_alias] = Boolean(m.realtime_stt);
+                } else if (m.model_alias) {
+                    console.warn(`Ignoring model alias '${m.model_alias}' because it conflicts with another model id`);
+                }
             }
             this.modelTypeMap = map;
+            this.modelEngineTypeMap = engineMap;
+            this.modelToolSupportMap = toolSupportMap;
             this.realtimeSttMap = rtMap;
             this._mirrorAliasModelTypes();
+            this.videoDiscoveryPossible = ChatVideoTools.canDiscover(data);
+            return data;
         } catch (e) {
             // Model status endpoint unavailable
         }
@@ -4435,6 +4505,10 @@
             const t = this.modelTypeMap[gatewayId];
             if (t && !this.modelTypeMap[alias]) {
                 this.modelTypeMap[alias] = t;
+            }
+            const e = this.modelEngineTypeMap[gatewayId];
+            if (e && !this.modelEngineTypeMap[alias]) {
+                this.modelEngineTypeMap[alias] = e;
             }
             if (this.realtimeSttMap[gatewayId] && !(alias in this.realtimeSttMap)) {
                 this.realtimeSttMap[alias] = true;
@@ -4642,16 +4716,113 @@
         return null;
     },
 
-    // Tools advertised on the next request. With the toggle on, built-in
-    // web tools win name collisions against MCP tools so the model never
-    // sees duplicate definitions.
-    activeTools() {
-        if (!this.webSearchToolsActive()) return this.mcpTools;
-        const builtinNames = new Set(Object.keys(this.BUILTIN_WEB_TOOL_ROUTES));
+    activeTools(model = this.currentModel, videoModels = []) {
+        const supportsTools = this.modelToolSupportMap[this.resolveGatewayModelId(model)] !== false;
+        const builtins = [
+            ...(supportsTools ? ChatImageTools.definitions() : []),
+            ...(supportsTools && videoModels.length ? ChatVideoTools.definitions() : []),
+            ...(this.webSearchToolsActive() ? this.builtinWebTools() : []),
+        ];
+        const builtinNames = new Set(builtins.map(t => t.function.name));
         return [
-            ...this.builtinWebTools(),
+            ...builtins,
             ...this.mcpTools.filter(t => !builtinNames.has(t.function?.name)),
         ];
+    },
+
+    imageReference(msg, slot) {
+        return ChatImageTools.reference(this.currentChatId, msg.id, 'tool', slot);
+    },
+
+    reuseToolImage(msg, slot) {
+        const ref = this.imageReference(msg, slot);
+        this.inputMessage += `${this.inputMessage ? ' ' : ''}${ref}`;
+        this.$refs.messageInput?.focus();
+    },
+
+    async runVideoCardAction(msg, action, card) {
+        if (card.busy) return;
+        const chatId = this.currentChatId;
+        const headers = { 'Authorization': `Bearer ${this.getApiKey()}` };
+        const job = msg._video;
+        card.busy = true;
+        card.error = '';
+        try {
+            if (action === 'download') {
+                await ChatVideoTools.download(job.id, headers);
+                return;
+            }
+            const updated = await ChatVideoTools.refresh(job.id, headers);
+            if (this.currentChatId !== chatId || this.isPendingHistoryRemoval(chatId)
+                || this.historyDeleted.has(chatId) || !this.messages.includes(msg)
+                || msg._video !== job) return;
+            msg._video = updated;
+            msg.content = JSON.stringify(updated);
+            this.saveCurrentChat(chatId);
+        } catch (error) {
+            const key = action === 'download' ? 'chat.video.download_error' : 'chat.video.refresh_error';
+            card.error = `${window.t(key)} ${error.message}`;
+        } finally {
+            card.busy = false;
+        }
+    },
+
+    async executeChatTool(tc, scope) {
+        const toolName = tc.function.name;
+        const imageTool = ChatImageTools.owns(toolName);
+        const videoTool = scope.videoModels?.length > 0 && ChatVideoTools.owns(toolName);
+        const timeoutMs = imageTool && toolName !== 'list_image_models'
+            ? this.IMAGE_TOOL_TIMEOUT_MS : this.TOOL_TIMEOUT_MS;
+        const deadline = new AbortController();
+        const timer = setTimeout(() => deadline.abort(new DOMException(
+            `Tool timed out after ${timeoutMs / 1000}s`, 'TimeoutError'
+        )), timeoutMs);
+        const { signal, dispose } = this.combineAbortSignals([scope.signal, deadline.signal]);
+        const started = Date.now();
+        const headers = { 'Authorization': `Bearer ${this.getApiKey()}` };
+        let args = {};
+        let webRoute = null;
+        try {
+            signal.throwIfAborted();
+            try {
+                args = JSON.parse(tc.function.arguments || '{}');
+            } catch (error) {
+                if (imageTool) throw new Error('Invalid image tool arguments JSON');
+                if (videoTool) throw new Error('Invalid video tool arguments JSON');
+            }
+            let result;
+            if (imageTool) {
+                result = await ChatImageTools.execute(toolName, args, { ...scope, headers, signal });
+            } else if (videoTool) {
+                result = await ChatVideoTools.execute(toolName, args, { ...scope, headers, signal });
+            } else {
+                webRoute = this.builtinWebRoute(toolName);
+                const response = await fetch(webRoute || '/v1/mcp/execute', {
+                    method: 'POST',
+                    headers: { ...headers, 'Content-Type': 'application/json' },
+                    body: JSON.stringify(webRoute ? args : { tool_name: toolName, arguments: args }),
+                    signal,
+                });
+                if (!response.ok) throw new Error(`HTTP ${response.status}`);
+                const data = await response.json();
+                result = webRoute
+                    ? { content: JSON.stringify(data), images: [], web: this.buildWebCard(toolName, args, data) }
+                    : this.splitToolContent(data.content ?? data);
+            }
+            signal.throwIfAborted();
+            return { ...result, error: false, toolName, elapsed: ((Date.now() - started) / 1000).toFixed(2) };
+        } catch (error) {
+            const reason = deadline.signal.aborted && !scope.signal.aborted
+                ? `Tool timed out after ${timeoutMs / 1000}s` : error.message;
+            const content = `Error: ${toolName}: ${reason}`;
+            return {
+                content, error: true, toolName, elapsed: ((Date.now() - started) / 1000).toFixed(2),
+                web: webRoute ? this.buildWebCard(toolName, args, { ok: false, error: { message: content } }) : null,
+            };
+        } finally {
+            clearTimeout(timer);
+            dispose();
+        }
     },
 
     // ===== Engine Status =====
@@ -4771,7 +4942,7 @@
         Array.from(files).forEach(file => {
             if (this.hasAsrSupport()) {
                 if (this.isSupportedAudioFile(file)) this.loadAudioFile(file);
-            } else if (this.hasVisionSupport() && file.type.startsWith('image/')) {
+            } else if (file.type.startsWith('image/')) {
                 this.loadImageFile(file);
             } else if (this.hasDocumentSupport() && this.isSupportedDocumentFile(file)) {
                 this.loadDocumentFile(file);
@@ -4939,7 +5110,7 @@
     },
 
     handlePaste(event) {
-        if (!this.hasVisionSupport()) return;
+        if (this.hasAsrSupport()) return;
         const items = event.clipboardData?.items;
         if (!items) return;
 
@@ -5060,7 +5231,6 @@
     },
 
     async downloadChats() {
-        // localStorage can hold an older snapshot after a quota failure.
         const chats = this.chatHistory || [];
         if (!chats.length) {
             alert(window.t('chat.no_chats_to_export'));
@@ -5078,7 +5248,7 @@
             document.body.removeChild(a);
             URL.revokeObjectURL(url);
         } catch (e) {
-            console.error('Failed to download chats:', e);
+            this.reportHistoryError(e);
         }
     },
 
@@ -5087,19 +5257,20 @@
         // Reset so selecting the same file again re-fires the change event
         event.target.value = '';
         if (!file) return;
+        const historyGeneration = this.historyStore?.generation;
         const reader = new FileReader();
-        reader.onload = (e) => {
+        reader.onload = async (e) => {
             let imported;
             try {
-                imported = JSON.parse(e.target.result);
+                imported = ChatHistory.parseArchive(JSON.parse(e.target.result));
+                await this.loadChatHistory();
+                if (this.chatHistoryPending) return;
             } catch {
                 alert(window.t('chat.error.import_invalid'));
                 return;
             }
-            const valid = Array.isArray(imported)
-                ? imported.filter(c => c && typeof c.id === 'string' && c.id && Array.isArray(c.messages))
-                : [];
-            if (!valid.length) {
+            if (historyGeneration !== this.historyStore?.generation) return;
+            if (!imported.length) {
                 alert(window.t('chat.error.import_invalid'));
                 return;
             }
@@ -5108,8 +5279,15 @@
                 return Number.isNaN(t) ? 0 : t;
             };
             const byId = new Map(this.chatHistory.map(c => [c.id, c]));
+            const previous = new Map(byId);
             const changed = new Set();
-            for (const entry of valid) {
+            for (const entry of imported) {
+                if (this.isPendingHistoryRemoval(entry.id)) continue;
+                if (this.historyDeleted.has(entry.id) || this.historyStore?.deleted.has(entry.id)) {
+                    const oldId = entry.id;
+                    entry.id = 'chat_' + ChatHistory.newId();
+                    ChatImageTools.rebaseReferences(entry.messages, oldId, entry.id);
+                }
                 const existing = byId.get(entry.id);
                 if (existing) {
                     // Never overwrite the open or streaming chat; its live state is the truth
@@ -5121,10 +5299,26 @@
                 changed.add(entry.id);
             }
             this.chatHistory = [...byId.values()]
-                .sort((a, b) => ts(b) - ts(a))
-                .slice(0, MAX_CHAT_HISTORY_SIZE);
-            this.saveChatHistory();
-            alert(window.t('chat.import_success').replace('{count}', changed.size));
+                .sort((a, b) => ts(b) - ts(a));
+            const results = await this.saveChatHistory(changed, { replace: true });
+            if (historyGeneration !== this.historyStore?.generation) return;
+            let failed = false;
+            let count = 0;
+            for (const id of changed) {
+                if (this.historyDeleted.has(id)) continue;
+                const result = results.get(id);
+                if (result?.kind === 'saved') count++;
+                else if (result?.kind === 'failed') failed = true;
+                else if (result?.kind === 'skipped'
+                    && this.historyDirty.get(id)?.version === result.version
+                    && !this.isPendingHistoryRemoval(id)) {
+                    const prior = previous.get(id);
+                    this.chatHistory = this.chatHistory.flatMap(entry =>
+                        entry.id === id ? (prior ? [prior] : []) : [entry]);
+                    this.historyDirty.delete(id);
+                }
+            }
+            if (!failed) alert(window.t('chat.import_success').replace('{count}', count));
         };
         reader.onerror = () => alert(window.t('chat.error.import_invalid'));
         reader.readAsText(file);
@@ -5281,8 +5475,11 @@
             this.availableModels = this.dedupeAvailableModels(
                 allModels.filter(m => {
                     const gatewayId = this.aliasToGateway[m.id] || m.id;
-                    const t = (this.modelTypeMap[gatewayId] || '').toLowerCase();
-                    return t !== 'audio_tts' && t !== 'audio_sts' && t !== 'embedding' && t !== 'reranker' && t !== 'decision';
+                    const t = (this.modelTypeMap[gatewayId] || this.modelTypeMap[m.id] || m.model_type || '').toLowerCase();
+                    const e = (this.modelEngineTypeMap[gatewayId] || this.modelEngineTypeMap[m.id] || '').toLowerCase();
+                    return t !== 'audio_tts' && t !== 'audio_sts' && t !== 'embedding'
+                        && t !== 'reranker' && t !== 'decision' && t !== 'image' && e !== 'image'
+                        && t !== 'video' && e !== 'video' && m.model_type !== 'video';
                 }).map(m => ({
                     id: this.aliasToGateway[m.id] || m.id, // gateway id for API calls
                     name: m.id, // original name (alias or directory name) for display
@@ -5292,6 +5489,7 @@
                 }))
             );
 
+
             // Get default model from health endpoint
             let defaultModel = null;
             if (healthResponse.ok) {
@@ -5300,6 +5498,7 @@
             }
 
             this.reconcileCurrentModelAfterLoad(defaultModel);
+            await this.saveChatHistory(this.normalizeChatHistory());
         } catch (error) {
             console.error('Error loading models:', error);
         }
@@ -5704,9 +5903,34 @@
         if (session) session.systemPrompt = '';
     },
 
+    isAvailableModel(modelId) {
+        return this.isModelAvailableOnServer(modelId);
+    },
+
+    fallbackModel(defaultModel = null) {
+        const gatewayDefault = this.resolveGatewayModelId(defaultModel);
+        if (this.isAvailableModel(gatewayDefault)) {
+            return gatewayDefault;
+        }
+        return this.availableModels[0]?.id || null;
+    },
+
+    ensureValidCurrentModel(defaultModel = null) {
+        if (!this.isAvailableModel(this.currentModel)) {
+            this.currentModel = this.fallbackModel(defaultModel);
+        } else {
+            this.currentModel = this.resolveGatewayModelId(this.currentModel);
+        }
+    },
+
     async selectModel(modelId) {
-        const session = this.getChatSession(this.currentChatId, true);
         const gatewayId = this.resolveGatewayModelId(modelId);
+        if (!this.isAvailableModel(gatewayId)) {
+            this.ensureValidCurrentModel();
+            return;
+        }
+
+        const session = this.getChatSession(this.currentChatId, true);
         try {
             if (session?.model && session.model !== gatewayId) {
                 this.syncSessionModelSettingsFromUi(session);
@@ -5741,79 +5965,175 @@
         }
     },
 
-    loadChatHistory() {
-        // init() awaits the model list first, so a chat can start before this runs.
-        const early = this.chatHistoryPending ? this.chatHistory.splice(0) : [];
-        this.chatHistoryPending = false;
-        const history = localStorage.getItem(CHAT_HISTORY_STORAGE_KEY);
-        if (history) {
-            try {
-                this.chatHistory = JSON.parse(history);
-                this.sortChatHistory();
-                let migrated = false;
-                for (const chat of this.chatHistory) {
-                    if (chat.title && /^chat\.untitled/.test(String(chat.title))) {
-                        chat.title = this.untitledChatTitle();
-                        migrated = true;
-                    }
-                    const gatewayId = this.resolveGatewayModelId(chat.model);
-                    if (gatewayId && gatewayId !== chat.model) {
-                        if (
-                            chat.modelSettingsByModel?.[chat.model]
-                            && !chat.modelSettingsByModel[gatewayId]
-                        ) {
-                            chat.modelSettingsByModel[gatewayId] =
-                                chat.modelSettingsByModel[chat.model];
-                        }
-                        chat.model = gatewayId;
-                        migrated = true;
-                    }
-                }
-                if (migrated) {
-                    this.saveChatHistory();
-                }
-            } catch (e) {
-                this.chatHistory = [];
-            }
-        }
-        const ids = new Set(this.chatHistory.map(c => c.id));
-        const unsaved = early.filter(c => !ids.has(c.id));
-        if (unsaved.length) {
-            this.chatHistory.unshift(...unsaved);
-            this.sortChatHistory();
-            this.saveChatHistory();
+    reportHistoryError(error) {
+        console.error('Chat history storage failed:', error);
+        if (!this.historyErrorShown) {
+            this.historyErrorShown = true;
+            alert(window.t('chat.error.history_storage'));
         }
     },
 
-    saveChatHistory() {
-        // Writing before the history is loaded would replace it.
-        if (this.chatHistoryPending) return;
-        const key = CHAT_HISTORY_STORAGE_KEY;
-        // Trim only the stored copy; the sidebar and export keep every chat.
-        const toStore = this.chatHistory.slice();
-        const persist = () => localStorage.setItem(key, JSON.stringify(toStore));
-        try {
-            persist();
-        } catch (e) {
-            if (e?.name !== 'QuotaExceededError' && !/quota/i.test(String(e?.message || ''))) {
-                console.error('Failed to save chat history:', e);
-                return;
-            }
-            while (toStore.length > 1) {
-                toStore.pop();
-                try {
-                    persist();
-                    console.warn('Chat history trimmed to fit localStorage quota');
-                    return;
-                } catch (retryErr) {
-                    if (retryErr?.name !== 'QuotaExceededError' && !/quota/i.test(String(retryErr?.message || ''))) {
-                        console.error('Failed to save trimmed chat history:', retryErr);
-                        return;
-                    }
+    normalizeChatHistory() {
+        const changed = [];
+        for (const chat of this.chatHistory) {
+            let normalized = false;
+            if (chat.title && /^chat\.untitled/.test(String(chat.title))) {
+                const title = this.untitledChatTitle();
+                if (title !== chat.title) {
+                    chat.title = title;
+                    normalized = true;
                 }
             }
-            console.error('Chat history too large for localStorage even after trimming');
+            const gatewayId = this.resolveGatewayModelId(chat.model);
+            if (gatewayId && gatewayId !== chat.model) {
+                if (
+                    chat.modelSettingsByModel?.[chat.model]
+                    && !chat.modelSettingsByModel[gatewayId]
+                ) {
+                    chat.modelSettingsByModel[gatewayId] =
+                        chat.modelSettingsByModel[chat.model];
+                }
+                chat.model = gatewayId;
+                normalized = true;
+            }
+            if (normalized) changed.push(chat.id);
         }
+        return changed;
+    },
+
+    loadChatHistory() {
+        if (this.historyLoading) return this.historyLoading;
+        if (!this.chatHistoryPending) return Promise.resolve();
+        this.historyStore = new ChatHistory.Store({
+            onError: error => this.reportHistoryError(error), limit: MAX_CHAT_HISTORY_SIZE,
+        });
+        const generation = this.historyStore.generation;
+        this.historyLoading = (async () => {
+            try {
+                const restored = await this.historyStore.load();
+                const loaded = generation === this.historyStore.generation ? restored : [];
+                const early = new Map(this.chatHistory.map(chat => [chat.id, chat]));
+                this.chatHistory = loaded.filter(chat =>
+                    !early.has(chat.id) && !this.historyDeleted.has(chat.id));
+                this.chatHistory.push(...early.values());
+                this.sortChatHistory();
+                const changed = this.normalizeChatHistory();
+                this.chatHistoryPending = false;
+                await this.saveChatHistory(changed);
+                if (navigator.storage?.persist) {
+                    navigator.storage.persist().catch(error => console.warn('Persistent browser storage was not granted:', error));
+                }
+            } catch (error) {
+                this.reportHistoryError(error);
+            } finally {
+                this.historyLoading = null;
+            }
+        })();
+        return this.historyLoading;
+    },
+
+    activeHistoryChatIds() {
+        const protectedIds = new Set(this.historyDirty.keys());
+        if (this.currentChatId) protectedIds.add(this.currentChatId);
+        for (const id of Object.keys(this.chatSessions)) {
+            if (this.isChatStreaming(id) || this.micSession?.chatId === id) protectedIds.add(id);
+        }
+        return [...protectedIds];
+    },
+
+    async saveChatHistory(changedIds = [], options = {}) {
+        for (const id of changedIds) {
+            if (this.historyDeleted.has(id) || this.historyStore?.deleted.has(id)) continue;
+            const entry = this.historyDirty.get(id) || { flight: null };
+            entry.version = ++this.historyWriteVersion;
+            entry.mode = options.replace ? 'replace' : 'save';
+            this.historyDirty.set(id, entry);
+        }
+        if (this.chatHistoryPending) {
+            if (!this.historyLoading) await this.loadChatHistory();
+            return new Map();
+        }
+        const writes = [];
+        for (const [id, entry] of this.historyDirty) {
+            if (this.historyDeleted.has(id) || this.historyStore?.deleted.has(id)) {
+                this.historyDirty.delete(id);
+                continue;
+            }
+            if (this.isPendingHistoryRemoval(id)) continue;
+            if (!entry.flight) {
+                const flight = {};
+                entry.flight = flight;
+                flight.done = (async () => {
+                    try {
+                        while (this.historyDirty.get(id) === entry
+                            && !this.isPendingHistoryRemoval(id)
+                            && !this.historyDeleted.has(id) && !this.historyStore?.deleted.has(id)) {
+                            const version = entry.version;
+                            flight.version = version;
+                            const chat = this.chatHistory.find(chat => chat.id === id);
+                            if (!chat) return { kind: 'skipped', version };
+                            let evicted;
+                            try {
+                                evicted = await this.historyStore.save(chat, {
+                                    replace: entry.mode === 'replace',
+                                    protectedIds: () => this.activeHistoryChatIds(),
+                                });
+                            } catch (error) {
+                                this.reportHistoryError(error);
+                                return { kind: 'failed', error, version };
+                            }
+                            if (evicted === false) return { kind: 'skipped', version };
+                            const removed = new Set(evicted);
+                            for (const evictedId of removed) {
+                                this.historyDeleted.add(evictedId);
+                                this.historyDirty.delete(evictedId);
+                            }
+                            if (removed.size) {
+                                this.chatHistory = this.chatHistory.filter(chat => !removed.has(chat.id));
+                            }
+                            if (this.historyDirty.get(id) !== entry || entry.version === version) {
+                                if (this.historyDirty.get(id) === entry) this.historyDirty.delete(id);
+                                return { kind: 'saved', evictedIds: evicted, version };
+                            }
+                        }
+                        return { kind: 'skipped', version: entry.version };
+                    } finally {
+                        entry.flight = null;
+                    }
+                })();
+                writes.push(flight.done.then(result => [id, result]));
+            } else {
+                writes.push(entry.flight.done.then(result => [id, result]));
+            }
+        }
+        return new Map(await Promise.all(writes));
+    },
+
+    beginHistoryRemoval(ids) {
+        const removal = { ids: new Set(ids) };
+        this.pendingHistoryRemovals.add(removal);
+        return removal;
+    },
+
+    isPendingHistoryRemoval(chatId) {
+        for (const removal of this.pendingHistoryRemovals) {
+            if (removal.ids.has(chatId)) return true;
+        }
+        return false;
+    },
+
+    async finishHistoryRemoval(removal, committed) {
+        if (committed) {
+            for (const id of removal.ids) {
+                this.historyDeleted.add(id);
+                this.historyDirty.delete(id);
+                delete this.chatSessions[id];
+                delete this.streamSessions[id];
+            }
+            this.chatHistory = this.chatHistory.filter(chat => !removal.ids.has(chat.id));
+        }
+        this.pendingHistoryRemovals.delete(removal);
+        if (!committed) await this.saveChatHistory();
     },
 
     isTemporaryChat(chatId = this.currentChatId) {
@@ -5825,6 +6145,8 @@
     // save out of history; resetStreamSession() drops it when that ends.
     discardTemporaryChat(chatId) {
         if (!this.isTemporaryChat(chatId)) return false;
+        this.historyDeleted.add(chatId);
+        this.historyDirty.delete(chatId);
         const stream = this.getStreamSession(chatId, false);
         const busy = stream?.isStreaming || this.micSession?.chatId === chatId;
         this.cancelStreamTransport(stream);
@@ -5837,7 +6159,7 @@
     // Only an empty chat can switch; once it has messages it stays as it is.
     // A renamed or pinned chat keeps its entry and gets a new temporary chat.
     async toggleTemporaryChat() {
-        if (this.messages.length > 0) return;
+        if (this.messages.length > 0 || this.micSession?.chatId === this.currentChatId) return;
         const saved = this.chatHistory.find(c => c.id === this.currentChatId);
         if (!this.currentChatId || saved?.manualTitle || saved?.pinned) {
             const draft = this.inputMessage;
@@ -5849,8 +6171,13 @@
         session.temporary = !session.temporary;
         if (session.temporary) {
             this.chatHistory = this.chatHistory.filter(c => c.id !== this.currentChatId);
-            this.saveChatHistory();
+            this.historyDirty.delete(this.currentChatId);
+            await this.historyStore?.delete(this.currentChatId).catch(error => this.reportHistoryError(error));
         } else {
+            const oldId = this.currentChatId;
+            this.currentChatId = 'chat_' + ChatHistory.newId();
+            this.chatSessions[this.currentChatId] = session;
+            delete this.chatSessions[oldId];
             this.saveCurrentChat(this.currentChatId);
         }
     },
@@ -5875,7 +6202,7 @@
             }
         }
 
-        const chatId = 'chat_' + Date.now();
+        const chatId = 'chat_' + ChatHistory.newId();
         const sysDefault = this.promptProfiles.find(p => p.name === 'System Default');
         const systemPrompt = preserveDraft
             ? draftSystemPrompt
@@ -6003,22 +6330,12 @@
         this.sidebarOpen = window.innerWidth >= 768;
     },
 
-    // Payloads too large for localStorage: base64 uploads inside content
-    // arrays, and images an MCP tool returned (~1MB each as a data URL). The
-    // image count survives so a reloaded chat can say one was there.
     messageForStorage(msg) {
-        let out = msg;
-        if (out._images?.length) {
-            const { _images, ...rest } = out;
-            out = { ...rest, _imagesStripped: _images.length };
-        }
+        const out = this.cloneData(msg);
         if (!Array.isArray(out.content)) return out;
         return {
             ...out,
             content: out.content.map(part => {
-                if (part.type === 'image_url') {
-                    return { type: 'image_url', image_url: { url: '' } };
-                }
                 if (part.type === 'file') {
                     return {
                         type: 'file',
@@ -6043,7 +6360,8 @@
     ) {
         const session = this.getChatSession(chatId, false);
         const messagesToSave = messages ?? session?.messages ?? (chatId === this.currentChatId ? this.messages : []);
-        if (!chatId) return;
+        if (!chatId || this.historyDeleted.has(chatId)
+            || (!session?.temporary && this.historyStore?.deleted.has(chatId))) return;
 
         const existingIndex = this.chatHistory.findIndex(c => c.id === chatId);
         const existingChat = existingIndex >= 0 ? this.chatHistory[existingIndex] : null;
@@ -6106,9 +6424,7 @@
         }
 
         this.sortChatHistory();
-        // Keep only last MAX_CHAT_HISTORY_SIZE chats
-        this.chatHistory = this.chatHistory.slice(0, MAX_CHAT_HISTORY_SIZE);
-        this.saveChatHistory();
+        this.saveChatHistory([chatId]);
     },
 
     startRenamingChat(chat) {
@@ -6146,7 +6462,7 @@
         chat.title = this.renameDraft.trim() || this.untitledChatTitle();
         chat.manualTitle = true;
         chat.updatedAt = new Date().toISOString();
-        this.saveChatHistory();
+        this.saveChatHistory([chatId]);
         this.cancelRenamingChat();
     },
 
@@ -6718,6 +7034,7 @@
             _modelOverride: streamContext?._modelOverride ?? null,
             _generationOverride: streamContext?._generationOverride ?? null,
             _requestStartedAt: streamContext?._requestStartedAt ?? null,
+            _videoModels: depth > 0 ? streamContext._videoModels : [],
         };
         const chatSession = this.getChatSession(context.chatId, true);
         const stream = this.getStreamSession(context.chatId, true);
@@ -6769,10 +7086,16 @@
         stream.abortController = new AbortController();
         this.autoScrollEnabled = true;
               
-        if (stream.targetMessageId) {
+        if (stream.targetMessageId && !context._apiVariantChainId) {
             context._apiVariantChainId = stream.targetMessageId;
         }
         
+        const selectedHistory = this.getApiTurnMessages(
+            chatSession.messages,
+            context._excludeVariantsAtUserIndex,
+            context._excludeVariantsAtUserIndex != null && depth > 0
+                ? context._apiVariantChainId : null
+        ).slice();
         const requestBody = this.buildChatCompletionBody(chatSession.messages, context, depth);
         stream._toolRoundContent = '';
         this.setEngineStatus(context.chatId, { text: window.t('chat.status.starting') });
@@ -6780,6 +7103,28 @@
         this.startPrefillPolling(context.chatId);
 
         try {
+            if (depth === 0 && (this.videoDiscoveryPossible || this.modelToolSupportMap[requestBody.model] === false)) {
+                const signal = stream.abortController.signal;
+                const status = await this.fetchModelTypes(signal);
+                signal.throwIfAborted();
+                if (this.modelToolSupportMap[requestBody.model] !== false) {
+                    try {
+                        context._videoModels = await ChatVideoTools.discover(
+                            status, { 'Authorization': `Bearer ${this.getApiKey()}` }, signal
+                        );
+                    } catch (error) {
+                        signal.throwIfAborted();
+                        console.warn('Video model discovery failed:', error);
+                    }
+                }
+                signal.throwIfAborted();
+                const tools = this.activeTools(requestBody.model, context._videoModels);
+                if (tools.length) requestBody.tools = tools;
+                else delete requestBody.tools;
+            }
+
+            const requestVideoModels = this.modelToolSupportMap[requestBody.model] === false
+                ? [] : context._videoModels;
             const response = await fetch('/v1/chat/completions', {
                 method: 'POST',
                 headers: {
@@ -6957,6 +7302,7 @@
                 };
             }
 
+            stream.abortController.signal.throwIfAborted();
             const toolCalls = Object.values(toolCallsMap);
             if (toolCalls.length > 0) {
                 const maxToolRounds = this.normalizeMaxToolRounds(this.chatSettings.maxToolRounds);
@@ -7027,54 +7373,24 @@
                 };
                 this.attachThinkingToAssistantMessage(toolTurn, stream.streamingThinking);
                 chatSession.messages.push(toolTurn);
+                if (depth === 0) context._apiVariantChainId = toolTurn.id;
 
                 // Record per-tool start times for elapsed tracking
                 toolCalls.forEach((tc) => { stream._toolTimers[tc.function.name] = Date.now(); });
 
-                // Execute all tools in parallel
-                const results = await Promise.all(toolCalls.map(async (tc, i) => {
-                    const toolName = tc.function.name;
-                    let args = {};
-                    try { args = JSON.parse(tc.function.arguments || '{}'); } catch (e) { }
-                    try {
-                        const timeoutSignal = AbortSignal.timeout?.(this.TOOL_TIMEOUT_MS);
-                        const { signal: combinedSignal, dispose: disposeCombinedSignal } = this.combineAbortSignals([
-                            stream.abortController?.signal,
-                            timeoutSignal,
-                        ]);
-                        const webRoute = this.builtinWebRoute(toolName);
-                        let execResp;
-                        try {
-                            execResp = await fetch(webRoute || '/v1/mcp/execute', {
-                                method: 'POST',
-                                headers: { 'Content-Type': 'application/json', 'Authorization': `Bearer ${this.getApiKey()}` },
-                                body: JSON.stringify(webRoute ? args : { tool_name: toolName, arguments: args }),
-                                signal: combinedSignal,
-                            });
-                        } finally {
-                            disposeCombinedSignal();
-                        }
-                        const elapsed = ((Date.now() - (stream._toolTimers[toolName] || Date.now())) / 1000).toFixed(2);
-                        if (!execResp.ok) {
-                            return { content: `Error: HTTP ${execResp.status}`, error: true, toolName, elapsed };
-                        }
-                        const execData = await execResp.json();
-                        // /v1/web endpoints return the whole payload; MCP wraps it in .content
-                        const { content, images } = webRoute
-                            ? { content: JSON.stringify(execData), images: [] }
-                            : this.splitToolContent(execData.content ?? execData);
-                        const web = webRoute ? this.buildWebCard(toolName, args, execData) : null;
-                        return { content, error: false, toolName, elapsed, web, images };
-                    } catch (e) {
-                        const elapsed = ((Date.now() - (stream._toolTimers[toolName] || Date.now())) / 1000).toFixed(2);
-                        const isTimeout = e.name === 'TimeoutError';
-                        const msg = isTimeout ? `Error: Tool timed out after ${this.TOOL_TIMEOUT_MS / 1000}s` : `Error: ${e.message}`;
-                        const web = this.builtinWebRoute(toolName)
-                            ? this.buildWebCard(toolName, args, { ok: false, error: { message: msg } })
-                            : null;
-                        return { content: msg, error: true, toolName, elapsed, web };
-                    }
-                }));
+                const resultMessageIds = toolCalls.map(() => this.newMessageId());
+                const toolSignal = stream.abortController.signal;
+                const results = await Promise.all(toolCalls.map((tc, i) => this.executeChatTool(tc, {
+                    chatId: context.chatId,
+                    messages: selectedHistory,
+                    resultMessageId: resultMessageIds[i],
+                    signal: toolSignal,
+                    videoModels: requestVideoModels,
+                })));
+                if (this.historyDeleted.has(context.chatId)
+                    || (!chatSession.temporary && this.historyStore?.deleted.has(context.chatId))) return;
+                const removingHistory = this.isPendingHistoryRemoval(context.chatId);
+                const toolStopped = toolSignal.aborted || removingHistory;
 
                 // Log each tool outcome to the status timeline
                 results.forEach((result) => {
@@ -7089,19 +7405,23 @@
                 // the transcript; built-in web tools additionally carry a
                 // parsed `_web` summary that renders as a source card.
                 toolCalls.forEach((tc, i) => {
+                    const result = removingHistory || (toolSignal.aborted && !results[i].video)
+                        ? { content: 'Error: Tool execution stopped by user.' }
+                        : results[i];
                     chatSession.messages.push({
-                        id: this.newMessageId(),
+                        id: resultMessageIds[i],
                         role: 'tool',
                         tool_call_id: tc.id,
-                        content: results[i].content,
+                        content: result.content,
                         _ui: false,
-                        ...(results[i].web ? { _web: results[i].web } : {}),
-                        ...(results[i].images?.length ? { _images: results[i].images } : {}),
+                        ...(result.web ? { _web: result.web } : {}),
+                        ...(result.images?.length ? { _images: result.images } : {}),
+                        ...(result.video ? { _video: result.video } : {}),
                     });
                 });
 
                 this.saveCurrentChat(context.chatId, chatSession.messages, chatSession.model, context.systemPrompt);
-                if (stream.abortController?.signal.aborted) {
+                if (toolStopped) {
                     return;
                 }
 
@@ -7408,11 +7728,12 @@
         const session = this.getChatSession(this.currentChatId, true);
         if (!session) return;
         const chatId = this.currentChatId;
-        session.messages = this.sliceBeforeMessage(session.messages, index);
-        if (session.messages.length === 0) {
-            this.deleteChat(chatId, { skipConfirm: true });
-            return;
+        const messages = this.sliceBeforeMessage(session.messages, index);
+        if (messages.length === 0) {
+            return this.deleteChat(chatId, { skipConfirm: true });
         }
+
+        session.messages = messages;
         this.messages = session.messages;
         this.syncFooterStatsFromMessages(session.messages);
         this.saveCurrentChat(chatId);
@@ -7483,9 +7804,10 @@
         const originalChat = this.chatHistory.find(c => c.id === this.currentChatId);
         const branchName = 'Branch of ' + (originalChat?.title || this.untitledChatTitle());
 
-        const branchId = 'chat_' + Date.now();
+        const branchId = 'chat_' + ChatHistory.newId();
         const branchMessages = session.messages.slice(0, index + 1).map(msg => this.cloneData(msg));
         this.ensureMessageIds(branchMessages);
+        ChatImageTools.rebaseReferences(branchMessages, this.currentChatId, branchId);
 
         // Use profile from the message at branch point
         const branchMsg = branchMessages[index];
@@ -7523,7 +7845,7 @@
         };
 
         this.chatHistory.unshift(branchData);
-        this.saveChatHistory();
+        this.saveChatHistory([branchId]);
         this.loadChat(branchId);
     },
 
@@ -7673,16 +7995,20 @@
     // Delete chat
     async deleteChat(chatId, { skipConfirm = false } = {}) {
         if (!skipConfirm && !confirm(window.t('chat.confirm_delete_chat'))) return;
+        const removal = this.beginHistoryRemoval([chatId]);
+        const deleting = this.historyStore?.delete(chatId);
 
         this.cancelStreamTransport(this.getStreamSession(chatId, false));
-        delete this.streamSessions[chatId];
-        delete this.chatSessions[chatId];
+        try {
+            await deleting;
+        } catch (error) {
+            await this.finishHistoryRemoval(removal, false);
+            this.reportHistoryError(error);
+            return;
+        }
+        await this.finishHistoryRemoval(removal, true);
 
-        const wasCurrent = this.currentChatId === chatId;
-        this.chatHistory = this.chatHistory.filter(c => c.id !== chatId);
-        this.saveChatHistory();
-
-        if (!wasCurrent) return;
+        if (this.currentChatId !== chatId) return;
 
         this.cancelPersistModelSettingsTimer();
         this.currentChatId = null;
@@ -7718,12 +8044,28 @@
     async clearAllHistory() {
         if (!confirm(window.t('chat.confirm_clear_all'))) return;
 
-        this.stopAllStreams();
-        this.chatHistory = [];
-        this.chatSessions = {};
-        this.streamSessions = {};
-        this.saveChatHistory();
-        await this.startNewChat();
+        const chatIds = new Set([
+            ...Object.keys(this.chatSessions), ...Object.keys(this.streamSessions),
+            ...this.chatHistory.map(chat => chat.id), this.currentChatId,
+        ]
+            .filter(Boolean)
+            .filter(id => !this.historyDeleted.has(id)));
+        const removal = this.beginHistoryRemoval(chatIds);
+        const clearing = this.historyStore?.clear();
+        for (const id of chatIds) this.cancelStreamTransport(this.getStreamSession(id, false));
+        try {
+            await clearing;
+        } catch (error) {
+            await this.finishHistoryRemoval(removal, false);
+            this.reportHistoryError(error);
+            return;
+        }
+        await this.finishHistoryRemoval(removal, true);
+        if (chatIds.has(this.currentChatId)) {
+            this.currentChatId = null;
+            this.messages = [];
+            await this.startNewChat();
+        }
 
     },
 
@@ -8084,7 +8426,7 @@
         if (!chat) return;
         chat.pinned = !chat.pinned;
         this.sortChatHistory();
-        this.saveChatHistory();
+        this.saveChatHistory([chatId]);
     },
 
     imageLimitReached() {
