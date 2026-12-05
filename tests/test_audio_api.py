@@ -13,7 +13,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
-
 # ---------------------------------------------------------------------------
 # Helpers
 # ---------------------------------------------------------------------------
@@ -49,6 +48,7 @@ def _make_pool(entries: list) -> MagicMock:
     pool.check_ttl_expirations = AsyncMock()
     pool.shutdown = AsyncMock()
     pool.get_model_ids.return_value = [e.model_id for e in entries]
+    pool.get_active_model_aliases.return_value = {}
     pool.get_entry.side_effect = lambda mid: next(
         (e for e in entries if e.model_id == mid), None
     )
@@ -90,15 +90,11 @@ class TestModelsListAudio:
 
     @pytest.fixture
     def tts_entry(self):
-        return _make_engine_entry(
-            "qwen3-tts", "audio_tts", "tts", engine=None
-        )
+        return _make_engine_entry("qwen3-tts", "audio_tts", "tts", engine=None)
 
     @pytest.fixture
     def llm_entry(self):
-        return _make_engine_entry(
-            "llama-3b", "llm", "batched", engine=None
-        )
+        return _make_engine_entry("llama-3b", "llm", "batched", engine=None)
 
     @pytest.fixture
     def client_with_stt(self, stt_entry):

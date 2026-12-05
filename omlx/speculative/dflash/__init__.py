@@ -21,7 +21,7 @@ import inspect
 import json
 import logging
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -39,6 +39,9 @@ from .variants import apply_partial_rope, load_mask_embedding
 logger = logging.getLogger(__name__)
 
 _FP16_MAX = 65504.0
+
+if TYPE_CHECKING:
+    from ..dspark_drafter import DSparkDrafter
 
 
 _upstream_dflash2_from_dict = DFlash2Config.from_dict.__func__
@@ -154,9 +157,7 @@ def match_target_dtype(model: nn.Module, target_model: Any) -> int:
     """
     if _target_float_dtype(target_model) != mx.float16:
         return 0
-    params = [
-        p for _, p in tree_flatten(model.parameters()) if p.dtype == mx.bfloat16
-    ]
+    params = [p for _, p in tree_flatten(model.parameters()) if p.dtype == mx.bfloat16]
     if not params:
         return 0
     peak = mx.max(mx.stack([mx.abs(p).max().astype(mx.float32) for p in params]))
@@ -167,9 +168,11 @@ def match_target_dtype(model: nn.Module, target_model: Any) -> int:
         return 0
     model.update(
         tree_map(
-            lambda p: p.astype(mx.float16)
-            if isinstance(p, mx.array) and p.dtype == mx.bfloat16
-            else p,
+            lambda p: (
+                p.astype(mx.float16)
+                if isinstance(p, mx.array) and p.dtype == mx.bfloat16
+                else p
+            ),
             model.parameters(),
         )
     )
@@ -235,13 +238,14 @@ def load_dflash_drafter(
     target_model: Any,
     *,
     tokenizer: Any = None,
+    target_path: str | None = None,
     block_size: int | None = None,
     quant_enabled: bool = False,
     quant_bits: int = 4,
     quant_group_size: int = 64,
     verify_mode: str | None = None,
     window_size: int | None = None,
-) -> DFlashDrafter:
+) -> DFlashDrafter | DSparkDrafter:
     """Load a DFlash checkpoint through mlx-vlm and bind it to ``target_model``.
 
     ``target_model`` is the mlx-vlm model whose ``language_model`` owns the
@@ -249,26 +253,50 @@ def load_dflash_drafter(
     checkpoint's context window.
     """
     adaptive = resolve_verify_mode(verify_mode)
+    is_minicpm = (
+        getattr(getattr(target_model, "config", None), "model_type", None)
+        == "minicpmv4_7"
+    )
     inkling2_target = False
+    valid_vocab_size = None
     local = None
     config: dict[str, Any] | None = None
     if _is_inkling2_target(target_model):
         local = get_model_path(path)
         config = json.loads((local / "config.json").read_text())
-        if "DFlash2DraftModel" in (config.get("architectures") or []):
-            inkling2_target = True
-    valid_vocab_size = None
+        inkling2_target = "DFlash2DraftModel" in (config.get("architectures") or [])
     if inkling2_target:
         assert local is not None and config is not None
         model, valid_vocab_size = _load_inkling2_dflash2(local, config, target_model)
+        kind = "dflash"
+    elif is_minicpm:
+        from ..minicpm_dspark import (
+            MiniCPMDSparkDraftModel,
+            load_dspark_model,
+        )
+        from ..minicpm_pairing import validate_model_pair
+
+        if not Path(path).is_dir():
+            raise ValueError(
+                "MiniCPM DSpark requires an existing local helper checkpoint."
+            )
+        dspark_class = MiniCPMDSparkDraftModel
+        if not callable(getattr(dspark_class, "propose_block", None)):
+            raise ValueError("Native DSpark proposal support is incomplete.")
+        validate_model_pair(target_path, path)
+        model, kind = load_dspark_model(path), "dflash"
+        if not isinstance(model, dspark_class):
+            raise ValueError(
+                "MiniCPM-V 4.7 requires its paired DSpark helper, not DFlash."
+            )
     else:
         model, kind = load_drafter(path, kind="dflash")
-        if kind != "dflash":
-            raise ValueError(
-                f"{path} resolved to drafter kind {kind!r}, expected 'dflash'"
-            )
+    if kind != "dflash":
+        raise ValueError(f"{path} resolved to drafter kind {kind!r}, expected 'dflash'")
     if getattr(model, "d2t", None) is not None:
-        raise ValueError(f"{path} drafts in a reduced vocabulary, which is not supported")
+        raise ValueError(
+            f"{path} drafts in a reduced vocabulary, which is not supported"
+        )
     if local is None:
         local = get_model_path(path)
     if config is None:
@@ -285,7 +313,8 @@ def load_dflash_drafter(
             quant_bits,
             quant_group_size,
         )
-    apply_partial_rope(model, config)
+    if not is_minicpm:
+        apply_partial_rope(model, config)
     mask_path = local / "mask_embedding.safetensors"
     if not mask_path.is_file():
         mask_path = local / "mask_embedding.pt"
@@ -307,44 +336,54 @@ def load_dflash_drafter(
         model.lm_head = language_model.lm_head
     block = resolve_block_size(
         model,
-        block_size,
+        (
+            getattr(model, "dflash_default_block_size", None)
+            if is_minicpm and block_size is None
+            else block_size
+        ),
         getattr(language_model, "_omlx_mtp_max_verify_rows", None),
     )
     mx.eval(model.parameters())
-    if qwen35_packed_linear.enabled(target_model):
+    if not is_minicpm and qwen35_packed_linear.enabled(target_model):
         packed = qwen35_packed_linear.pack_drafter(model)
         logger.info("DFlash drafter packed 4-bit projections: %d layers", packed)
-    softcap_mode = dflash_cfg.get("selector_softcap_mode", "before_correction")
-    if softcap_mode not in ("before_correction", "after_correction"):
-        raise ValueError(f"Unknown selector_softcap_mode {softcap_mode!r}")
-    post_softcap = (
-        getattr(model.config, "final_logit_softcapping", None)
-        if softcap_mode == "after_correction"
-        else None
-    )
-    drafter = DFlashDrafter(
-        model,
-        block_size=block,
-        source_path=path,
-        adaptive=adaptive,
-        window_size=window_size,
-        value_scale=dflash_cfg.get("attention_value_scale"),
-        mask_embedding=mask_embedding,
-        post_softcap=post_softcap,
-        valid_vocab_size=valid_vocab_size,
-    )
+    drafter: DFlashDrafter | DSparkDrafter
+    if is_minicpm:
+        from ..dspark_drafter import DSparkDrafter
+
+        drafter = DSparkDrafter(model, block_size=block, source_path=path)
+    else:
+        softcap_mode = dflash_cfg.get("selector_softcap_mode", "before_correction")
+        if softcap_mode not in ("before_correction", "after_correction"):
+            raise ValueError(f"Unknown selector_softcap_mode {softcap_mode!r}")
+        post_softcap = (
+            getattr(model.config, "final_logit_softcapping", None)
+            if softcap_mode == "after_correction"
+            else None
+        )
+        drafter = DFlashDrafter(
+            model,
+            block_size=block,
+            source_path=path,
+            adaptive=adaptive,
+            window_size=window_size,
+            value_scale=dflash_cfg.get("attention_value_scale"),
+            mask_embedding=mask_embedding,
+            post_softcap=post_softcap,
+            valid_vocab_size=valid_vocab_size,
+        )
     logger.info(
         "DFlash drafter loaded: path=%s kind=%s block=%d adaptive=%s target_layers=%s",
         path,
         drafter.kind,
         block,
-        drafter.adaptive,
+        adaptive if not is_minicpm else False,
         drafter.target_layer_ids,
     )
     return drafter
 
 
-def attach_drafter(language_model: Any, drafter: DFlashDrafter) -> None:
+def attach_drafter(language_model: Any, drafter: DFlashDrafter | DSparkDrafter) -> None:
     """Expose the drafter to Lightning MTP through the language model markers."""
     language_model._omlx_drafter = drafter
     language_model._omlx_mtp_decode_enabled = True
@@ -355,15 +394,19 @@ def attach_drafter(language_model: Any, drafter: DFlashDrafter) -> None:
     language_model._omlx_mtp_chain = True
     language_model._omlx_mtp_depth = drafter.depth
     language_model._omlx_mtp_head_clone = False
+    if drafter.kind == "dspark":
+        language_model._omlx_mtp_depth_fixed = True
 
 
-def detach_drafter(language_model: Any) -> DFlashDrafter | None:
+def detach_drafter(language_model: Any) -> DFlashDrafter | DSparkDrafter | None:
     drafter = getattr(language_model, "_omlx_drafter", None)
     if drafter is None:
         return None
     drafter.clear()
     language_model._omlx_drafter = None
     language_model._omlx_mtp_decode_enabled = False
+    if drafter.kind == "dspark":
+        language_model._omlx_mtp_depth_fixed = False
     return drafter
 
 
