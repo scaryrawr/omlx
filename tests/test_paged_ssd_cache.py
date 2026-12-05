@@ -556,6 +556,7 @@ class TestPagedSSDCacheManager:
         # Check subdirectories created
         for char in "0123456789abcdef":
             assert (cache_dir / char).exists()
+        manager.close()
 
     def test_has_block(self, tmp_path: Path):
         """Test checking if block exists."""
@@ -2215,9 +2216,9 @@ class TestAsyncWriteAndTimeoutLoad:
         # The old implementation used ThreadPoolExecutor(max_workers=1) which
         # caused deadlocks when mx.load() in a worker thread contested Metal
         # GPU resources with the main inference thread. Verify it's gone.
-        assert not hasattr(
-            ssd_cache, "_load_executor"
-        ), "_load_executor should not exist — it causes Metal GPU deadlocks"
+        assert not hasattr(ssd_cache, "_load_executor"), (
+            "_load_executor should not exist — it causes Metal GPU deadlocks"
+        )
 
     def test_sequential_loads_no_queue_blocking(self, ssd_cache, mx):
         """Regression test: consecutive loads must not block each other."""
@@ -2248,9 +2249,9 @@ class TestAsyncWriteAndTimeoutLoad:
 
         # 5 loads from SSD should complete in well under 5s
         # (each ~2ms read + reconstruction)
-        assert (
-            elapsed < 5.0
-        ), f"Sequential loads took {elapsed:.1f}s — possible queue blocking"
+        assert elapsed < 5.0, (
+            f"Sequential loads took {elapsed:.1f}s — possible queue blocking"
+        )
 
     def test_writer_error_handling(self, ssd_cache, mx):
         """Verify that background writer errors clean up the index."""
@@ -2912,9 +2913,7 @@ class TestEffectiveMaxSize:
         assert effective == 50 * 1024**3
         assert "Failed to check disk usage" in caplog.text
 
-    def test_hot_cache_only_missing_dir_no_warning(
-        self, tmp_path: Path, caplog
-    ):
+    def test_hot_cache_only_missing_dir_no_warning(self, tmp_path: Path, caplog):
         """Hot-cache-only mode skips directory init, so the SSD dir legitimately
         does not exist; disk-usage polling must not warn or even query it
         (regression: repeated "Failed to check disk usage" warnings for the
@@ -3127,8 +3126,7 @@ class TestPreloadMatchedBlocks:
                 manager, "_hot_cache_put", side_effect=RuntimeError("boom")
             ):
                 assert (
-                    manager._promote_pending_write_to_hot_cache(b"hash", entry)
-                    is False
+                    manager._promote_pending_write_to_hot_cache(b"hash", entry) is False
                 )
             assert manager.get_stats().hot_cache_promotion_failures == 1
         finally:
@@ -4559,9 +4557,9 @@ class TestLayerSignatureSweep:
         dropped = mgr.invalidate_stale_layer_signature()
 
         assert dropped == 1
-        assert (
-            mgr._index.get(b"bb" * 10) is not None
-        ), "model-B block must not be touched by model-A's sweep"
+        assert mgr._index.get(b"bb" * 10) is not None, (
+            "model-B block must not be touched by model-A's sweep"
+        )
         assert mgr._index.get(b"cc" * 10) is None
 
     def test_sweep_skips_legacy_unnamed_blocks(self, tmp_path: Path):
@@ -4731,6 +4729,39 @@ class TestNumericsSignature:
             self.REVISION
         )
         assert numerics_revision_for_model(nn.Linear(4, 4)) is None
+
+    def test_revision_tracks_attached_lora(self, tmp_path, write_lora_adapter):
+        from dataclasses import replace
+
+        nn = pytest.importorskip("mlx.nn")
+        from omlx.lora_adapter import BaseRef, attach_lora, bind_adapter, parse_adapter
+
+        source = parse_adapter(write_lora_adapter(tmp_path / "adapter"))
+        binding = bind_adapter(source, BaseRef("base", tmp_path))
+
+        def make_model():
+            model = nn.Module()
+            layer = nn.Module()
+            layer.mlp = nn.Module()
+            layer.mlp.gate_proj = nn.Linear(8, 16, bias=False)
+            model.layers = [layer]
+            return model
+
+        base = make_model()
+        assert numerics_revision_for_model(base) is None
+        base._omlx_fp16_recast = True
+        assert numerics_revision_for_model(base) == "fp16-recast"
+
+        attach_lora(base, binding)
+        assert (
+            numerics_revision_for_model(base) == f"fp16-recast,{binding.cache_revision}"
+        )
+
+        updated = make_model()
+        attach_lora(updated, replace(binding, cache_revision="lora-updated"))
+        assert numerics_revision_for_model(updated) == "lora-updated"
+        updated._omlx_fp16_recast = True
+        assert numerics_revision_for_model(updated) == "fp16-recast,lora-updated"
 
     def test_sweep_drops_blocks_from_other_numerics(self, tmp_path: Path):
         mgr = self._make_manager(tmp_path, self.REVISION)
