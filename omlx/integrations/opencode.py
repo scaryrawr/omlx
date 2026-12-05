@@ -123,6 +123,16 @@ def opencode_provider_config(ctx: IntegrationContext) -> dict:
         }
         if model.reasoning is not None:
             entry["capabilities"]["reasoning"] = {"supported": model.reasoning}
+        efforts = [
+            level
+            for level in info.get("reasoning_levels") or ()
+            if level not in ("off", "on")
+        ]
+        if efforts and model.reasoning is not False:
+            entry["capabilities"]["reasoning"] = {
+                "supported": True,
+                "effort": efforts,
+            }
         window = model.context_window
         max_tokens = info.get("max_tokens")
         if model.id == ctx.model and ctx.max_tokens is not None:
