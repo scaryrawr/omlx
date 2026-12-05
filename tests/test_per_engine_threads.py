@@ -1,6 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
 """Tests for per-engine thread isolation (issue #1248)."""
 
 import concurrent.futures
+import threading
 from types import SimpleNamespace
 from unittest.mock import MagicMock, call, patch
 
@@ -57,23 +59,21 @@ class TestSchedulerStreamIsolation:
         import re
 
         import omlx.scheduler as sched_mod
+
         source = inspect.getsource(sched_mod.Scheduler)
 
-        # Find bare generation_stream references that aren't:
-        # - _default_generation_stream (the import alias)
-        # - Part of a larger word
-        bare_refs = re.findall(
-            r'(?<!_default_)(?<!self\._)(?<!\w)generation_stream(?!\w)',
-            source,
-        )
         # Filter out string literals and comments by checking lines
         code_refs = []
         for line in source.splitlines():
             stripped = line.strip()
-            if stripped.startswith('#') or stripped.startswith('"') or stripped.startswith("'"):
+            if (
+                stripped.startswith("#")
+                or stripped.startswith('"')
+                or stripped.startswith("'")
+            ):
                 continue
             matches = re.findall(
-                r'(?<!_default_)(?<!self\._)(?<!\w)generation_stream(?!\w)',
+                r"(?<!_default_)(?<!self\._)(?<!\w)generation_stream(?!\w)",
                 line,
             )
             code_refs.extend(matches)
@@ -203,6 +203,7 @@ class TestMtpStreamIsolation:
     def test_mtp_source_no_module_level_stream_read(self):
         """MTP patch source must not read sys.modules generation_stream."""
         import inspect
+
         import omlx.patches.mlx_lm_mtp.batch_generator as mtp_mod
 
         source = inspect.getsource(mtp_mod)
@@ -249,6 +250,50 @@ class TestPerEngineExecutor:
             assert engine.scheduler._stream is engine._mlx_stream
 
             engine.close()
+
+    def test_engine_stream_created_on_executor_thread(self):
+        """The per-engine MLX stream must be owned by the worker thread.
+
+        MLX thread-local streams created on the caller thread cannot be used
+        from scheduler.step() on the engine executor thread.
+        """
+        mock_model = MagicMock()
+        mock_model.model_type = "test"
+        mock_tokenizer = MagicMock()
+        mock_tokenizer.eos_token_id = 0
+        main_thread_id = threading.get_ident()
+        stream = object()
+        created_on: list[tuple[int, str]] = []
+
+        def create_stream():
+            created_on.append((threading.get_ident(), threading.current_thread().name))
+            return stream
+
+        with (
+            patch("omlx.engine_core.get_registry") as mock_registry,
+            patch(
+                "omlx.engine_core._create_mlx_thread_stream",
+                side_effect=create_stream,
+            ),
+            patch(
+                "omlx.engine_core.share_command_queue",
+                return_value=1,
+            ) as mock_share_queue,
+            patch("omlx.engine_core._final_engine_thread_reclaim"),
+        ):
+            mock_registry.return_value.acquire.return_value = True
+
+            engine = EngineCore(mock_model, mock_tokenizer)
+            try:
+                assert engine._mlx_stream is stream
+                assert engine.scheduler._stream is stream
+                mock_share_queue.assert_called_once_with(stream)
+                assert created_on
+                thread_id, thread_name = created_on[0]
+                assert thread_id != main_thread_id
+                assert thread_name.startswith("mlx-engine-")
+            finally:
+                engine.close()
 
     def test_close_reclaims_then_shuts_down_worker(self):
         """MLX 0.32.2 workers shut down normally after final reclaim."""
@@ -378,6 +423,7 @@ class TestConcurrentStreamIsolation:
         )
 
         from omlx.scheduler import _default_generation_stream as current
+
         assert id(current) == original_id
 
 

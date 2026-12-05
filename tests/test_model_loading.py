@@ -54,7 +54,8 @@ class TestRemoteCodePreflight:
         )
         actual = loader.call_args.kwargs
         assert actual["tokenizer_config"] == {
-            "trust_remote_code": trusted, "tool_parser_type": "k2_horizon"
+            "trust_remote_code": trusted,
+            "tool_parser_type": "k2_horizon",
         }
         assert actual["trust_remote_code"] is trusted
         assert options["trust_remote_code"] is not trusted
@@ -541,6 +542,36 @@ class TestVlmMtpPreLoadDispatch:
         runtime_mock.assert_not_called()
         assert calls == []
 
+    @pytest.mark.parametrize("model_type", ["minimax_m3", "minimax_m3_vl"])
+    @pytest.mark.parametrize("enabled", [False, True])
+    def test_minimax_bundled_dspark_does_not_require_native_mtp_weights(
+        self, tmp_path, monkeypatch, model_type, enabled
+    ):
+        self._stub_patches(monkeypatch)
+        monkeypatch.setitem(
+            sys.modules, "omlx.patches.mlx_vlm_minimax_m3_compat", MagicMock()
+        )
+        monkeypatch.setitem(
+            sys.modules,
+            "omlx.patches.minimax_m3_dspark",
+            types.SimpleNamespace(bundled_dspark_path=lambda _: tmp_path / "dspark"),
+        )
+        path = _write_config(
+            tmp_path, json.dumps({"model_type": model_type, "text_config": {}})
+        )
+        _write_mtp_index(tmp_path, has_mtp=False)
+
+        maybe_apply_pre_load_patches(
+            path,
+            model_settings=types.SimpleNamespace(mtp_enabled=enabled),
+            for_vlm=True,
+        )
+
+        lm_patch = sys.modules["omlx.patches.mlx_lm_mtp"]
+        lm_patch.set_mtp_active.assert_called_with(enabled)
+        vlm_patch = sys.modules["omlx.patches.mlx_vlm_mtp"]
+        vlm_patch.set_mtp_attach_enabled.assert_called_once_with(False)
+
     def test_gemma4_merged_assistant_dispatch(self, tmp_path, monkeypatch):
         # Gemma 4 merged-assistant checkpoints (assistant weights under
         # language_model.mtp.* + text_config.mtp_assistant_config) route
@@ -672,7 +703,9 @@ class TestVlmMtpPreLoadDispatch:
         text = {"num_nextn_predict_layers": 3, "dspark_block_size": 5}
         path = _write_config(
             tmp_path,
-            json.dumps({"model_type": model_type, "vision_config": {}, "text_config": text}),
+            json.dumps(
+                {"model_type": model_type, "vision_config": {}, "text_config": text}
+            ),
         )
         _write_mtp_index(tmp_path, has_mtp=True)
         settings = types.SimpleNamespace(mtp_enabled=True, mtp_adaptive_max_depth=depth)
@@ -766,6 +799,32 @@ class TestVlmMtpPreLoadDispatch:
         sanitize_mock.assert_not_called()
         runtime_mock.assert_not_called()
         assert calls == []
+
+    def test_qwen4_dflash_installs_dispatch_with_native_mtp_disabled(
+        self, tmp_path, monkeypatch
+    ):
+        self._stub_patches(monkeypatch)
+        qwen4 = MagicMock()
+        monkeypatch.setitem(sys.modules, "omlx.patches.mlx_vlm_qwen4_exp_compat", qwen4)
+        path = _write_config(
+            tmp_path,
+            '{"model_type": "qwen4_exp", "vision_config": {}, '
+            '"text_config": {"num_hidden_layers": 48}}',
+        )
+        settings = types.SimpleNamespace(
+            mtp_enabled=False, dflash_enabled=True, dflash_draft_model="paired-dflash2"
+        )
+
+        maybe_apply_pre_load_patches(path, model_settings=settings, for_vlm=True)
+
+        dispatch = sys.modules["omlx.patches.mlx_lm_mtp"]
+        dispatch.apply_mlx_lm_mtp_patch.assert_called_once()
+        assert all(
+            call.args == (False,) for call in dispatch.set_mtp_active.call_args_list
+        )
+        qwen4.configure_qwen4_exp_runtime.assert_called_once_with(
+            path, mode="resident", mtp_enabled=False
+        )
 
 
 class TestSpeculativeBackendLog:
@@ -941,8 +1000,8 @@ class TestCheckpointHasMtpWeights:
         assert model_loading._checkpoint_has_mtp_weights(str(tmp_path)) is False
 
     def test_returns_true_when_later_shard_has_mtp(self, tmp_path):
-        from safetensors.numpy import save_file
         import numpy as np
+        from safetensors.numpy import save_file
 
         save_file(
             {
@@ -1018,14 +1077,14 @@ class TestExpandPerLayerQuantKeys:
 
         model_loading.expand_per_layer_quant_keys(cfg)
 
-        assert (
-            cfg["quantization"]["model.layers.1.mlp.gate.proj"]
-            == {"bits": 8, "group_size": 64}
-        )
-        assert (
-            cfg["quantization"]["model.layers.2.mlp.gate.proj"]
-            == {"bits": 8, "group_size": 64}
-        )
+        assert cfg["quantization"]["model.layers.1.mlp.gate.proj"] == {
+            "bits": 8,
+            "group_size": 64,
+        }
+        assert cfg["quantization"]["model.layers.2.mlp.gate.proj"] == {
+            "bits": 8,
+            "group_size": 64,
+        }
         # The original key is preserved (other code paths may still use it)
         assert "model.layers.1.mlp.gate" in cfg["quantization"]
 
