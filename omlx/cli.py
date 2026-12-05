@@ -88,8 +88,11 @@ def _has_cli_overrides(args) -> bool:
     if any(getattr(args, field, None) is not None for field in persisted_fields):
         return True
 
-    # --no-cache is the only persistable boolean flag with a False default.
-    return bool(getattr(args, "no_cache", False))
+    # --no-cache is the only persistable boolean flag with a False default
+    # besides --responses-tool-search.
+    return bool(getattr(args, "no_cache", False)) or bool(
+        getattr(args, "responses_tool_search", False)
+    )
 
 
 def _migrate_saved_network_auth(settings, args) -> None:
@@ -230,21 +233,22 @@ def serve_command(args):
     """Start the OpenAI-compatible multi-model server."""
     import logging
     import os
+
     import uvicorn
 
-    from ._version import __version__
     from . import process_title
+    from ._version import __version__
     from .integrations.base import bracket_host
-    from .settings import (
-        GRACEFUL_SHUTDOWN_TIMEOUT_S,
-        burst_decode_env,
-        init_settings,
-    )
     from .logging_config import (
         AdminStatsAccessFilter,
         configure_file_logging,
         console_log_level,
         is_console_handler,
+    )
+    from .settings import (
+        GRACEFUL_SHUTDOWN_TIMEOUT_S,
+        burst_decode_env,
+        init_settings,
     )
 
     process_title.set_process_title()
@@ -275,13 +279,13 @@ def serve_command(args):
         os.environ.setdefault("OMLX_QWEN35_ANE_COMPILE_CACHE", "1")
 
     # Register TRACE level (5) — includes full message content
-    TRACE = 5
-    logging.addLevelName(TRACE, "TRACE")
+    trace = 5
+    logging.addLevelName(trace, "TRACE")
 
     # Configure logging (use settings value which has proper priority)
     level_name = settings.server.log_level.upper()
     log_level = (
-        TRACE if level_name == "TRACE" else getattr(logging, level_name, logging.INFO)
+        trace if level_name == "TRACE" else getattr(logging, level_name, logging.INFO)
     )
     logging.basicConfig(
         level=log_level,
@@ -307,7 +311,7 @@ def serve_command(args):
     logging.getLogger("uvicorn.access").addFilter(AdminStatsAccessFilter())
 
     # Suppress noisy third-party loggers unless trace level
-    if log_level > TRACE:
+    if log_level > trace:
         logging.getLogger("httpcore").setLevel(logging.INFO)
         logging.getLogger("httpx").setLevel(logging.INFO)
 
@@ -386,185 +390,189 @@ def serve_command(args):
     # On Metal/MLX crashes (#511, #520), this dumps all Python thread
     # tracebacks to the server log before the process terminates.
     crash_log_path = log_dir / "crash.log"
-    _crash_file = open(crash_log_path, "a")
-    faulthandler.enable(file=_crash_file, all_threads=True)
+    with open(crash_log_path, "a") as _crash_file:
+        faulthandler.enable(file=_crash_file, all_threads=True)
 
-    # Bind the socket before importing/initializing the server. Uvicorn's
-    # normal startup runs ASGI lifespan before binding host/port, which means
-    # pinned models can be preloaded before a port conflict is detected.
-    bind_hosts = [h.strip() for h in settings.server.host.split(",") if h.strip()]
-    # A secondary address such as a VPN IP can be missing until its link is up.
-    for h in bind_hosts[1:]:
-        if not _is_local_address(h):
-            print(f"Warning: skipping {h}, it is not assigned to any local interface")
-            bind_hosts.remove(h)
-    tls_enabled = settings.tls.enabled
-    http_hosts = ["127.0.0.1"] if tls_enabled else bind_hosts
-    for h in http_hosts:
-        print(f"Binding server at http://{bracket_host(h)}:{settings.server.port}")
-    # uvicorn does not support "trace" — map to "debug" for its internal logging
-    uvicorn_level = (
-        "debug" if settings.server.log_level == "trace" else settings.server.log_level
-    )
-    # Only show access logs at trace level
-    show_access_log = settings.server.log_level == "trace"
-
-    def bind_listener(hosts, port, **options):
-        config = uvicorn.Config(
-            "omlx.server:app",
-            host=hosts[0],
-            port=port,
-            log_level=uvicorn_level,
-            access_log=show_access_log,
-            timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
-            **options,
+        # Bind the socket before importing/initializing the server. Uvicorn's
+        # normal startup runs ASGI lifespan before binding host/port, which means
+        # pinned models can be preloaded before a port conflict is detected.
+        bind_hosts = [h.strip() for h in settings.server.host.split(",") if h.strip()]
+        # A secondary address such as a VPN IP can be missing until its link is up.
+        for h in bind_hosts[1:]:
+            if not _is_local_address(h):
+                print(f"Warning: skipping {h}, it is not assigned to any local interface")
+                bind_hosts.remove(h)
+        tls_enabled = settings.tls.enabled
+        http_hosts = ["127.0.0.1"] if tls_enabled else bind_hosts
+        for h in http_hosts:
+            print(f"Binding server at http://{bracket_host(h)}:{settings.server.port}")
+        # uvicorn does not support "trace" — map to "debug" for its internal logging
+        uvicorn_level = (
+            "debug" if settings.server.log_level == "trace" else settings.server.log_level
         )
-        sockets = [config.bind_socket()]
-        for h in hosts[1:]:
-            extra_cfg = uvicorn.Config(
+        # Only show access logs at trace level
+        show_access_log = settings.server.log_level == "trace"
+
+        def bind_listener(hosts, port, **options):
+            config = uvicorn.Config(
                 "omlx.server:app",
-                host=h,
+                host=hosts[0],
                 port=port,
                 log_level=uvicorn_level,
                 access_log=show_access_log,
+                timeout_graceful_shutdown=GRACEFUL_SHUTDOWN_TIMEOUT_S,
+                **options,
             )
-            sockets.append(extra_cfg.bind_socket())
-        return config, sockets
-
-    uvicorn_config, serve_sockets = bind_listener(http_hosts, settings.server.port)
-    https_config, https_sockets = None, []
-    if tls_enabled:
-        for h in bind_hosts:
-            print(f"Binding HTTPS at https://{bracket_host(h)}:{settings.tls.port}")
-        https_config, https_sockets = bind_listener(
-            bind_hosts,
-            settings.tls.port,
-            ssl_certfile=str(Path(settings.tls.cert_file).expanduser()),
-            ssl_keyfile=str(Path(settings.tls.key_file).expanduser()),
-            lifespan="off",
-        )
-
-    # Read by omlx.server at import time.
-    if getattr(args, "headless", False):
-        os.environ["OMLX_HEADLESS"] = "1"
-
-    try:
-        # Import server and config after the port is known to be available.
-        from .server import init_server
-        from .config import parse_size
-
-        model_dirs = settings.get_effective_model_dirs()
-        print(f"Base path: {settings.base_path}")
-        print(f"Model directories: {', '.join(str(d) for d in model_dirs)}")
-        # State first: a bare tier line reads as "this is enforced" even when
-        # the guard is off, and with it off the tier governs nothing.
-        if settings.memory.prefill_memory_guard:
-            print(f"Memory guard: on (tier: {settings.memory.memory_guard_tier})")
-        else:
-            print("Memory guard: off")
-
-        # Store MCP config path for FastAPI startup
-        # Priority: CLI arg > settings.json
-        mcp_config = args.mcp_config or settings.mcp.config_path
-        if mcp_config:
-            print(f"MCP config: {mcp_config}")
-            os.environ["OMLX_MCP_CONFIG"] = mcp_config
-
-        # Build scheduler config for BatchedEngine. Settings already include
-        # the CLI args and leave the SSD cache dir unset when it is off.
-        scheduler_config = settings.to_scheduler_config()
-        if args.no_cache:
-            scheduler_config.paged_ssd_cache_dir = None
-        paged_ssd_cache_dir = scheduler_config.paged_ssd_cache_dir
-        if paged_ssd_cache_dir:
-            cache_max_size_bytes = scheduler_config.paged_ssd_cache_max_size
-        else:
-            scheduler_config.paged_ssd_cache_max_size = 0
-            cache_max_size_bytes = 0
-
-        # Hot cache: CLI arg > settings
-        if paged_ssd_cache_dir:
-            if args.hot_cache_max_size:
-                hot_cache_max_bytes = parse_size(args.hot_cache_max_size)
-            else:
-                hot_cache_max_bytes = settings.cache.get_hot_cache_max_size_bytes()
-            scheduler_config.hot_cache_max_size = hot_cache_max_bytes
-        else:
-            scheduler_config.hot_cache_max_size = 0
-
-        # Write-through: explicit CLI flag > settings file (already mapped by
-        # settings.to_scheduler_config()).
-        if getattr(args, "hot_cache_write_through", None) is not None:
-            scheduler_config.hot_cache_write_through = bool(
-                args.hot_cache_write_through
-            )
-
-        if args.no_cache:
-            print(
-                "Mode: Multi-model serving (no oMLX cache, mlx-lm BatchGenerator only)"
-            )
-        elif paged_ssd_cache_dir:
-            print("Mode: Multi-model serving (continuous batching + paged SSD cache)")
-            # Format cache size for display
-            cache_max_size_display = f"{cache_max_size_bytes / (1024**3):.1f}GB"
-            if scheduler_config.paged_ssd_cache_auto_size:
-                cache_max_size_display = f"auto, current limit {cache_max_size_display}"
-            print(
-                f"paged SSD cache: {paged_ssd_cache_dir} (max: {cache_max_size_display})"
-            )
-            if scheduler_config.hot_cache_max_size > 0:
-                hot_display = f"{scheduler_config.hot_cache_max_size / (1024**3):.1f}GB"
-                print(f"Hot cache: {hot_display} (in-memory)")
-        else:
-            print("Mode: Multi-model serving (continuous batching, no cache)")
-            if settings.cache.is_ssd_cache_dir_unavailable():
-                print(
-                    "paged SSD cache: off until restart, directory unavailable: "
-                    f"{settings.cache.unavailable_ssd_cache_dir}"
+            sockets = [config.bind_socket()]
+            for h in hosts[1:]:
+                extra_cfg = uvicorn.Config(
+                    "omlx.server:app",
+                    host=h,
+                    port=port,
+                    log_level=uvicorn_level,
+                    access_log=show_access_log,
                 )
+                sockets.append(extra_cfg.bind_socket())
+            return config, sockets
 
-        # Set MLX buffer cache limit high to prevent the allocator from
-        # immediately releasing Metal buffers when the cache is full.
-        # Without this, allocator::free() can call buf->release() while the
-        # GPU is still using the buffer, causing kernel panics on M4.
-        # With a large cache limit, freed buffers always stay in the pool
-        # and are only released via mx.clear_cache() (which we protect
-        # with mx.synchronize()). See issue #300.
-        import mlx.core as mx
-
-        total_mem = mx.device_info().get("memory_size", 0)
-        if total_mem > 0:
-            mx.set_cache_limit(total_mem)
-
-        # Initialize server
-        # Note: pinned_models and default_model are managed via admin page (model_settings.json)
-        # Sampling parameters (max_tokens, temperature, etc.) are per-model settings
-        init_server(
-            model_dirs=[str(d) for d in model_dirs],
-            scheduler_config=scheduler_config,
-            api_key=settings.auth.api_key,
-            global_settings=settings,
-        )
-        latest_transformers(settings.base_path).finish_boot()
-
-        for h in http_hosts:
-            print(f"Starting server at http://{bracket_host(h)}:{settings.server.port}")
-        server = uvicorn.Server(uvicorn_config)
-        if https_config is not None:
+        uvicorn_config, serve_sockets = bind_listener(http_hosts, settings.server.port)
+        https_config, https_sockets = None, []
+        if tls_enabled:
             for h in bind_hosts:
-                print(
-                    f"Starting HTTPS at https://{bracket_host(h)}:{settings.tls.port}"
-                )
-            server = _with_https_listener(uvicorn_config, https_config, https_sockets)
+                print(f"Binding HTTPS at https://{bracket_host(h)}:{settings.tls.port}")
+            https_config, https_sockets = bind_listener(
+                bind_hosts,
+                settings.tls.port,
+                ssl_certfile=str(Path(settings.tls.cert_file).expanduser()),
+                ssl_keyfile=str(Path(settings.tls.key_file).expanduser()),
+                lifespan="off",
+            )
+
+        # Read by omlx.server at import time.
+        if getattr(args, "headless", False):
+            os.environ["OMLX_HEADLESS"] = "1"
+
         try:
-            server.run(sockets=serve_sockets)
-        except KeyboardInterrupt:
-            pass
-    finally:
-        # Uvicorn closes sockets during normal shutdown; this covers failures
-        # after bind succeeds but before the server takes ownership.
-        for sock in serve_sockets + https_sockets:
-            sock.close()
+            # Import server and config after the port is known to be available.
+            from .config import parse_size
+            from .server import init_server
+
+            model_dirs = settings.get_effective_model_dirs()
+            print(f"Base path: {settings.base_path}")
+            print(f"Model directories: {', '.join(str(d) for d in model_dirs)}")
+            # State first: a bare tier line reads as "this is enforced" even when
+            # the guard is off, and with it off the tier governs nothing.
+            if settings.memory.prefill_memory_guard:
+                print(f"Memory guard: on (tier: {settings.memory.memory_guard_tier})")
+            else:
+                print("Memory guard: off")
+
+            # Store MCP config path for FastAPI startup
+            # Priority: CLI arg > settings.json
+            mcp_config = args.mcp_config or settings.mcp.config_path
+            if mcp_config:
+                print(f"MCP config: {mcp_config}")
+                os.environ["OMLX_MCP_CONFIG"] = mcp_config
+
+            # Build scheduler config for BatchedEngine. Settings already include
+            # the CLI args and leave the SSD cache dir unset when it is off.
+            scheduler_config = settings.to_scheduler_config()
+            if args.no_cache:
+                scheduler_config.paged_ssd_cache_dir = None
+            paged_ssd_cache_dir = scheduler_config.paged_ssd_cache_dir
+            if paged_ssd_cache_dir:
+                cache_max_size_bytes = scheduler_config.paged_ssd_cache_max_size
+            else:
+                scheduler_config.paged_ssd_cache_max_size = 0
+                cache_max_size_bytes = 0
+
+            # Hot cache: CLI arg > settings
+            if paged_ssd_cache_dir:
+                if args.hot_cache_max_size:
+                    hot_cache_max_bytes = parse_size(args.hot_cache_max_size)
+                else:
+                    hot_cache_max_bytes = settings.cache.get_hot_cache_max_size_bytes()
+                scheduler_config.hot_cache_max_size = hot_cache_max_bytes
+            else:
+                scheduler_config.hot_cache_max_size = 0
+
+            # Write-through: explicit CLI flag > settings file (already mapped by
+            # settings.to_scheduler_config()).
+            if getattr(args, "hot_cache_write_through", None) is not None:
+                scheduler_config.hot_cache_write_through = bool(
+                    args.hot_cache_write_through
+                )
+
+            if args.no_cache:
+                print(
+                    "Mode: Multi-model serving (no oMLX cache, mlx-lm BatchGenerator only)"
+                )
+            elif paged_ssd_cache_dir:
+                print(
+                    "Mode: Multi-model serving (continuous batching + paged SSD cache)"
+                )
+                # Format cache size for display
+                cache_max_size_display = f"{cache_max_size_bytes / (1024**3):.1f}GB"
+                if scheduler_config.paged_ssd_cache_auto_size:
+                    cache_max_size_display = (
+                        f"auto, current limit {cache_max_size_display}"
+                    )
+                print(
+                    f"paged SSD cache: {paged_ssd_cache_dir} (max: {cache_max_size_display})"
+                )
+                if scheduler_config.hot_cache_max_size > 0:
+                    hot_display = (
+                        f"{scheduler_config.hot_cache_max_size / (1024**3):.1f}GB"
+                    )
+                    print(f"Hot cache: {hot_display} (in-memory)")
+            else:
+                print("Mode: Multi-model serving (continuous batching, no cache)")
+                if settings.cache.is_ssd_cache_dir_unavailable():
+                    print(
+                        "paged SSD cache: off until restart, directory unavailable: "
+                        f"{settings.cache.unavailable_ssd_cache_dir}"
+                    )
+
+            # Set MLX buffer cache limit high to prevent the allocator from
+            # immediately releasing Metal buffers when the cache is full.
+            # Without this, allocator::free() can call buf->release() while the
+            # GPU is still using the buffer, causing kernel panics on M4.
+            # With a large cache limit, freed buffers always stay in the pool
+            # and are only released via mx.clear_cache() (which we protect
+            # with mx.synchronize()). See issue #300.
+            import mlx.core as mx
+
+            total_mem = mx.device_info().get("memory_size", 0)
+            if total_mem > 0:
+                mx.set_cache_limit(total_mem)
+
+            # Initialize server
+            # Note: pinned_models and default_model are managed via admin page (model_settings.json)
+            # Sampling parameters (max_tokens, temperature, etc.) are per-model settings
+            init_server(
+                model_dirs=[str(d) for d in model_dirs],
+                scheduler_config=scheduler_config,
+                api_key=settings.auth.api_key,
+                global_settings=settings,
+            )
+            latest_transformers(settings.base_path).finish_boot()
+
+            for h in http_hosts:
+                print(f"Starting server at http://{bracket_host(h)}:{settings.server.port}")
+            server = uvicorn.Server(uvicorn_config)
+            if https_config is not None:
+                for h in bind_hosts:
+                    print(
+                        f"Starting HTTPS at https://{bracket_host(h)}:{settings.tls.port}"
+                    )
+                server = _with_https_listener(uvicorn_config, https_config, https_sockets)
+            with contextlib.suppress(KeyboardInterrupt):
+                server.run(sockets=serve_sockets)
+        finally:
+            # Uvicorn closes sockets during normal shutdown; this covers failures
+            # after bind succeeds but before the server takes ownership.
+            for sock in serve_sockets + https_sockets:
+                sock.close()
 
 
 def launch_command(args, extra_args: list[str] | None = None):
@@ -573,14 +581,30 @@ def launch_command(args, extra_args: list[str] | None = None):
     extra_args are unknown CLI tokens forwarded to the underlying tool binary
     (e.g. ``-r`` / ``--resume <id>`` for Claude Code).
     """
+    from urllib.parse import quote
+
     import requests
 
     from .integrations import IntegrationContext, get_integration, list_integrations
-    from .integrations.base import bracket_host
+    from .integrations.base import IntegrationModel, bracket_host
+    from .integrations.codex import is_codex_chat_model
+    from .model_classification import TEXT_ONLY_CHAT_MODEL_TYPES
     from .settings import GlobalSettings
 
     def _optional_str(value) -> str | None:
         return value if isinstance(value, str) and value else None
+
+    def _is_chat_model(info: dict) -> bool:
+        return info.get("model_type") in (None, "llm", "vlm") and info.get(
+            "engine_type"
+        ) not in (
+            "image",
+            "embedding",
+            "reranker",
+            "audio_stt",
+            "audio_tts",
+            "audio_sts",
+        )
 
     tool_name = args.tool
 
@@ -665,6 +689,13 @@ def launch_command(args, extra_args: list[str] | None = None):
         resp = requests.get(f"{base_url}/v1/models/status", headers=headers, timeout=5)
         if resp.ok:
             for m in resp.json().get("models", []):
+                # Older servers report loader type as multimodal capability.
+                if (
+                    m.get("model_type") == "vlm"
+                    and (m.get("config_model_type") or "").lower().replace("-", "_")
+                    in TEXT_ONLY_CHAT_MODEL_TYPES
+                ):
+                    m = {**m, "model_type": "llm"}
                 if m_id := m.get("id"):
                     models_status_map[m_id] = m
                 if model_alias := m.get("model_alias"):
@@ -672,11 +703,10 @@ def launch_command(args, extra_args: list[str] | None = None):
     except Exception:
         pass
 
-    # Determine model. Explicit CLI tier flags bypass the picker; otherwise always
-    # prompt interactively so the user's selection is honoured. Integrations
-    # that resolve models server-side (requires_model_selection=False) skip
-    # this block.
+    # These integrations use their native selector with a launch-time catalog.
+    native_model_picker = tool_name in ("codex", "codex_app", "copilot", "opencode")
     model = args.model
+    explicit_model = bool(model)
     if not model and not integration.requires_model_selection:
         # The integration registers the server's whole model catalog, so
         # there is nothing to pick here; the optional per-tool default (or
@@ -686,34 +716,117 @@ def launch_command(args, extra_args: list[str] | None = None):
             _optional_str(getattr(settings.integrations, f"{setting_tool}_model", None))
             or ""
         )
-    if not model and (cli_opus_model or cli_sonnet_model or cli_haiku_model):
-        model = cli_sonnet_model or cli_opus_model or cli_haiku_model or ""
-    elif not model and integration.requires_model_selection:
-        # Fetch available models from server
+    models_info_list = []
+    model_inventory = {}
+    models_discovery_succeeded = False
+    if native_model_picker or (
+        integration.requires_model_selection
+        and not model
+        and not (cli_opus_model or cli_sonnet_model or cli_haiku_model)
+    ):
         try:
             resp = requests.get(f"{base_url}/v1/models", headers=headers, timeout=5)
             resp.raise_for_status()
-            data = resp.json()
-            models = [
-                m["id"]
-                for m in data.get("data", [])
-                if m.get("model_type") in ("llm", "vlm", None)
-            ]
-        except Exception:
-            models = []
+            entries = resp.json()["data"]
+            if not isinstance(entries, list):
+                raise ValueError("model listing is not a list")
+            for entry in entries:
+                model_id = entry["id"]
+                if not isinstance(model_id, str) or not model_id:
+                    raise ValueError("invalid model id")
+                info = {**entry, **models_status_map.get(model_id, {}), "id": model_id}
+                model_inventory[model_id] = info
+                if (is_codex_chat_model if native_model_picker else _is_chat_model)(
+                    info
+                ):
+                    models_info_list.append(info)
+            models_discovery_succeeded = True
+        except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
+            if native_model_picker and (model or tool_name == "opencode"):
+                print(f"Warning: could not list oMLX models: {exc}")
+                if tool_name != "opencode":
+                    print(
+                        f"Only the requested model will be available in "
+                        f"{integration.display_name}."
+                    )
+            models_info_list = []
+            model_inventory = {}
 
-        if not models:
-            print("No models available. Load a model first.")
+    if tool_name == "opencode" and not model and not models_discovery_succeeded:
+        model = (
+            _optional_str(getattr(settings.integrations, "opencode_model", None))
+            or default_model
+        )
+
+    if native_model_picker:
+        if not is_codex_chat_model(
+            {**model_inventory.get(model, {}), **models_status_map.get(model, {})}
+        ):
+            print(
+                f"Cannot launch {integration.display_name} with non-chat model '{model}'."
+            )
             sys.exit(1)
-
-        if len(models) == 1:
-            model = models[0]
+        if tool_name == "opencode" and model:
+            alias = _optional_str(models_status_map.get(model, {}).get("model_alias"))
+            if alias and (
+                not models_discovery_succeeded
+                or any(info["id"] == alias for info in models_info_list)
+            ):
+                model = alias
+            if models_discovery_succeeded and model not in model_inventory:
+                print(f"Warning: OpenCode model '{model}' is not in the oMLX catalog.")
+                model = ""
+                explicit_model = False
+        if not model and models_info_list:
+            settings_name = (
+                "codex_model" if tool_name == "codex_app" else f"{tool_name}_model"
+            )
+            saved_model = _optional_str(
+                getattr(settings.integrations, settings_name, None)
+            )
+            available_ids = {info["id"] for info in models_info_list}
+            saved_alias = (
+                _optional_str(
+                    models_status_map.get(saved_model or "", {}).get("model_alias")
+                )
+                if tool_name == "opencode"
+                else None
+            )
+            default_alias = _optional_str(
+                models_status_map.get(default_model or "", {}).get("model_alias")
+            )
+            model = next(
+                (
+                    candidate
+                    for candidate in (
+                        saved_model,
+                        saved_alias,
+                        default_alias,
+                        default_model,
+                    )
+                    if candidate is not None and candidate in available_ids
+                ),
+                models_info_list[0]["id"],
+            )
+            print(
+                f"Using model: {model} "
+                f"(switch models inside {integration.display_name})"
+            )
+    elif not model and (cli_opus_model or cli_sonnet_model or cli_haiku_model):
+        model = cli_sonnet_model or cli_opus_model or cli_haiku_model or ""
+    elif not model and models_info_list:
+        if len(models_info_list) == 1:
+            model = models_info_list[0]["id"]
             print(f"Using model: {model}")
         else:
-            models_info_list = [
-                {"id": m_id, **models_status_map.get(m_id, {})} for m_id in models
-            ]
             model = integration.select_model(models_info_list, integration.display_name)
+
+    if not model and integration.requires_model_selection:
+        if tool_name != "opencode":
+            print("No models available. Load a model first.")
+            sys.exit(1)
+        if not models_discovery_succeeded:
+            print("No model selected; OpenCode will use its existing configuration.")
 
     # Check if tool is installed
     if not integration.is_installed():
@@ -733,7 +846,10 @@ def launch_command(args, extra_args: list[str] | None = None):
     # disabled models, but this central check prevents --model and tier flags
     # from bypassing the same restriction.
     if tool_name == "claude":
-        from .integrations.claude import claude_code_model_disabled_reason
+        from .integrations.claude import (
+            CLAUDE_CODE_MIN_CONTEXT_WINDOW,
+            claude_code_model_disabled_reason,
+        )
 
         models_to_validate = [
             ("", model),
@@ -766,7 +882,7 @@ def launch_command(args, extra_args: list[str] | None = None):
     context_window = model_info.get("max_context_window")
     if tool_name == "claude":
         # Claude's context overrides are process-wide, including tier switches
-        # and subagents. Do not advertise more than any configured model allows.
+        # and discovered models. Do not advertise more than any model allows.
         context_windows = [
             info["max_context_window"]
             for model_id in (model, opus_model, sonnet_model, haiku_model)
@@ -774,12 +890,31 @@ def launch_command(args, extra_args: list[str] | None = None):
             and isinstance(info.get("max_context_window"), int)
             and info["max_context_window"] > 0
         ]
+        from .api.claude_gateway import CLAUDE_GATEWAY_PATH
+
+        try:
+            resp = requests.get(
+                f"{base_url}{CLAUDE_GATEWAY_PATH}/v1/models",
+                headers=headers,
+                timeout=5,
+            )
+            resp.raise_for_status()
+            context_windows.extend(
+                entry["max_model_len"]
+                for entry in resp.json().get("data", [])
+                if isinstance(entry.get("max_model_len"), int)
+                and entry["max_model_len"] > 0
+            )
+        except (requests.RequestException, ValueError) as exc:
+            print(f"Warning: could not read Claude discovery context limits: {exc}")
+            print("Using the 48K discovery minimum as a conservative context limit.")
+            context_windows.append(CLAUDE_CODE_MIN_CONTEXT_WINDOW)
         context_window = min(context_windows) if context_windows else None
     ctx = IntegrationContext(
         host=connect_host,
         port=port,
         api_key=api_key,
-        model=model,
+        model=model or "",
         default_model=default_model,
         opus_model=opus_model if tool_name == "claude" else None,
         sonnet_model=sonnet_model if tool_name == "claude" else None,
@@ -789,10 +924,60 @@ def launch_command(args, extra_args: list[str] | None = None):
         model_type=model_info.get("model_type"),
         reasoning=model_info.get("enable_thinking"),
         models_status_map=models_status_map,
+        models_discovery_succeeded=models_discovery_succeeded,
+        reasoning_effort_options=tuple(
+            model_info.get("reasoning_effort_options") or ()
+        ),
+        reasoning_effort_default=model_info.get("reasoning_effort_default"),
         tools_profile=getattr(args, "tools_profile", "coding"),
         extra_args=tuple(extra_args or ()),
         cross_session=getattr(args, "cross_session", False),
+        models=(
+            tuple(
+                IntegrationModel(
+                    id=info["id"],
+                    context_window=info.get("max_context_window")
+                    or info.get("max_model_len"),
+                    model_type=info.get("model_type"),
+                    reasoning=info.get("enable_thinking"),
+                    reasoning_effort_options=tuple(
+                        info.get("reasoning_effort_options") or ()
+                    ),
+                    reasoning_effort_default=info.get("reasoning_effort_default"),
+                )
+                for info in (
+                    model_inventory.values()
+                    if tool_name == "opencode"
+                    else models_info_list
+                )
+            )
+            if native_model_picker
+            else ()
+        ),
     )
+
+    # Only warm a model the user explicitly requested; an auto-selected
+    # default may never be used once the user switches models in the client.
+    if (
+        native_model_picker
+        and explicit_model
+        and not (model_info.get("loaded") or model_info.get("is_loading"))
+    ):
+        load_model_id = (
+            model_info.get("source_model_id") or model_info.get("id") or model
+        )
+        try:
+            resp = requests.post(
+                f"{base_url}/v1/models/{quote(load_model_id, safe='')}/load",
+                headers=headers,
+                params={"wait": "false"},
+                timeout=3,
+            )
+            resp.raise_for_status()
+            print(f"Warming up model: {model} (loading in background)")
+        except requests.RequestException as exc:
+            print(f"Warning: could not warm up model '{model}': {exc}")
+            print("Launching anyway; oMLX will load the model on demand.")
 
     # Launch
     if model:
@@ -1167,7 +1352,9 @@ def cluster_command(args) -> int:
             for rank, definition in enumerate(args.node or []):
                 node_id, separator, raw_size = definition.rpartition("=")
                 if not separator or not node_id.strip() or not raw_size.strip():
-                    raise ValueError("--node must use NAME=SIZE (for example studio=256GB)")
+                    raise ValueError(
+                        "--node must use NAME=SIZE (for example studio=256GB)"
+                    )
                 nodes.append(
                     NodeBudget(
                         node_id=node_id.strip(),
@@ -1312,6 +1499,15 @@ Example directory structure:
         "protocol-aware no-op events compatible with strict clients like "
         "OpenClaw / WorkBuddy; 'comment' emits the legacy ': keep-alive' SSE "
         "comment; 'off' disables keepalive entirely",
+    )
+    serve_parser.add_argument(
+        "--responses-tool-search",
+        action="store_true",
+        default=None,
+        help="Enable Responses API deferred-tool loading and tool_search "
+        "(BM25 over tools flagged defer_loading, executed server-side). "
+        "Required for Codex lazy MCP tool loading; also gates the "
+        "supports_search_tool flag in the generated Codex model catalog",
     )
     serve_parser.add_argument(
         "--max-audio-upload-size",
