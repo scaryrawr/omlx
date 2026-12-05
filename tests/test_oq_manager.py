@@ -695,8 +695,11 @@ async def test_start_rejects_output_dir_of_active_task(fp_model_dir, monkeypatch
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "saved_trust, job_trust", [(False, False), (False, True), (True, False)]
+)
 async def test_start_route_uses_model_trust_remote_code(
-    fp_model_dir, tmp_path, monkeypatch
+    fp_model_dir, tmp_path, monkeypatch, saved_trust, job_trust
 ):
     source = fp_model_dir / "Llama-3B"
     calls = []
@@ -708,7 +711,9 @@ async def test_start_route_uses_model_trust_remote_code(
     monkeypatch.setattr("omlx.oq.quantize_oq_streaming", _fake_quantize)
     manager = OQManager(model_dirs=[str(fp_model_dir)])
     settings_manager = ModelSettingsManager(tmp_path)
-    settings_manager.set_settings("Llama-3B", ModelSettings(trust_remote_code=True))
+    settings_manager.set_settings(
+        "Llama-3B", ModelSettings(trust_remote_code=saved_trust)
+    )
     pool = SimpleNamespace(
         _entries={"Llama-3B": SimpleNamespace(model_path=str(source))}
     )
@@ -717,11 +722,14 @@ async def test_start_route_uses_model_trust_remote_code(
     monkeypatch.setattr(admin_routes, "_get_settings_manager", lambda: settings_manager)
 
     result = await admin_routes.start_oq_quantization(
-        admin_routes.OQStartRequest(model_path=str(source), oq_level=4)
+        admin_routes.OQStartRequest(
+            model_path=str(source), oq_level=4, trust_remote_code=job_trust
+        )
     )
     await manager._active_tasks[result["task"]["task_id"]]
 
-    assert [call["trust_remote_code"] for call in calls] == [True]
+    assert [call["trust_remote_code"] for call in calls] == [saved_trust or job_trust]
+    assert settings_manager.get_settings("Llama-3B").trust_remote_code is saved_trust
 
 
 class TestOQManagerHfCacheDiscovery:

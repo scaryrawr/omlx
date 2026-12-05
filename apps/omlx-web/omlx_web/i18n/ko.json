@@ -2549,5 +2549,7 @@
   "models.oq.engramPrecisionAutoBits": "자동 ({bits}비트)",
   "models.oq.engramPrecisionHelp": "Engram 및 N-gram PLE 테이블에만 적용됩니다. 자동은 기존 oQ 규칙을 따릅니다.",
   "models.oq.engramPrecision8": "8비트",
-  "models.oq.engramPrecision16": "16비트"
+  "models.oq.engramPrecision16": "16비트",
+  "models.oq.trust_remote_code": "모델 사용자 정의 코드 허용",
+  "models.oq.trust_remote_code_help": "이 양자화 작업에서 체크포인트의 Python 코드 실행을 허용합니다. 신뢰할 수 있는 소스에만 활성화하세요. 모델 설정의 기존 신뢰 설정도 적용됩니다."
 }

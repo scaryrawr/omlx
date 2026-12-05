@@ -2549,5 +2549,7 @@
   "models.oq.engramPrecisionAutoBits": "Automático ({bits} bits)",
   "models.oq.engramPrecisionHelp": "Aplica-se apenas às tabelas Engram e PLE de n-gramas. A opção automática segue as regras atuais do oQ.",
   "models.oq.engramPrecision8": "8 bits",
-  "models.oq.engramPrecision16": "16 bits"
+  "models.oq.engramPrecision16": "16 bits",
+  "models.oq.trust_remote_code": "Permitir código personalizado do modelo",
+  "models.oq.trust_remote_code_help": "Permite executar o código Python deste checkpoint nesta quantização. Ative apenas para uma fonte confiável. A confiança nas configurações do modelo continua válida."
 }

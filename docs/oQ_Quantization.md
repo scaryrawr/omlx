@@ -112,6 +112,7 @@ Sample selection uses a fixed seed, so repeated runs on the same model see the s
 | Enhanced quantization (oQe) | Uses the imatrix when rounding. Recommended |
 | Text Only | Leaves out the vision encoder of a vision-language model and writes a text-only model |
 | Preserve MTP weights | Keeps the MTP heads so Lightning MTP works after quantization. Adds `-mtp` to the name |
+| Allow custom model code | Allows the checkpoint's Python code for this quantization job. Off by default and resets when the source changes. Existing Model Settings trust still applies |
 | Engram table precision | `Auto` follows the existing oQ policy. Where supported by the source and loader, `8-bit` writes MLX affine from floating-point tables or copies the source FP8 values and scales. `16-bit` copies source BF16 or FP16 bytes. Explicit choices add `-engram8` or `-engram16` to the output name. DeepSeek V4.1 FP8 copies use the existing `-ngram` suffix |
 | Combine other model's MTP head | Grafts an MTP head from another checkpoint of the same architecture, or a Gemma 4 assistant model, into the output |
 | Non-quant weight dtype | bfloat16 (default) or float16 for unquantized weights and quantization scales. float16 adds `-fp16` to the name |

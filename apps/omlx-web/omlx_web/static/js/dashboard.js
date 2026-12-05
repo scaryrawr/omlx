@@ -740,6 +740,7 @@
             oqDtype: 'bfloat16',
             oqSensitivityModelPath: '',
             oqPreserveMtp: false,
+            oqTrustRemoteCode: false,
             oqEngramPrecision: 'auto',
             oqMtpAssistantPath: '',
             oqEnhanced: false,
@@ -8733,6 +8734,7 @@
                     const payload = {
                         ...this.oqOutputOptions(),
                         sensitivity_model_path: this.oqSensitivityModelPath,
+                        trust_remote_code: this.oqTrustRemoteCode,
                     };
                     if (this.oqEnhanced) {
                         payload.enhanced = true;
@@ -8911,6 +8913,7 @@
                 if (this._oqEngramModelPath !== this.oqSelectedModelPath) {
                     this._oqEngramModelPath = this.oqSelectedModelPath;
                     this.oqEngramPrecision = 'auto';
+                    this.oqTrustRemoteCode = false;
                 }
                 if (this.oqSelectedModelType() !== 'deepseek_v41') return;
                 if (!this.oqAvailableLevels().includes(this.oqLevel)) this.oqLevel = 4;

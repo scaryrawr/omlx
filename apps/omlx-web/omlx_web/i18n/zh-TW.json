@@ -2549,5 +2549,7 @@
   "models.oq.engramPrecisionAutoBits": "自動（{bits} 位元）",
   "models.oq.engramPrecisionHelp": "僅適用於 Engram 與 N-gram PLE 資料表。自動模式沿用現有的 oQ 規則。",
   "models.oq.engramPrecision8": "8 位元",
-  "models.oq.engramPrecision16": "16 位元"
+  "models.oq.engramPrecision16": "16 位元",
+  "models.oq.trust_remote_code": "允許模型自訂程式碼",
+  "models.oq.trust_remote_code_help": "允許在本次量化工作中執行此檢查點的 Python 程式碼。僅對可信來源啟用。模型設定中既有的信任設定仍然有效。"
 }

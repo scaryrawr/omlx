@@ -2549,5 +2549,7 @@
   "models.oq.engramPrecisionAutoBits": "Авто ({bits} бит)",
   "models.oq.engramPrecisionHelp": "Применяется только к таблицам Engram и N-грамм PLE. Режим «Авто» использует действующие правила oQ.",
   "models.oq.engramPrecision8": "8 бит",
-  "models.oq.engramPrecision16": "16 бит"
+  "models.oq.engramPrecision16": "16 бит",
+  "models.oq.trust_remote_code": "Разрешить пользовательский код модели",
+  "models.oq.trust_remote_code_help": "Разрешает код Python этого чекпойнта для данной задачи квантования. Включайте только для доверенного источника. Доверие в настройках модели также действует."
 }

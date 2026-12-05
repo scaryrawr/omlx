@@ -101,6 +101,8 @@ vm.runInContext(fs.readFileSync(path.join(root, 'omlx_web/static/js/dashboard.js
         const catalog = loadCatalog(file);
         assert.match(catalog['models.oq.engramPrecisionAutoBits'], /\{bits\}/);
         assert.ok(catalog['models.oq.engramPrecisionHelp']);
+        assert.ok(catalog['models.oq.trust_remote_code']);
+        assert.ok(catalog['models.oq.trust_remote_code_help']);
     }
     let catalog = loadCatalog('en.json');
     let lastEstimateOptions, lastStartOptions;
@@ -148,6 +150,7 @@ vm.runInContext(fs.readFileSync(path.join(root, 'omlx_web/static/js/dashboard.js
 
     app.oqSelectedModelPath = 'hy4';
     app.oqApplyModelPolicy();
+    assert.equal(app.oqTrustRemoteCode, false);
     assert.deepEqual(Array.from(app.oqEngramPrecisionChoices(), c => c.value), ['auto', '8', '16']);
     app.oqLevel = 3.5;
     assert.equal(app.oqEngramPrecisionChoices()[0].label, 'Auto (4-bit)');
@@ -170,6 +173,11 @@ vm.runInContext(fs.readFileSync(path.join(root, 'omlx_web/static/js/dashboard.js
     await stale;
     assert.equal(app.oqEstimate.output_size_bytes, 16);
     await app.startOQQuantization();
+    assert.equal(lastStartOptions.trust_remote_code, false);
+    app.oqTrustRemoteCode = true;
+
+    await app.startOQQuantization();
+    assert.equal(lastStartOptions.trust_remote_code, true);
     for (const [key, value] of Object.entries(lastEstimateOptions)) {
         assert.equal(String(lastStartOptions[key]), value, key);
     }
@@ -180,6 +188,8 @@ vm.runInContext(fs.readFileSync(path.join(root, 'omlx_web/static/js/dashboard.js
     app.oqSelectedModelPath = 'v41';
     app.oqApplyModelPolicy();
     assert.equal(app.oqEngramPrecision, 'auto');
+    assert.equal(app.oqTrustRemoteCode, false);
+
     assert.deepEqual(Array.from(app.oqEngramPrecisionChoices(), c => c.value), ['auto', '8']);
     assert.match(app.oqEngramPrecisionChoices()[1].label, /FP8/);
     app.oqEngramPrecision = '8';
@@ -192,7 +202,7 @@ vm.runInContext(fs.readFileSync(path.join(root, 'omlx_web/static/js/dashboard.js
         assert.deepEqual(Array.from(app.oqEngramPrecisionChoices(), c => c.value), ['auto']);
         await app.startOQQuantization();
     }
-    assert.deepEqual(requests, ['16', '8', 'auto', 'auto', 'auto']);
+    assert.deepEqual(requests, ['16', '16', '8', 'auto', 'auto', 'auto']);
 })().catch(error => {console.error(error); process.exitCode = 1});
 
 (async () => {

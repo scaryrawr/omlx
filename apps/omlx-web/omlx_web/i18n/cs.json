@@ -2549,5 +2549,7 @@
   "models.oq.engramPrecisionAutoBits": "Automaticky ({bits} bitů)",
   "models.oq.engramPrecisionHelp": "Platí pouze pro tabulky Engram a N-gram PLE. Automatická volba se řídí stávajícími pravidly oQ.",
   "models.oq.engramPrecision8": "8 bitů",
-  "models.oq.engramPrecision16": "16 bitů"
+  "models.oq.engramPrecision16": "16 bitů",
+  "models.oq.trust_remote_code": "Povolit vlastní kód modelu",
+  "models.oq.trust_remote_code_help": "Povolí spuštění Python kódu tohoto checkpointu pro tuto kvantizaci. Zapněte pouze pro důvěryhodný zdroj. Důvěra v Nastavení modelu nadále platí."
 }

@@ -2549,5 +2549,7 @@
   "models.oq.engramPrecisionAutoBits": "自動（{bits}ビット）",
   "models.oq.engramPrecisionHelp": "Engram と N-gram PLE のテーブルにのみ適用されます。自動は既存の oQ のルールに従います。",
   "models.oq.engramPrecision8": "8 ビット",
-  "models.oq.engramPrecision16": "16 ビット"
+  "models.oq.engramPrecision16": "16 ビット",
+  "models.oq.trust_remote_code": "モデルのカスタムコードを許可",
+  "models.oq.trust_remote_code_help": "この量子化ジョブでチェックポイントの Python コードの実行を許可します。信頼できるソースにのみ有効にしてください。モデル設定の信頼設定も適用されます。"
 }

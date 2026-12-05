@@ -1016,6 +1016,7 @@ class OQStartRequest(BaseModel):
     preserve_ngram_table: bool = False
     hadamard: bool = False
     engram_precision: str = "auto"
+    trust_remote_code: bool = False
 
 
 class HFUploadRequest(BaseModel):
@@ -10814,7 +10815,7 @@ async def start_oq_quantization(
         )
     settings_manager = _get_settings_manager()
     source = Path(request.model_path).resolve()
-    trust_remote_code = any(
+    trust_remote_code = request.trust_remote_code or any(
         settings_manager.get_settings(model_id).trust_remote_code
         for model_id, entry in _get_engine_pool()._entries.items()
         if Path(entry.model_path).resolve() == source
