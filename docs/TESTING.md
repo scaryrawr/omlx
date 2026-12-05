@@ -4,6 +4,21 @@ Server tests live in `tests/` and must not depend on `apps/`: after the full run
 
 Run `node --test` from `apps/omlx-web/tests/` to discover the standalone dashboard script tests. `test_admin_network_auth_ui.py` runs `network_auth_ui_runner.cjs` with backend-generated cases on stdin.
 
+# Live chat compatibility smoke
+
+Against an isolated server, run
+`OMLX_BASE_URL=http://127.0.0.1:18080 OMLX_TEST_MODEL=Qwen3.5-9B-oQ4e-mtp uv run --python python3.12 pytest tests/integration/test_live_tool_calling.py -m integration`.
+The selected model must appear in `/v1/models`. Cases cover streaming and
+non-streaming tool-call round trips, token usage, chat logprobs and top alternatives,
+and chat-backed decision readouts. Enable native MTP in the isolated model settings
+to exercise multi-token verification too. Keep the server's base path and `HOME`
+isolated so startup cannot overwrite the running service's cluster shim.
+
+Run `uv run --python python3.12 pytest tests/integration/test_responses_tool_merge.py`
+for mocked protocol checks. The Anthropic cases verify that generation and token
+counting share the same tools, thinking, reasoning effort, and multimodal
+processor options, and that template errors remain visible on both endpoints.
+
 # Qwen3.5 text-only checkpoint tests
 
 Run `python -m pytest -q tests/test_oq.py -k Qwen35TextCheckpoint` to check
@@ -81,11 +96,15 @@ Run `python -m pytest -q tests/test_engine_teardown.py tests/test_engine_core.py
 
 # Claude launcher tests
 
-Run `python -m pytest -q tests/test_cli.py tests/test_integrations.py` to check model selection, saved tier precedence, and the final Claude Code environment. Mixed-context cases verify that the selected initial model is passed through `ANTHROPIC_MODEL` and that the process-wide context and auto-compact limits use the smallest known context window across the initial model and configured tiers. Larger models consequently compact at that shared limit; models without reported limits cannot contribute a limit.
+Run `python -m pytest -q tests/test_cli.py tests/test_integrations.py` to check model selection, saved tier precedence, and the final Claude Code environment. Mixed-context cases verify that the selected initial model is passed through `ANTHROPIC_MODEL` and that the process-wide context and auto-compact limits use the smallest known context window across the initial model, configured tiers, and discoverable chat models. Larger models consequently compact at that shared limit; models without reported limits cannot contribute a limit.
+
+Run `UV_PYTHON=python3.12 uv run --python python3.12 pytest tests/test_integrations.py tests/test_cli.py tests/test_v1_models_visibility.py tests/test_server.py` for Claude gateway discovery.
+These tests cover the launch environment, discovery filtering and authentication, unchanged standard model IDs, streaming Messages, token counts, and exposed-profile settings.
+Gateway IDs wrap the served ID with `omlx-claude/`, including the initial model and configured tiers.
 
 # ModernBERT embedding tests
 
-Run `python -m pytest -q tests/test_modernbert_attention.py tests/test_embedding.py tests/test_mlx_embeddings_compat.py` to check finite padded attention, single-input equivalence, local-window masking, and embedding integration. The attention regression covers fp16, bf16, and fp32 at lengths around the affected SDPA tile boundaries.
+Run `python -m pytest -q tests/test_modernbert_attention.py tests/test_embedding.py` to check finite padded attention, single-input equivalence, local-window masking, and embedding integration. The attention regression covers fp16, bf16, and fp32 at lengths around the affected SDPA tile boundaries.
 
 # Transformers engine tests
 
@@ -227,6 +246,12 @@ Run `python -m pytest -q tests/test_mlx_lm_mtp_patch.py -k "spec_command_buffers
 Run `python -m pytest -q tests/test_bailing_hybrid_patch.py -k mtp` for the Ling (`bailing_hybrid`) MTP head. Tiny random-weight models check that a partial rollback equals decoding only the accepted tokens, that the nextn layer loads as `mtp.0.*` (and loads with MTP off when an export drops it), that greedy BatchGenerator output matches plain decode, and that oQ with Preserve MTP keeps the head. Draft acceptance and speed need a real Ling checkpoint.
 
 ### Batched DFlash drafter
+
+Run `UV_PYTHON=python3.12 uv run --python python3.12 pytest tests/test_mlx_vlm_qwen4_exp_compat.py tests/test_dflash_model_types.py tests/test_model_loading.py -q -k "dflash or native_verify_starts or mtp_one_row_step"` for Qwen3.8 Flash Next.
+The tiny Qwen4 tests check completed-layer stream means with two/four streams, deferred writes on/off, and prefill, single-token, and batched inputs. They also cover capture ordering, final logits and native MTP residuals, rejection rollback, unequal batch acceptance, scoped decode observation, DFlash2 proposals, and failed-forward cleanup.
+The loader test requires DFlash dispatch with native MTP disabled.
+The native MTP tests retain raw hyperstream hidden states and one transaction per verification.
+These tests do not load real checkpoints or measure speed.
 
 Run `python -m pytest tests/test_dflash_batched.py tests/test_mlx_lm_mtp_patch.py -q -k "dflash or block_drafter or drafter"`. `test_dflash_batched.py` builds tiny DFlash2, Laguna and Muse Glimmer drafters with random weights and checks that the batched forward matches each family's mlx-vlm `draft_block` (MiMo's value scale and trained mask embedding against a v1 reference with scaled `v_proj` weights and a replaced mask-token row), that rows drafted together match the same rows drafted alone across ring wrap-around, ragged context segments and cohort changes, and covers prefill seed window slicing, prefix-hit context restore, block-size clamping and verify-mode parsing. The `block_drafter` cases in `test_mlx_lm_mtp_patch.py` drive the Lightning MTP verify path with a table drafter on the CountingModel harness and require token parity with standard decoding, one context entry per committed position (including late joins) and release of finished rows; the drafter-target cases check layer captures on Qwen3 and Qwen3.5 text targets and require greedy parity with plain decode for tiny Qwen3 and Laguna targets, including Laguna's sliding window wrapping; on NAX hosts `test_mimo_v2_patch.py` also checks that MiMo's fused decode loop reports the same layer captures as the reference loop. Real drafter acceptance and throughput need a target checkpoint with its DFlash draft and are measured against the standard batched engine.
 
