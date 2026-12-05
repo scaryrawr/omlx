@@ -20,7 +20,6 @@ When TurboQuantKVCache is detected, routes attention to:
 
 import logging
 from functools import cache
-from typing import Optional
 
 import mlx.core as mx
 from mlx_lm.models.cache import create_causal_mask
@@ -898,12 +897,18 @@ def _patch_vlm_target_verify_attention() -> None:
         return
     if getattr(q35_lang, "_omlx_tq_target_verify_patched", False):
         return
-    if getattr(q35_lang, "_qwen3_5_left_padded_attention", None) is None:
+    helper_name = "_target_verify_left_padded_attention"
+    original = getattr(q35_lang, helper_name, None)
+    if original is None:
+        helper_name = "_qwen3_5_left_padded_attention"
+        original = getattr(q35_lang, helper_name, None)
+    if original is None:
         return
     # The bounded padded-verify kernel returns None for TurboQuant caches
     # without calling inward, so keep it inside this wrapper.
-    qwen35_verify_attention.apply(q35_lang)
-    original = q35_lang._qwen3_5_left_padded_attention
+    if helper_name == "_qwen3_5_left_padded_attention":
+        qwen35_verify_attention.apply(q35_lang)
+    original = getattr(q35_lang, helper_name)
 
     def patched(queries, keys, values, *, cache, scale, mask):
         from mlx_vlm.turboquant import TurboQuantKVCache as _TQCache
@@ -920,9 +925,7 @@ def _patch_vlm_target_verify_attention() -> None:
 
         sdpa = q35_lang.scaled_dot_product_attention
         if queries.shape[0] == 1 and not isinstance(mask, mx.array):
-            return sdpa(
-                queries, keys, values, cache=cache, scale=scale, mask="causal"
-            )
+            return sdpa(queries, keys, values, cache=cache, scale=scale, mask="causal")
         if queries.shape[0] > 1 and isinstance(real_cache, BatchTurboQuantKVCache):
             if not isinstance(mask, mx.array):
                 # left_padded_decode passes no mask; the padding must stay masked.
@@ -941,8 +944,8 @@ def _patch_vlm_target_verify_attention() -> None:
         dk, dv = real_cache.dequantize(keys_state=keys, values_state=values)
         dk = dk.astype(queries.dtype)
         dv = dv.astype(queries.dtype)
-        L = queries.shape[2]
-        prefix_len = dk.shape[-2] - L
+        query_length = queries.shape[2]
+        prefix_len = dk.shape[-2] - query_length
         return mx.concatenate(
             [
                 sdpa(
@@ -957,12 +960,13 @@ def _patch_vlm_target_verify_attention() -> None:
                         else None
                     ),
                 )
-                for i in range(L)
+                for i in range(query_length)
             ],
             axis=2,
         )
 
-    q35_lang._qwen3_5_left_padded_attention = patched
+    setattr(q35_lang, helper_name, patched)
+    q35_lang._omlx_tq_target_verify_helper = helper_name
     q35_lang._omlx_tq_target_verify_original = original
     q35_lang._omlx_tq_target_verify_patched = True
 
@@ -998,8 +1002,8 @@ def apply_turboquant_attention_patch() -> bool:
         values,
         cache,
         scale: float,
-        mask: Optional[mx.array],
-        sinks: Optional[mx.array] = None,
+        mask: mx.array | None,
+        sinks: mx.array | None = None,
     ) -> mx.array:
         from mlx_vlm.turboquant import TurboQuantKVCache as _TQCache
 
@@ -1095,13 +1099,9 @@ def apply_turboquant_attention_patch() -> bool:
                 old_query_block_size = getattr(
                     real_cache, "prefill_query_block_size", None
                 )
-                old_key_chunk_size = getattr(
-                    real_cache, "prefill_key_chunk_size", None
-                )
+                old_key_chunk_size = getattr(real_cache, "prefill_key_chunk_size", None)
                 try:
-                    real_cache.prefill_query_block_size = (
-                        _LONG_PREFILL_QUERY_BLOCK_SIZE
-                    )
+                    real_cache.prefill_query_block_size = _LONG_PREFILL_QUERY_BLOCK_SIZE
                     real_cache.prefill_key_chunk_size = _LONG_PREFILL_KEY_CHUNK_SIZE
                     return real_cache.quantized_attention(
                         queries,
@@ -1150,19 +1150,24 @@ def apply_turboquant_attention_patch() -> bool:
     # Also patch any model modules that already imported it locally
     # Covers both mlx_lm (LLM) and mlx_vlm (VLM) model modules
     import sys
+
     for mod_name, mod in list(sys.modules.items()):
         if mod is None:
             continue
-        if not (mod_name.startswith("mlx_lm.models.") or mod_name.startswith("mlx_vlm.models.")):
+        if not (
+            mod_name.startswith("mlx_lm.models.")
+            or mod_name.startswith("mlx_vlm.models.")
+        ):
             continue
         if hasattr(mod, "scaled_dot_product_attention"):
-            func = getattr(mod, "scaled_dot_product_attention")
+            func = mod.scaled_dot_product_attention
             if func is original_sdpa or func is not patched_sdpa:
-                setattr(mod, "scaled_dot_product_attention", patched_sdpa)
+                mod.scaled_dot_product_attention = patched_sdpa
 
     # Also patch mlx_vlm.models.base if loaded
     try:
         from mlx_vlm.models import base as vlm_base
+
         if hasattr(vlm_base, "scaled_dot_product_attention"):
             vlm_base.scaled_dot_product_attention = patched_sdpa
     except ImportError:

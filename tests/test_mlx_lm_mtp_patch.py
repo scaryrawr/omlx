@@ -15,16 +15,17 @@ import mlx.core as mx
 import mlx.nn as nn
 import pytest
 from mlx.utils import tree_flatten
-from omlx.cache.type_registry import CacheTypeRegistry
-from mlx_lm.generate_utils import BatchCounters
 from mlx_lm.generate import BatchGenerator
+from mlx_lm.generate_utils import BatchCounters
 from mlx_lm.models import qwen3, qwen3_5
 from mlx_lm.models.cache import KVCache, make_prompt_cache
 from mlx_vlm.models.cache import BatchPoolingCache
 from mlx_vlm.speculative.drafters.dflash2.config import DFlash2Config
 from mlx_vlm.speculative.drafters.dflash2.dflash2 import DFlash2DraftModel
+from test_scheduler_logits_processors import branchy_dfa, dfa_processor, forced_dfa
 
 from omlx.api.grammar import GrammarConstraintProcessor
+from omlx.cache.type_registry import CacheTypeRegistry
 from omlx.model_settings import ModelSettings
 from omlx.patches import batched_decode_qmm, mlx_lm_mtp, qwen35_verify_qmm
 from omlx.patches.laguna import laguna_model
@@ -45,7 +46,6 @@ from omlx.utils.model_loading import (
     maybe_apply_pre_load_patches,
 )
 from omlx.utils.sampling import make_sampler
-from test_scheduler_logits_processors import branchy_dfa, dfa_processor, forced_dfa
 
 # ---------------------------------------------------------------------------
 # Patch orchestrator + sub-modules
@@ -176,6 +176,7 @@ class TestMtpBoundaryCommit:
 
         monkeypatch.setattr(bg, "_call_backbone", fake_backbone)
         monkeypatch.setattr(bg, "_chain_rollback", fake_rollback)
+
         def draft(*args, **kwargs):
             if draft_calls is not None:
                 draft_calls.append(kwargs.get("prepared_block"))
@@ -710,6 +711,7 @@ class TestQwen35MoeSanitize:
     @pytest.fixture()
     def moe_model(self):
         from types import SimpleNamespace
+
         from mlx_lm.models import qwen3_5_moe as moe
 
         args = SimpleNamespace(
@@ -1012,10 +1014,10 @@ class TestBatchGeneratorDispatch:
 
     def test_decode_eligibility_reads_model_instance_flag_not_global(self):
         from omlx.patches.mlx_lm_mtp import (
+            batch_generator,
             is_mtp_active,
             set_mtp_active,
         )
-        from omlx.patches.mlx_lm_mtp import batch_generator
 
         model = SimpleNamespace(
             mtp=object(),
@@ -1068,10 +1070,10 @@ class TestBatchGeneratorDispatch:
 
     def test_is_mtp_eligible_requires_mtp_forward_and_solo_batch(self):
         from omlx.patches.mlx_lm_mtp import (
+            batch_generator,
             is_mtp_active,
             set_mtp_active,
         )
-        from omlx.patches.mlx_lm_mtp import batch_generator
 
         _is_mtp_eligible = batch_generator._is_mtp_eligible
 
@@ -1133,10 +1135,10 @@ class TestBatchGeneratorDispatch:
 
     def test_singleton_activation_waits_for_batch_generator_safe_point(self):
         from omlx.patches.mlx_lm_mtp import (
+            batch_generator,
             is_mtp_active,
             set_mtp_active,
         )
-        from omlx.patches.mlx_lm_mtp import batch_generator
 
         class _MtpModel:
             def __init__(self):
@@ -1163,8 +1165,11 @@ class TestBatchGeneratorDispatch:
             set_mtp_active(prior_active)
 
     def test_singleton_activation_blocked_after_standard_multirow_decode(self):
-        from omlx.patches.mlx_lm_mtp import is_mtp_active, set_mtp_active
-        from omlx.patches.mlx_lm_mtp import batch_generator
+        from omlx.patches.mlx_lm_mtp import (
+            batch_generator,
+            is_mtp_active,
+            set_mtp_active,
+        )
 
         class _MtpModel:
             def __init__(self):
@@ -1432,13 +1437,9 @@ class TestBatchGeneratorDispatch:
             del gen_batch._omlx_mtp_state
             return True
 
-        monkeypatch.setattr(
-            batch_generator, "_is_mtp_batch_eligible", lambda _: False
-        )
+        monkeypatch.setattr(batch_generator, "_is_mtp_batch_eligible", lambda _: False)
         monkeypatch.setattr(batch_generator, "_is_mtp_eligible", lambda _: True)
-        monkeypatch.setattr(
-            batch_generator, "_handoff_mtp_for_late_join", fake_handoff
-        )
+        monkeypatch.setattr(batch_generator, "_handoff_mtp_for_late_join", fake_handoff)
         monkeypatch.setattr(
             batch_generator,
             "_prepare_mtp_state_for_next",
@@ -1469,9 +1470,7 @@ class TestBatchGeneratorDispatch:
         )
         sentinel = ["mtp-step"]
 
-        monkeypatch.setattr(
-            batch_generator, "_is_mtp_batch_eligible", lambda _: False
-        )
+        monkeypatch.setattr(batch_generator, "_is_mtp_batch_eligible", lambda _: False)
         monkeypatch.setattr(batch_generator, "_is_mtp_eligible", lambda _: True)
         monkeypatch.setattr(
             batch_generator,
@@ -1481,9 +1480,7 @@ class TestBatchGeneratorDispatch:
         monkeypatch.setattr(
             batch_generator, "_prepare_mtp_state_for_next", lambda _: state
         )
-        monkeypatch.setattr(
-            batch_generator, "_mtp_next", lambda _b, _s: sentinel
-        )
+        monkeypatch.setattr(batch_generator, "_mtp_next", lambda _b, _s: sentinel)
 
         assert GenerationBatch.next(batch) is sentinel
 
@@ -1506,9 +1503,7 @@ class TestBatchGeneratorDispatch:
             extract_cache=lambda _idx: [],
             tokens=[[]],
         )
-        monkeypatch.setattr(
-            batch_generator, "_is_mtp_batch_eligible", lambda _: False
-        )
+        monkeypatch.setattr(batch_generator, "_is_mtp_batch_eligible", lambda _: False)
         monkeypatch.setattr(batch_generator, "_is_mtp_eligible", lambda _: False)
         monkeypatch.setattr(batch_generator, "_drop_mtp_state", lambda *_, **__: None)
 
@@ -1758,8 +1753,11 @@ class TestBatchGeneratorDispatch:
         assert batch._omlx_mtp_park_state.tokens_remaining == 256
 
     def test_batch_eligibility_requires_safe_activation(self, monkeypatch):
-        from omlx.patches.mlx_lm_mtp import is_mtp_active, set_mtp_active
-        from omlx.patches.mlx_lm_mtp import batch_generator
+        from omlx.patches.mlx_lm_mtp import (
+            batch_generator,
+            is_mtp_active,
+            set_mtp_active,
+        )
 
         class _MtpModel:
             _omlx_mtp_multi_request = True
@@ -1804,8 +1802,11 @@ class TestBatchGeneratorDispatch:
         # cache offsets rarely align. Activation must not require alignment:
         # each row is seeded from its own extract_cache view and steady-state
         # row cycles diverge the offsets anyway (#2150).
-        from omlx.patches.mlx_lm_mtp import is_mtp_active, set_mtp_active
-        from omlx.patches.mlx_lm_mtp import batch_generator
+        from omlx.patches.mlx_lm_mtp import (
+            batch_generator,
+            is_mtp_active,
+            set_mtp_active,
+        )
 
         class _Offset:
             def __init__(self, values):
@@ -1843,8 +1844,11 @@ class TestBatchGeneratorDispatch:
         # only. A batch's first decode step is always standard (MTP has not
         # activated yet), so blocking batch activation on the marker would
         # permanently lock every batch out of row-wise MTP (#2150).
-        from omlx.patches.mlx_lm_mtp import is_mtp_active, set_mtp_active
-        from omlx.patches.mlx_lm_mtp import batch_generator
+        from omlx.patches.mlx_lm_mtp import (
+            batch_generator,
+            is_mtp_active,
+            set_mtp_active,
+        )
 
         class _MtpModel:
             _omlx_mtp_multi_request = True
@@ -1943,9 +1947,7 @@ class TestBatchGeneratorDispatch:
         padded = SimpleNamespace(
             uids=[1],
             _omlx_mtp_saw_standard_multirow_decode=True,
-            prompt_cache=[
-                _CacheList(SimpleNamespace(left_padding=_Padding([3])))
-            ],
+            prompt_cache=[_CacheList(SimpleNamespace(left_padding=_Padding([3])))],
         )
         batch_generator._maybe_clear_multirow_marker(padded)
         assert padded._omlx_mtp_saw_standard_multirow_decode is True
@@ -1965,8 +1967,8 @@ class TestBatchGeneratorDispatch:
 
     def test_mtp_state_valid_requires_single_matching_uid(self):
         from omlx.patches.mlx_lm_mtp.batch_generator import (
-            _MtpState,
             _mtp_state_valid_for_batch,
+            _MtpState,
         )
 
         state = _MtpState(uid=7)
@@ -1979,8 +1981,8 @@ class TestBatchGeneratorDispatch:
 
     def test_drop_invalid_mtp_state_after_batch_reshape(self):
         from omlx.patches.mlx_lm_mtp.batch_generator import (
-            _MtpState,
             _drop_invalid_mtp_state,
+            _MtpState,
         )
 
         batch = SimpleNamespace(uids=[1, 2], _omlx_mtp_state=_MtpState(uid=1))
@@ -1992,8 +1994,8 @@ class TestBatchGeneratorDispatch:
 
     def test_drop_invalid_mtp_state_keeps_matching_singleton(self):
         from omlx.patches.mlx_lm_mtp.batch_generator import (
-            _MtpState,
             _drop_invalid_mtp_state,
+            _MtpState,
         )
 
         state = _MtpState(uid=1)
@@ -2280,9 +2282,7 @@ class TestMtpCompatibilityHelpers:
 
     @pytest.mark.parametrize("model_type", ["mimo_v2", "mimo_v2_flash"])
     def test_is_mtp_compatible_mimo_v2(self, model_type):
-        assert (
-            _is_mtp_compatible({"num_nextn_predict_layers": 3}, model_type) is True
-        )
+        assert _is_mtp_compatible({"num_nextn_predict_layers": 3}, model_type) is True
 
     def test_is_mtp_compatible_gemma4_unified(self):
         config = {
@@ -2323,6 +2323,168 @@ class TestRowExactVerifyGate:
 
         bg._call_backbone(_Model(), mx.zeros((batch, 4), dtype=mx.int32), [])
         assert calls[0] == (True, armed)
+
+
+class TestBackboneCaptureDispatch:
+    @pytest.mark.parametrize("capture_ids", [None, []])
+    def test_mrope_adapter_verification_keeps_position_binding(self, capture_ids):
+        from mlx_vlm.models.base import LanguageModelOutput
+
+        values = mx.zeros((1, 3, 4))
+        rollback = object()
+        calls = []
+
+        class Target:
+            def speculative_verify_logits(self, *args):
+                pytest.fail("Direct verifier bypassed adapter position binding")
+
+            def __call__(self, inputs, **kwargs):
+                calls.append(kwargs)
+                return LanguageModelOutput(
+                    logits=values,
+                    hidden_states=[values],
+                    gdn_states=rollback,
+                )
+
+        model = _adapter(Target())
+        model._uses_mrope = True
+        model.set_batch_rope_deltas(mx.array([7.0]))
+        cache = [SimpleNamespace(offset=14)]
+        actual = bg._call_backbone_captured(
+            model, mx.array([[1, 2, 3]]), cache, 1, capture_ids
+        )
+
+        assert actual == (values, values, rollback, None)
+        assert len(calls) == 1
+        assert calls[0]["n_confirmed"] == 1
+        assert calls[0]["position_ids"].tolist() == [[[21, 22, 23]]] * 3
+
+    @pytest.mark.parametrize("adapter", [False, True])
+    @pytest.mark.parametrize("n_confirmed", [0, 1])
+    def test_backbone_capture_uses_capture_bearing_verification(
+        self, adapter, n_confirmed
+    ):
+        from mlx_vlm.models.base import LanguageModelOutput
+
+        requested = [61, 5, 33, 19, 47]
+        inputs = mx.array([[1, 2, 3, 4, 5]])
+        logits = mx.zeros((1, 5, 8))
+        hidden = mx.full((1, 5, 4), 63)
+        rollback = object()
+        calls = []
+
+        class Target:
+            def speculative_verify_logits(self, inputs, cache, sampler):
+                return hidden, {}, rollback, sampler(logits)
+
+            def __call__(self, inputs, **kwargs):
+                calls.append(kwargs)
+                return LanguageModelOutput(
+                    logits=logits,
+                    hidden_states=[
+                        mx.full((1, 5, 4), layer)
+                        for layer in kwargs["capture_layer_ids"]
+                    ]
+                    + [hidden],
+                    gdn_states=rollback,
+                )
+
+        target = Target()
+        model = _adapter(target) if adapter else target
+        cache = []
+        actual = bg._call_backbone_captured(
+            model, inputs, cache, n_confirmed=n_confirmed, capture_layer_ids=requested
+        )
+        assert actual[0] is logits
+        assert actual[1] is hidden
+        assert actual[2] is rollback
+        assert len(actual[3]) == len(requested)
+        for layer, capture in zip(requested, actual[3]):
+            assert capture.shape == (1, 5, 4)
+            assert mx.all(capture == layer)
+        expected = {
+            "cache": cache,
+            "return_hidden": True,
+            "capture_layer_ids": requested,
+        }
+        if n_confirmed:
+            expected["n_confirmed"] = n_confirmed
+        assert calls == [expected]
+
+    @pytest.mark.parametrize("capture_ids", [None, []])
+    def test_backbone_capture_empty_keeps_exact_convenience_path(self, capture_ids):
+        values = mx.zeros((1, 3, 4))
+        rollback = object()
+        calls = []
+
+        class Target:
+            def speculative_verify_logits(self, inputs, cache, sampler):
+                calls.append(tuple(inputs.shape))
+                return values, {}, rollback, sampler(values)
+
+            def __call__(self, inputs, **kwargs):
+                pytest.fail("Native no-capture verification lost its fast path")
+
+        actual = bg._call_backbone_captured(
+            Target(), mx.array([[1, 2, 3]]), [], 1, capture_ids
+        )
+        assert actual == (values, values, rollback, None)
+        assert calls == [(1, 3)]
+
+    @pytest.mark.parametrize("size", [2, 3])
+    def test_backbone_capture_none_preserves_tuple_outputs(self, size):
+        values = mx.zeros((1, 3, 4))
+        rollback = object() if size == 3 else None
+
+        class Target:
+            def __call__(self, inputs, **kwargs):
+                return (values, values, rollback)[:size]
+
+        actual = bg._call_backbone_captured(
+            Target(), mx.array([[1, 2, 3]]), [], n_confirmed=1
+        )
+        assert actual == (values, values, rollback, None)
+
+    @pytest.mark.parametrize("result_kind", ["tuple2", "tuple3", "short", "error"])
+    def test_backbone_capture_contract_errors_disarm_verification(
+        self, monkeypatch, result_kind
+    ):
+        from mlx_vlm.models.base import LanguageModelOutput
+
+        armed = []
+        monkeypatch.setattr(
+            bg._rollback_mod, "set_undo_armed", lambda value: armed.append(value)
+        )
+        qmm = []
+        monkeypatch.setattr(
+            bg, "_set_verify_qmm_armed", lambda value, **kwargs: qmm.append(value)
+        )
+
+        class Target:
+            def __call__(self, inputs, **kwargs):
+                if result_kind == "error":
+                    raise RuntimeError("capture producer failed")
+                if result_kind == "short":
+                    return LanguageModelOutput(
+                        logits=mx.zeros((1, 3, 8)),
+                        hidden_states=[mx.zeros((1, 3, 4))],
+                    )
+                return (None,) * (2 if result_kind == "tuple2" else 3)
+
+        error = RuntimeError if result_kind == "error" else TypeError
+        match = (
+            "capture producer failed"
+            if result_kind == "error"
+            else (
+                "0 captures for 2 requested"
+                if result_kind == "short"
+                else "tuple output cannot carry layer captures"
+            )
+        )
+        with pytest.raises(error, match=match):
+            bg._call_backbone_captured(Target(), mx.array([[1, 2, 3]]), [], 1, [0, 2])
+        assert armed == [True, False]
+        assert qmm == [True, False]
 
 
 class TestPreLoadPatchDispatch:
@@ -2549,9 +2711,9 @@ class TestMTPPatchSelfHealing:
             )
         except TypeError as e:
             # Must not be the n_confirmed signature error.
-            assert "n_confirmed" not in str(
-                e
-            ), f"signature still rejects n_confirmed: {e}"
+            assert "n_confirmed" not in str(e), (
+                f"signature still rejects n_confirmed: {e}"
+            )
         except Exception:
             # Any other error is fine — body needs real tensors.
             pass
@@ -2605,8 +2767,7 @@ class TestMTPPatchSelfHealing:
         # (has our marker attribute set in the new implementation).
         current_call = GatedDeltaNet.__dict__.get("__call__")
         assert getattr(current_call, "_omlx_mtp_call_marker", False), (
-            "__call__ should carry the MTP marker after re-apply, "
-            f"got {current_call!r}"
+            f"__call__ should carry the MTP marker after re-apply, got {current_call!r}"
         )
 
 
@@ -2796,8 +2957,8 @@ class TestRotatingCacheMtpUndo:
 
     def test_unarmed_update_keeps_stock_semantics(self):
         import mlx.core as mx
-
         from mlx_lm.models.cache import RotatingKVCache
+
         from omlx.patches.mlx_lm_mtp import cache_rollback
 
         cache_rollback.apply()
@@ -2809,9 +2970,9 @@ class TestRotatingCacheMtpUndo:
         assert cache.trim(1) == 0
 
     def test_grow_mode_trim_unchanged(self):
-        import mlx.core as mx
 
         from mlx_lm.models.cache import RotatingKVCache
+
         from omlx.patches.mlx_lm_mtp import cache_rollback
 
         cache_rollback.apply()
@@ -3096,17 +3257,14 @@ class TestLoopTaxHygiene:
             _arm_std_tax_probe(gb, 15.0, uid=7)
             self._drain_probe(gb)  # tax 1.5 >= warn threshold
             assert any(
-                "MTP loop tax measured" in r.message
-                and r.levelno == logging.INFO
+                "MTP loop tax measured" in r.message and r.levelno == logging.INFO
                 for r in caplog.records
             )
             caplog.clear()
             gb2 = self._fake_batch([8])
             _arm_std_tax_probe(gb2, 11.0, uid=8)
             self._drain_probe(gb2)  # tax 1.1 < warn threshold -> DEBUG only
-            assert not any(
-                "MTP loop tax measured" in r.message for r in caplog.records
-            )
+            assert not any("MTP loop tax measured" in r.message for r in caplog.records)
 
     def test_effective_loop_tax_decays_toward_default(self):
         import time
@@ -3230,7 +3388,9 @@ class TestReconcileChunked:
             arr[0, -1, 5] = 10.0
             return mx.array(arr)
 
-        monkeypatch.setattr(batch_generator, "_rebuild_singleton_cache", lambda m: [_FakeCache()])
+        monkeypatch.setattr(
+            batch_generator, "_rebuild_singleton_cache", lambda m: [_FakeCache()]
+        )
         tokens = list(range(1300))
         state = batch_generator._MtpState(uid=1, queue=deque())
         batch = SimpleNamespace(
@@ -3834,6 +3994,12 @@ class CapturingCountingModel(CountingModel):
         )
 
 
+class ExactCapturingCountingModel(CapturingCountingModel):
+    def speculative_verify_logits(self, inputs, cache, sampler):
+        out = self(inputs, cache=cache, return_hidden=True, n_confirmed=1)
+        return out.hidden_states[-1], {}, out.gdn_states, sampler(out.logits)
+
+
 class TableDrafter:
     """Block drafter proposing successors, optionally wrong from a position."""
 
@@ -3894,8 +4060,8 @@ class TableDrafter:
         self.released.extend(uids)
 
 
-def _drafted_counting_model(depth, wrong_from=None, adaptive=False):
-    model = CapturingCountingModel()
+def _drafted_counting_model(depth, wrong_from=None, adaptive=False, exact_verify=False):
+    model = ExactCapturingCountingModel() if exact_verify else CapturingCountingModel()
     model._omlx_mtp_depth = depth
     model._omlx_drafter = TableDrafter(depth, wrong_from=wrong_from, adaptive=adaptive)
     return model
@@ -3916,8 +4082,9 @@ def _verify_widths(model):
         (2, False, True),
     ],
 )
+@pytest.mark.parametrize("exact_verify", [False, True])
 def test_block_drafter_matches_standard_and_feeds_committed_context(
-    wrong_from, late_join, adaptive
+    wrong_from, late_join, adaptive, exact_verify
 ):
     prompts = [[1, 2], [10, 11, 12], [30, 31]]
     limits = [12, 8, 15]
@@ -3925,7 +4092,9 @@ def test_block_drafter_matches_standard_and_feeds_committed_context(
     standard._omlx_mtp_decode_enabled = False
     expected, _ = generate(standard, prompts, limits, late_join=late_join)
 
-    model = _drafted_counting_model(5, wrong_from=wrong_from, adaptive=adaptive)
+    model = _drafted_counting_model(
+        5, wrong_from=wrong_from, adaptive=adaptive, exact_verify=exact_verify
+    )
     output, terminal = generate(model, prompts, limits, late_join=late_join)
     assert output == expected
     drafter = model._omlx_drafter
@@ -3939,6 +4108,8 @@ def test_block_drafter_matches_standard_and_feeds_committed_context(
     # whose pipelined step also forwards the newest token.
     for uid in terminal:
         assert drafter.fed[uid] - len(output[uid]) in ((0, 1) if adaptive else (0,))
+        assert len(output[uid]) == limits[uid]
+        assert terminal[uid].finish_reason == "length"
     # Finished rows leave the drafter registry.
     assert sorted(drafter.released) == sorted(terminal)
 
@@ -3958,7 +4129,7 @@ def test_first_token_streams_before_mtp_init(monkeypatch, limit, align, fail, se
     def spy(gen_batch, **kwargs):
         seen.append(gen_batch._num_tokens[0])
         if fail:
-            raise bg._MtpStepFallback("no draft")
+            raise bg._MtpStepFallbackError("no draft")
         return init(gen_batch, **kwargs)
 
     monkeypatch.setattr(bg, "_post_init_mtp", spy)
@@ -4067,6 +4238,57 @@ def test_block_drafter_proposals_are_verified_under_the_grammar(kind, sampled):
     assert output[0] == FORCED
     assert model._omlx_drafter.jobs > 0
     assert any(n_confirmed == 1 for _, n_confirmed in model.calls)
+
+
+def test_exact_capture_block_drafter_stop_keeps_survivor_correct():
+    model = _drafted_counting_model(5, exact_verify=True)
+    output, terminal = generate(
+        model, [[1, 2], [10, 11, 12]], [12, 9], stop_tokens=[[6]]
+    )
+    assert output[0] == [3, 4, 5, 6]
+    assert terminal[0].finish_reason == "stop"
+    assert output[1] == list(range(13, 22))
+    assert terminal[1].finish_reason == "length"
+    cache = terminal[0].prompt_cache[0]
+    assert cache.keys[0, 0, : cache.offset, 0].tolist() == [1, 2, 3, 4, 5]
+    for uid in terminal:
+        assert model._omlx_drafter.fed[uid] == len(output[uid])
+
+
+def test_exact_capture_block_drafter_cancellation_releases_context():
+    bg.apply()
+    cache_rollback.apply()
+    model = _drafted_counting_model(5, wrong_from=2, exact_verify=True)
+    gen = BatchGenerator(
+        model, sampler=lambda lp: mx.argmax(lp, -1), prefill_batch_size=3, max_tokens=24
+    )
+    try:
+        uids = gen.insert([[1, 2], [10, 11], [20, 21]])
+        output = {uid: [] for uid in uids}
+        cancelled = None
+        terminal = {}
+        for step in range(60):
+            if step == 3:
+                gen.remove([uids[1]])
+                cancelled = len(output[uids[1]])
+            _, responses = gen.next()
+            for response in responses:
+                assert response.uid not in terminal
+                if cancelled is not None:
+                    assert response.uid != uids[1]
+                output[response.uid].append(response.token)
+                if response.finish_reason:
+                    terminal[response.uid] = response
+            if len(terminal) == 2:
+                break
+        assert model._omlx_drafter.jobs > 0
+        assert len(output[uids[1]]) == cancelled
+        assert output[uids[0]] == list(range(3, 27))
+        assert output[uids[2]] == list(range(22, 46))
+        assert all(response.finish_reason == "length" for response in terminal.values())
+        assert set(model._omlx_drafter.released) == set(uids)
+    finally:
+        gen.close()
 
 
 def test_block_drafter_serves_sampled_rows_with_draft_distribution():
@@ -4612,9 +4834,9 @@ def test_second_row_uses_stochastic_acceptance(monkeypatch):
     )
     assert output[0] == list(range(3, 13))
     assert output[1] == list(range(12, 22))
-    assert any(
-        rows > 1 for rows in seen
-    ), "Target verification must use stochastic acceptance"
+    assert any(rows > 1 for rows in seen), (
+        "Target verification must use stochastic acceptance"
+    )
 
 
 def test_failed_rollback_recovers_committed_tokens(monkeypatch):
@@ -4720,7 +4942,7 @@ def test_fixed_depth_drafts_the_full_depth_every_cycle(prompts):
 
 def test_unrecoverable_batch_cache_failure_does_not_resume_decode(monkeypatch):
     def fail(*args, **kwargs):
-        raise bg._MtpStepFallback("injected verify failure")
+        raise bg._MtpStepFallbackError("injected verify failure")
 
     monkeypatch.setattr(bg, "_run_verify_cycle_batched", fail)
     monkeypatch.setattr(bg, "_rebuild_singleton_cache", lambda model: None)
@@ -4910,7 +5132,9 @@ def test_greedy_verify_targets_match_the_serial_greedy_sampler():
     row[0, 5] = 2.984375
     row[0, 100] = 3.0
     rows = mx.concatenate([row, row[:, ::-1]])
-    serial = mx.concatenate([make_sampler(temp=0.0)(bg._logprobs(r[None])) for r in rows])
+    serial = mx.concatenate(
+        [make_sampler(temp=0.0)(bg._logprobs(r[None])) for r in rows]
+    )
     targets = bg._greedy_targets(bg._logprobs(rows))
     assert serial.tolist() == [5, 4095 - 100]
     assert mx.argmax(rows, axis=-1).tolist() != serial.tolist()
@@ -5126,7 +5350,6 @@ def _model(family):
 
         qwen35_model.apply()
         from mlx_lm.models.qwen3_5 import TextModel, TextModelArgs
-
         from test_mtp_prompt_priming import TINY_CONFIG
 
         return TextModel(
@@ -5225,6 +5448,242 @@ def _model(family):
         fixture.close()
         return model
     raise AssertionError(family)
+
+
+def _exact_capture_qwen(family, layers=4, bits=None):
+    from mlx_vlm.models.qwen3_5 import config, language
+    from test_mtp_prompt_priming import TINY_CONFIG
+
+    from omlx.patches.mlx_vlm_mtp import qwen35_vlm_runtime
+
+    qwen35_vlm_runtime.apply()
+    if family == "moe":
+        from mlx_vlm.models.qwen3_5_moe import config, language
+
+        from omlx.patches.mlx_vlm_mtp import qwen35_moe_vlm_runtime
+
+        qwen35_moe_vlm_runtime.apply()
+    args = config.TextConfig.from_dict(
+        dict(
+            TINY_CONFIG,
+            model_type="qwen3_5_moe" if family == "moe" else "qwen3_5",
+            num_hidden_layers=layers,
+            tie_word_embeddings=False,
+            num_experts=4,
+            num_experts_per_tok=2,
+            moe_intermediate_size=64,
+            shared_expert_intermediate_size=64,
+        )
+    )
+    target = language.LanguageModel(
+        args, config.ModelConfig(args, config.VisionConfig(), args.model_type)
+    )
+    if bits is not None:
+        nn.quantize(target, bits=bits, group_size=32)
+        target.set_dtype(mx.bfloat16)
+    mx.eval(target.parameters())
+    return _adapter(target)
+
+
+def _assert_exact_capture_cache(actual, expected, *, atol=0):
+    assert len(actual) == len(expected)
+    for left, right in zip(actual, expected):
+        a, b = tree_flatten(left.state), tree_flatten(right.state)
+        assert [key for key, _ in a] == [key for key, _ in b]
+        for (_, value), (_, reference) in zip(a, b):
+            if isinstance(value, mx.array):
+                assert value.shape == reference.shape
+                assert value.dtype == reference.dtype
+                assert mx.allclose(
+                    value, reference, atol=atol, rtol=1e-5 if atol else 0
+                )
+            else:
+                assert value == reference
+        if hasattr(left, "offset"):
+            assert mx.array_equal(mx.array(left.offset), mx.array(right.offset))
+        assert getattr(left, "_speculation", None) is None
+
+
+@pytest.mark.parametrize("family", ["dense", "moe"])
+def test_mrope_mtp_verify_without_drafter_keeps_exact_transaction(family):
+    from mlx_vlm.speculative.cache_state import SpeculativeCacheTransaction
+
+    mx.random.seed(946)
+    model = _exact_capture_qwen(family, bits=4)
+    model._uses_mrope = True
+    model.set_batch_rope_deltas(mx.array([7.0]))
+    cache = model._language_model.make_cache()
+    mx.eval(model(mx.array([[3, 4, 5]]), cache=cache))
+    reference = copy.deepcopy(cache)
+    inputs = mx.array([[6, 7, 8, 9]])
+    result = bg._call_backbone(model, inputs, cache, n_confirmed=1)
+    transaction = result[2]
+    assert isinstance(transaction, SpeculativeCacheTransaction)
+    try:
+        mx.eval(result[0], result[1])
+        assert bg._chain_rollback(model, cache, 0, 3, transaction)
+        committed = bg._call_backbone(model, inputs[:, :1], reference, n_confirmed=1)
+        committed[2].commit(1)
+        _assert_exact_capture_cache(cache, reference, atol=1e-6)
+        next_input = mx.array([[10]])
+        actual = model(next_input, cache=cache)
+        expected = model(next_input, cache=reference)
+        assert mx.allclose(actual, expected, atol=1e-5, rtol=1e-5)
+        assert mx.array_equal(mx.argmax(actual, -1), mx.argmax(expected, -1))
+    finally:
+        transaction.abort()
+
+
+@pytest.mark.parametrize(
+    "family,layers,capture_ids,bits",
+    [
+        ("dense", 64, [61, 5, 33, 19, 47], None),
+        ("dense", 4, [3, 0, 3, 2], None),
+        ("dense", 4, [2, 0], 4),
+        ("moe", 4, [3, 0, 2], None),
+    ],
+)
+def test_exact_capture_matches_verifier_tensors(
+    monkeypatch, family, layers, capture_ids, bits
+):
+    from mlx_vlm.models.qwen3_5 import language
+    from mlx_vlm.speculative.cache_state import SpeculativeCacheTransaction
+
+    mx.random.seed(916)
+    model = _exact_capture_qwen(family, layers, bits)
+    target = model._language_model
+    prefix = mx.array([[3, 4, 5]])
+    inputs = mx.array([[6, 7, 8, 9, 10]])
+    cache = target.make_cache()
+    mx.eval(model(prefix, cache=cache))
+    reference_cache = copy.deepcopy(cache)
+    verifier = language._EXACT_SPECULATIVE_VERIFIER
+    original = verifier._layer
+    reference_layers = {}
+    indices = {id(layer): index for index, layer in enumerate(target.model.layers)}
+
+    def record(layer, *args, **kwargs):
+        out = original(layer, *args, **kwargs)
+        reference_layers[indices[id(layer)]] = out
+        return out
+
+    with monkeypatch.context() as m:
+        m.setattr(verifier, "_layer", record)
+        logits, hidden, transaction = bg._call_backbone(
+            model, inputs, reference_cache, n_confirmed=1
+        )
+    assert isinstance(transaction, SpeculativeCacheTransaction)
+    transaction.commit(inputs.shape[1])
+    assert set(reference_layers) == set(range(layers))
+    verified = []
+    original_verify = verifier.verify
+
+    def verify(*args, **kwargs):
+        verified.append(kwargs["capture_layer_ids"])
+        return original_verify(*args, **kwargs)
+
+    monkeypatch.setattr(verifier, "verify", verify)
+    actual = bg._call_backbone_captured(
+        model, inputs, cache, n_confirmed=1, capture_layer_ids=capture_ids
+    )
+    transaction = actual[2]
+    assert isinstance(transaction, SpeculativeCacheTransaction)
+    try:
+        assert verified == [sorted({*capture_ids, layers - 1})]
+        assert mx.array_equal(actual[0], logits)
+        assert mx.array_equal(actual[1], hidden)
+        assert mx.array_equal(actual[1], reference_layers[layers - 1])
+        assert len(actual[3]) == len(capture_ids)
+        for layer, capture in zip(capture_ids, actual[3]):
+            assert capture.shape == (1, 5, 64)
+            assert mx.array_equal(capture, reference_layers[layer])
+        assert bg._chain_rollback(model, cache, 4, 4, transaction)
+        assert not transaction.active
+        _assert_exact_capture_cache(cache, reference_cache)
+    finally:
+        transaction.abort()
+
+
+@pytest.mark.parametrize("family", ["dense", "moe"])
+def test_exact_capture_prefill_commits_transaction(family):
+    mx.random.seed(935)
+    model = _exact_capture_qwen(family)
+    cache = model._language_model.make_cache()
+    reference = copy.deepcopy(cache)
+    inputs = mx.array([[3, 4, 5]])
+    actual = bg._call_backbone_captured(model, inputs, cache, capture_layer_ids=[2, 0])
+    expected = bg._call_backbone(model, inputs, reference, n_confirmed=1)
+    expected[2].commit(inputs.shape[1])
+    assert actual[2] is None
+    assert mx.array_equal(actual[0], expected[0])
+    assert mx.array_equal(actual[1], expected[1])
+    assert len(actual[3]) == 2
+    _assert_exact_capture_cache(cache, reference)
+
+
+@pytest.mark.parametrize("accepted", [0, 1, 4])
+@pytest.mark.parametrize("bits", [None, 4])
+def test_exact_capture_rollback_matches_native_verifier(accepted, bits):
+    from mlx_vlm.speculative.cache_state import SpeculativeCacheTransaction
+
+    mx.random.seed(927)
+    model = _exact_capture_qwen("dense", bits=bits)
+    cache = model._language_model.make_cache()
+    mx.eval(model(mx.array([[3, 4, 5]]), cache=cache))
+    reference = copy.deepcopy(cache)
+    inputs = mx.array([[6, 7, 8, 9, 10]])
+    result = bg._call_backbone_captured(
+        model, inputs, cache, n_confirmed=1, capture_layer_ids=[2, 0]
+    )
+    transaction = result[2]
+    assert isinstance(transaction, SpeculativeCacheTransaction)
+    try:
+        assert bg._chain_rollback(model, cache, accepted, 4, transaction)
+        assert not transaction.active
+        # The last-hidden-only native verifier is an independent capture-free path.
+        reference_result = bg._call_backbone(model, inputs, reference, n_confirmed=1)
+        reference_result[2].commit(accepted + 1)
+        _assert_exact_capture_cache(cache, reference)
+        next_input = mx.array([[11]])
+        actual_logits = model(next_input, cache=cache)
+        expected_logits = model(next_input, cache=reference)
+        assert mx.array_equal(actual_logits, expected_logits)
+        assert mx.array_equal(
+            mx.argmax(actual_logits, axis=-1), mx.argmax(expected_logits, axis=-1)
+        )
+        _assert_exact_capture_cache(cache, reference)
+    finally:
+        transaction.abort()
+
+
+@pytest.mark.parametrize("accepted", [0, 1, 4])
+def test_exact_capture_rollback_matches_committed_prefix(accepted):
+    mx.random.seed(927)
+    model = _exact_capture_qwen("dense")
+    cache = model._language_model.make_cache()
+    mx.eval(model(mx.array([[3, 4, 5]]), cache=cache))
+    reference = copy.deepcopy(cache)
+    inputs = mx.array([[6, 7, 8, 9, 10]])
+    result = bg._call_backbone_captured(
+        model, inputs, cache, n_confirmed=1, capture_layer_ids=[2, 0]
+    )
+    transaction = result[2]
+    try:
+        assert bg._chain_rollback(model, cache, accepted, 4, transaction)
+        committed = bg._call_backbone(
+            model, inputs[:, : accepted + 1], reference, n_confirmed=1
+        )
+        committed[2].commit(accepted + 1)
+        # Different FP32 window lengths can change reductions at roundoff scale.
+        _assert_exact_capture_cache(cache, reference, atol=1e-6)
+        next_input = mx.array([[11]])
+        actual = model(next_input, cache=cache)
+        expected = model(next_input, cache=reference)
+        assert mx.allclose(actual, expected, atol=1e-6, rtol=1e-5)
+        assert mx.array_equal(mx.argmax(actual, -1), mx.argmax(expected, -1))
+        _assert_exact_capture_cache(cache, reference, atol=1e-6)
+    finally:
+        transaction.abort()
 
 
 @pytest.mark.parametrize("family,queued", [("qwen", True), ("qwen_vlm", False)])
@@ -5414,9 +5873,7 @@ def test_late_join_as_batch_row_finishes_hands_off_without_replay(monkeypatch):
 
 
 @pytest.mark.parametrize("family", ["qwen", "qwen4"])
-def test_qwen_late_join_as_batch_row_finishes_skips_history_replay(
-    family, monkeypatch
-):
+def test_qwen_late_join_as_batch_row_finishes_skips_history_replay(family, monkeypatch):
     monkeypatch.setattr(mlx_lm_mtp, "_MTP_ACTIVE", True)
     # Reconcile reads capacity-managed caches; the scheduler patches at import.
     apply_batch_kv_capacity_patch()
@@ -5448,7 +5905,15 @@ def test_qwen_late_join_as_batch_row_finishes_skips_history_replay(
     ]
     + [
         (family, False, True, 2)
-        for family in ["v41", "gemma", "v4_dspark", "inkling", "nemotron", "glm", "step"]
+        for family in [
+            "v41",
+            "gemma",
+            "v4_dspark",
+            "inkling",
+            "nemotron",
+            "glm",
+            "step",
+        ]
     ],
 )
 def test_multi_request_mtp_or_singleton_only_matches_standard(
@@ -5549,9 +6014,9 @@ def test_multi_request_mtp_or_singleton_only_matches_standard(
             assert not shared_shapes
             return
         assert batch_calls
-        assert set(calls) == set(
-            range(batch_size)
-        ), "Every UID must execute MTP, not standard fallback"
+        assert set(calls) == set(range(batch_size)), (
+            "Every UID must execute MTP, not standard fallback"
+        )
         if unequal_depths and family in {"qwen", "qwen_vlm", "glm5"}:
             assert len(draft_depths) > 1, "The mismatched-depth case must vary depths"
         if family not in {"v41", "step"}:
@@ -7177,7 +7642,6 @@ def test_batch_park_expires_while_cohorts_come_and_go():
     assert mtp_cycles > 0.9 * (6000 - first_mtp) - 5 * 6000 / 50
 
 
-
 def test_batch_park_backoff_survives_cohort_changes():
     """A cohort that starts after a park ended measures MTP again, and when
     MTP loses again it parks for the doubled cooldown although the cohort that
@@ -7214,6 +7678,7 @@ def test_batch_park_backoff_survives_cohort_changes():
     fresh.park()
     assert fresh.remaining == 128
 
+
 def test_rows_rebuilt_under_a_lowered_policy_depth_keep_tokens(monkeypatch):
     """A fallback rebuilds rows that draft deeper than the lowered policy depth."""
     advance = fused_batch.advance
@@ -7222,7 +7687,7 @@ def test_rows_rebuilt_under_a_lowered_policy_depth_keep_tokens(monkeypatch):
     def fall_back_once(batch, batch_state):
         if not fired and batch._omlx_mtp_batch_policy.cur < 2:
             fired.append(True)
-            raise bg._MtpStepFallback("test")
+            raise bg._MtpStepFallbackError("test")
         return advance(batch, batch_state)
 
     monkeypatch.setattr(fused_batch, "advance", fall_back_once)
