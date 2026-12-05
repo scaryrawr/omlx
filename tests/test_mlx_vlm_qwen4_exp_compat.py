@@ -191,8 +191,15 @@ def test_media_markers_expand_in_token_space():
     assert spliced == [50, *image_block, 51, *video_blocks, 52]
 
 
-def test_qwen4_exp_config_normalizes_reference_layer_type():
+@pytest.mark.parametrize("layer_type", ["full_attention", "indexed_attention"])
+def test_qwen4_exp_config_normalizes_reference_layer_type(layer_type):
     config = _tiny_config()
+    config.text_config = type(config.text_config)(
+        **{
+            **vars(config.text_config),
+            "layer_types": ["linear_attention", layer_type],
+        }
+    )
     assert config.text_config.layer_types == [
         "linear_attention",
         "qwen_sparse_attention",
@@ -823,8 +830,9 @@ def _mlx_lm_layout(model, params):
 
 @pytest.mark.parametrize("vision", [False, True])
 @pytest.mark.parametrize("mode", ["resident", "mmap"])
+@pytest.mark.parametrize("layer_type", ["qwen_sparse_attention", "indexed_attention"])
 def test_qwen4_mlx_lm_conversion_loads_like_the_runtime_layout(
-    monkeypatch, tmp_path, vision, mode
+    monkeypatch, tmp_path, vision, mode, layer_type
 ):
     config = _tiny_config()
     qwen4 = importlib.import_module("mlx_vlm.models.qwen4_exp")
@@ -850,7 +858,11 @@ def test_qwen4_mlx_lm_conversion_loads_like_the_runtime_layout(
     }
     raw = {
         "model_type": "qwen4_moe",
-        "text_config": {**vars(config.text_config), "model_type": "qwen4_moe_text"},
+        "text_config": {
+            **vars(config.text_config),
+            "model_type": "qwen4_moe_text",
+            "layer_types": ["linear_attention", layer_type],
+        },
         "image_token_id": 60,
         "video_token_id": 61,
         "vision_start_token_id": 58,
