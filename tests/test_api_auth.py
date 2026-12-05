@@ -649,6 +649,8 @@ class TestUnauthenticatedInference:
             "/v1/decisions",
             "/v1/responses",
             "/v1/audio/speech",
+            "/v1/images/generations",
+            "/v1/images/edits",
             "/tokenize",
             "/v1/tokenize",
             "/detokenize",
@@ -668,6 +670,31 @@ class TestUnauthenticatedInference:
         settings.auth.allow_unauthenticated_inference = True
         # An empty payload reaches request validation only after auth succeeds.
         assert client.post(path, json={}).status_code == expected
+
+    @pytest.mark.parametrize(
+        "method,path",
+        [
+            ("POST", "/v1/videos"),
+            ("GET", "/v1/videos"),
+            ("GET", "/v1/videos/example"),
+            ("GET", "/v1/videos/example/content"),
+            ("DELETE", "/v1/videos/example"),
+        ],
+    )
+    def test_video_inference_auth_gate(
+        self, configured_server, monkeypatch, method, path
+    ):
+        server, settings = configured_server
+        monkeypatch.setattr(server.app.state, "video_jobs", None)
+        client = TestClient(server.app)
+        settings.auth.allow_unauthenticated_inference = False
+        assert client.request(method, path).status_code == 401
+        response = client.request(
+            method, path, headers={"Authorization": "Bearer management-key"}
+        )
+        assert response.status_code == 503
+        settings.auth.allow_unauthenticated_inference = True
+        assert client.request(method, path).status_code == 503
 
     @pytest.mark.parametrize(
         "method,path",

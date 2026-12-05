@@ -14,6 +14,7 @@ from fastapi import HTTPException
 
 import omlx.server  # noqa: F401 - ensure server module is imported first
 from omlx.admin import routes as admin_routes
+from omlx.engine.splash import SplashEngine
 from omlx.engine_pool import EngineEntry, EnginePool
 from omlx.model_settings import ModelSettings
 
@@ -376,6 +377,56 @@ def _idle_engine() -> MagicMock:
     return engine
 
 
+def _idle_splash_engine() -> MagicMock:
+    engine = MagicMock(spec=SplashEngine)
+    engine.has_active_requests.return_value = False
+    engine.scheduler = None
+    engine._engine = None
+    return engine
+
+
+@pytest.mark.asyncio
+async def test_changed_persisted_splash_context_reloads_loaded_engine():
+    pool, entry = _failed_pool()
+    entry.engine = _idle_splash_engine()
+    entry.load_failed = False
+    pool._unload_engine = AsyncMock()
+
+    result = await _update_settings(
+        pool,
+        ModelSettings(external_engine="splash", max_context_window=32768),
+        admin_routes.ModelSettingsRequest(max_context_window=49152),
+    )
+
+    assert result["requires_reload"] is True
+    assert result["auto_unloaded"] is True
+    assert result["reload_deferred"] is False
+    pool._unload_engine.assert_awaited_once_with("ling")
+
+
+@pytest.mark.asyncio
+async def test_unchanged_or_omitted_splash_context_keeps_loaded_engine():
+    pool, entry = _failed_pool()
+    entry.engine = _idle_splash_engine()
+    entry.load_failed = False
+    pool._unload_engine = AsyncMock()
+
+    unchanged = await _update_settings(
+        pool,
+        ModelSettings(external_engine="splash", max_context_window=32768),
+        admin_routes.ModelSettingsRequest(max_context_window=32768),
+    )
+    omitted = await _update_settings(
+        pool,
+        ModelSettings(external_engine="splash", max_context_window=32768),
+        admin_routes.ModelSettingsRequest(temperature=0.5),
+    )
+
+    assert unchanged["requires_reload"] is False
+    assert omitted["requires_reload"] is False
+    pool._unload_engine.assert_not_awaited()
+
+
 @pytest.mark.asyncio
 async def test_gpu_power_limit_saves_without_reload():
     pool, entry = _failed_pool()
@@ -580,13 +631,15 @@ async def test_oq_a8_is_refused_outside_validated_families(config_type):
     entry.config_model_type = config_type
     settings = ModelSettings()
 
-    with patch.object(admin_routes, "_oq_a8_kernels_available", return_value=True):
-        with pytest.raises(admin_routes.HTTPException) as excinfo:
-            await _update_settings(
-                pool,
-                settings,
-                admin_routes.ModelSettingsRequest(a8_prefill_enabled=True),
-            )
+    with (
+        patch.object(admin_routes, "_oq_a8_kernels_available", return_value=True),
+        pytest.raises(admin_routes.HTTPException) as excinfo,
+    ):
+        await _update_settings(
+            pool,
+            settings,
+            admin_routes.ModelSettingsRequest(a8_prefill_enabled=True),
+        )
 
     assert excinfo.value.status_code == 400
     assert "Flash-Next" in excinfo.value.detail
@@ -697,10 +750,14 @@ async def test_oq_a8_choice_is_kept_without_native_int8_kernels():
         )
         assert settings.a8_prefill_enabled is False
         await _update_settings(
-            pool, settings, admin_routes.ModelSettingsRequest(prefill_helper_node_id="m5")
+            pool,
+            settings,
+            admin_routes.ModelSettingsRequest(prefill_helper_node_id="m5"),
         )
         await _update_settings(
-            pool, settings, admin_routes.ModelSettingsRequest(prefill_helper_node_id=None)
+            pool,
+            settings,
+            admin_routes.ModelSettingsRequest(prefill_helper_node_id=None),
         )
     assert settings.a8_prefill_enabled is False
 

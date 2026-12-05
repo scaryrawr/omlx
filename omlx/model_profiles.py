@@ -44,6 +44,7 @@ UNIVERSAL_PROFILE_FIELDS = (
 
 # Model-specific fields — eligible for per-model profiles only (never templates).
 MODEL_SPECIFIC_PROFILE_FIELDS = (
+    "mm_processor_kwargs",
     "turboquant_kv_enabled",
     "turboquant_kv_scheme",
     "turboquant_kv_bits",
@@ -163,9 +164,7 @@ def _filter_and_sanitize(
     dropped on save and when overlaying stored (possibly legacy) records.
     """
     data = rename_legacy_fields(data)
-    return {
-        k: v for k, v in data.items() if k in allowed and v is not None and v != ""
-    }
+    return {k: v for k, v in data.items() if k in allowed and v is not None and v != ""}
 
 
 def filter_universal_fields(data: dict[str, Any]) -> dict[str, Any]:
@@ -267,7 +266,7 @@ class GlobalTemplate:
 
 def utcnow() -> datetime:
     """Return current UTC time (single-source helper for testability)."""
-    return datetime.now(timezone.utc)
+    return datetime.now(timezone.utc)  # noqa: UP017
 
 
 class InvalidProfileNameError(ValueError):

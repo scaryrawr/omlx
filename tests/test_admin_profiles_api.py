@@ -6,9 +6,10 @@ import json
 import re
 import zlib
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
 from omlx.admin import recipe as settings_recipe
@@ -28,6 +29,7 @@ class _FakeEntry:
         self.engine_type = engine_type
         self.model_type = model_type
         self.config_model_type = config_model_type
+        self.model_format = None
         self.engine = None
         self.is_pinned = False
         self.is_loading = False
@@ -41,6 +43,8 @@ class _FakePool:
     def __init__(self):
         self._entries = {"model-a": _FakeEntry("model-a")}
         self.recommended_sampling = {}
+        self.request_unload = AsyncMock(return_value=True)
+        self._load_engine = AsyncMock()
 
     def get_entry(self, model_id):
         return self._entries.get(model_id)
@@ -68,6 +72,9 @@ class _FakePool:
     def _engine_runtime_signature(self, model_id, runtime_settings=None):
         return ()
 
+    def external_engine_id(self, model_id, model_settings):
+        return model_settings.external_engine
+
     def splash_target(self, model_id, model_settings):
         return None, ""
 
@@ -83,6 +90,20 @@ class _FakePool:
 
 class _FakeServerState:
     default_model = None
+
+
+@pytest.mark.asyncio
+async def test_settings_reset_requires_initialized_engine_pool(client, monkeypatch):
+    _, mgr = client
+    mgr.set_settings("model-a", ModelSettings(temperature=0.3))
+    monkeypatch.setattr(admin_routes, "_get_engine_pool", None)
+
+    with pytest.raises(HTTPException) as error:
+        await admin_routes._apply_settings_snapshot(
+            _FakeEntry("model-a"), "model-a", {}, reset=True
+        )
+    assert error.value.status_code == 503
+    assert mgr.get_settings("model-a").temperature == 0.3
 
 
 @pytest.fixture
@@ -141,10 +162,13 @@ class TestKVCompressionSettings:
         url = "/admin/api/models/model-a/settings"
         assert c.put(url, json={"turboquant_kv_scheme": "affine4"}).status_code == 400
         assert c.put(url, json={"turboquant_kv_bits": 4}).status_code == 200
-        r = c.put(url, json={
-            "turboquant_kv_enabled": True,
-            "turboquant_kv_scheme": "affine4",
-        })
+        r = c.put(
+            url,
+            json={
+                "turboquant_kv_enabled": True,
+                "turboquant_kv_scheme": "affine4",
+            },
+        )
         assert r.status_code == 200, r.text
         assert r.json()["settings"]["turboquant_kv_scheme"] == "affine4"
         assert c.put(url, json={"turboquant_kv_bits": 3}).status_code == 400
@@ -153,7 +177,9 @@ class TestKVCompressionSettings:
         assert r.json()["settings"]["turboquant_kv_scheme"] == "affine4"
         assert r.json()["settings"]["turboquant_kv_bits"] == 4
         assert mgr.get_settings("model-a").turboquant_kv_enabled is True
-        r = c.put(url, json={"turboquant_kv_scheme": "turboquant", "turboquant_kv_bits": 2.5})
+        r = c.put(
+            url, json={"turboquant_kv_scheme": "turboquant", "turboquant_kv_bits": 2.5}
+        )
         assert r.status_code == 200, r.text
         assert mgr.get_settings("model-a").turboquant_kv_bits == 2.5
 
@@ -175,10 +201,13 @@ class TestKVCompressionSettings:
         assert r.status_code == 400, r.text
         assert "KV cache compression" in r.json()["detail"]
         assert mgr.get_settings("model-a") == original
-        r = c.put("/admin/api/models/model-a/settings", json={
-            "turboquant_kv_enabled": enable_compression,
-            "vlm_mtp_enabled": not enable_compression,
-        })
+        r = c.put(
+            "/admin/api/models/model-a/settings",
+            json={
+                "turboquant_kv_enabled": enable_compression,
+                "vlm_mtp_enabled": not enable_compression,
+            },
+        )
         assert r.status_code == 200, r.text
 
 
@@ -191,12 +220,20 @@ class TestProfileRoutes:
             "turboquant_kv_scheme": scheme,
             "turboquant_kv_bits": bits,
         }
-        r = c.post("/admin/api/models/model-a/profiles", json={
-            "name": "affine", "display_name": scheme.title(), "settings": settings,
-        })
+        r = c.post(
+            "/admin/api/models/model-a/profiles",
+            json={
+                "name": "affine",
+                "display_name": scheme.title(),
+                "settings": settings,
+            },
+        )
         assert r.status_code == 200, r.text
         assert r.json()["profile"]["settings"] == settings
-        assert "turboquant_kv_scheme" in c.get("/admin/api/profile-fields").json()["model_specific"]
+        assert (
+            "turboquant_kv_scheme"
+            in c.get("/admin/api/profile-fields").json()["model_specific"]
+        )
         r = c.post("/admin/api/models/model-a/profiles/affine/apply")
         assert r.status_code == 200, r.text
         assert r.json()["settings"]["turboquant_kv_scheme"] == scheme
@@ -205,10 +242,136 @@ class TestProfileRoutes:
     def test_invalid_kv_profile_does_not_persist(self, client):
         c, mgr = client
         settings = {"turboquant_kv_scheme": "affine8", "turboquant_kv_bits": 4}
-        r = c.post("/admin/api/models/model-a/profiles", json={
-            "name": "bad", "display_name": "Bad", "settings": settings,
-        })
+        r = c.post(
+            "/admin/api/models/model-a/profiles",
+            json={
+                "name": "bad",
+                "display_name": "Bad",
+                "settings": settings,
+            },
+        )
         assert r.status_code in (400, 422), r.text
+        assert mgr.list_profiles("model-a") == []
+
+    def test_minicpm_dspark_settings_use_batched_compatibility(self, client, tmp_path):
+        c, mgr = client
+        helper = tmp_path / "paired-helper"
+        helper.mkdir()
+        (helper / "config.json").write_text(
+            json.dumps(
+                {
+                    "model_type": "qwen3",
+                    "architectures": ["Qwen3DSparkModel"],
+                    "dflash_config": {"projector_type": "dspark"},
+                }
+            )
+        )
+        entry = admin_routes._get_engine_pool().get_entry("model-a")
+        entry.config_model_type = "minicpmv4_7"
+        entry.engine_type = "vlm"
+        entry.model_type = "vlm"
+        response = c.put(
+            "/admin/api/models/model-a/settings",
+            json={
+                "dflash_enabled": True,
+                "dflash_draft_model": str(helper),
+                "dflash_verify_mode": "dflash",
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert mgr.get_settings("model-a").dflash_enabled is True
+        assert admin_routes._dflash_compat_for_model(
+            {
+                "config_model_type": "minicpmv4_7",
+                "engine_type": "vlm",
+                "model_path": entry.model_path,
+            }
+        ) == (True, "")
+
+    def test_processor_controls_reject_other_models_without_saving(self, client):
+        c, mgr = client
+        response = c.post(
+            "/admin/api/models/model-a/profiles",
+            json={
+                "name": "visual",
+                "display_name": "Visual",
+                "settings": {"mm_processor_kwargs": {"downsample_mode": "4x"}},
+            },
+        )
+        assert response.status_code == 400
+        assert "MiniCPM-V 4.7" in response.json()["detail"]
+        assert mgr.list_profiles("model-a") == []
+
+    def test_processor_controls_survive_profile_save_and_apply(self, client):
+        c, mgr = client
+        entry = admin_routes._get_engine_pool().get_entry("model-a")
+        entry.config_model_type = "minicpmv4_7"
+        options = {"downsample_mode": "4x", "max_slice_nums": 36}
+        response = c.post(
+            "/admin/api/models/model-a/profiles",
+            json={
+                "name": "visual",
+                "display_name": "Visual",
+                "settings": {"mm_processor_kwargs": options},
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["profile"]["settings"]["mm_processor_kwargs"] == options
+        response = c.post("/admin/api/models/model-a/profiles/visual/apply")
+        assert response.status_code == 200, response.text
+        assert mgr.get_settings("model-a").mm_processor_kwargs == options
+
+    def test_processor_profile_defaults_clear_previous_controls(self, client):
+        c, mgr = client
+        admin_routes._get_engine_pool().get_entry(
+            "model-a"
+        ).config_model_type = "minicpmv4_7"
+        response = c.put(
+            "/admin/api/models/model-a/settings",
+            json={
+                "mm_processor_kwargs": {"downsample_mode": "4x", "max_slice_nums": 36}
+            },
+        )
+        assert response.status_code == 200, response.text
+        response = c.post(
+            "/admin/api/models/model-a/profiles",
+            json={
+                "name": "default-visual",
+                "display_name": "Default Visual",
+                "settings": {"mm_processor_kwargs": {}},
+            },
+        )
+        assert response.status_code == 200, response.text
+        assert response.json()["profile"]["settings"]["mm_processor_kwargs"] == {}
+        response = c.post("/admin/api/models/model-a/profiles/default-visual/apply")
+        assert response.status_code == 200, response.text
+        assert mgr.get_settings("model-a").mm_processor_kwargs == {}
+
+    @pytest.mark.parametrize(
+        "options",
+        [
+            {"stack_frames": 4},
+            {"max_slice_nums": True},
+            {"max_slice_nums": 0},
+            {"max_slice_nums": 1.5},
+        ],
+    )
+    def test_processor_profile_controls_are_validated_before_saving(
+        self, client, options
+    ):
+        c, mgr = client
+        admin_routes._get_engine_pool().get_entry(
+            "model-a"
+        ).config_model_type = "minicpmv4_7"
+        response = c.post(
+            "/admin/api/models/model-a/profiles",
+            json={
+                "name": "visual",
+                "display_name": "Visual",
+                "settings": {"mm_processor_kwargs": options},
+            },
+        )
+        assert response.status_code == 422, response.text
         assert mgr.list_profiles("model-a") == []
 
     def test_list_profiles_empty(self, client):
@@ -346,6 +509,96 @@ class TestProfileRoutes:
         r = c.post("/admin/api/models/model-a/profiles/coding/apply")
         assert r.status_code == 200
         assert r.json()["settings"]["active_profile_name"] == "coding"
+
+    @pytest.mark.parametrize("kind", ["profile", "template"])
+    def test_persisted_context_apply_unloads_loaded_splash(self, client, kind):
+        c, mgr = client
+        pool = admin_routes._get_engine_pool()
+        entry = pool.get_entry("model-a")
+        entry.engine = MagicMock()
+        mgr.set_settings(
+            "model-a",
+            ModelSettings(external_engine="splash", max_context_window=32768),
+        )
+        if kind == "profile":
+            mgr.save_profile(
+                "model-a",
+                "large",
+                "Large",
+                None,
+                {"max_context_window": 49152},
+            )
+            path = "/admin/api/models/model-a/profiles/large/apply"
+        else:
+            mgr.save_template(
+                "large",
+                "Large",
+                None,
+                {"max_context_window": 49152},
+            )
+            path = "/admin/api/models/model-a/profile-templates/large/apply"
+
+        response = c.post(path)
+
+        assert response.status_code == 200, response.text
+        assert mgr.get_settings("model-a").max_context_window == 49152
+        pool.request_unload.assert_awaited_once_with(
+            "model-a", reason="settings changed", abort_active=False
+        )
+        pool._load_engine.assert_not_awaited()
+
+    def test_persisted_context_apply_defers_busy_splash_unload(self, client):
+        c, mgr = client
+        pool = admin_routes._get_engine_pool()
+        pool.get_entry("model-a").engine = MagicMock()
+        pool.request_unload.return_value = False
+        mgr.set_settings(
+            "model-a",
+            ModelSettings(external_engine="splash", max_context_window=32768),
+        )
+        mgr.save_profile(
+            "model-a",
+            "large",
+            "Large",
+            None,
+            {"max_context_window": 49152},
+        )
+
+        response = c.post("/admin/api/models/model-a/profiles/large/apply")
+
+        assert response.status_code == 200, response.text
+        assert mgr.get_settings("model-a").max_context_window == 49152
+        assert pool.get_entry("model-a").engine is not None
+        pool.request_unload.assert_awaited_once_with(
+            "model-a", reason="settings changed", abort_active=False
+        )
+        pool._load_engine.assert_not_awaited()
+
+    def test_transient_profile_context_does_not_persist_or_unload(self, client):
+        _, mgr = client
+        pool = admin_routes._get_engine_pool()
+        pool.get_entry("model-a").engine = MagicMock()
+        mgr.set_settings(
+            "model-a",
+            ModelSettings(external_engine="splash", max_context_window=32768),
+        )
+        mgr.save_profile(
+            "model-a",
+            "request-only",
+            "Request only",
+            None,
+            {"max_context_window": 49152},
+            expose_as_model=True,
+        )
+
+        model_id, runtime = mgr.get_exposed_profile_runtime_settings_for_request(
+            "model-a:request-only"
+        )
+
+        assert model_id == "model-a"
+        assert runtime.max_context_window == 49152
+        assert mgr.get_settings("model-a").max_context_window == 32768
+        pool.request_unload.assert_not_awaited()
 
     def test_apply_profile_resolves_vlm_mtp_processor_conflict(self, client):
         c, mgr = client
@@ -782,6 +1035,56 @@ class TestModelsResponseActiveProfile:
         assert settings["dflash_enabled"] is False
         assert settings["mtp_enabled"] is False
         assert settings["vlm_mtp_enabled"] is False
+
+    def test_admin_model_type_override_accepts_image(self, client):
+        c, mgr = client
+        r = c.put(
+            "/admin/api/models/model-a/settings",
+            json={
+                "model_type_override": "image",
+            },
+        )
+
+        assert r.status_code == 200, r.text
+        assert r.json()["model_type"] == "image"
+        assert r.json()["engine_type"] == "image"
+        assert mgr.get_settings("model-a").model_type_override == "image"
+
+    @pytest.mark.parametrize("override", [None, ""])
+    def test_admin_flint_auto_type_preserves_vlm_engine(
+        self, client, tmp_path, override
+    ):
+        c, mgr = client
+        entry = admin_routes._get_engine_pool().get_entry("model-a")
+        (tmp_path / "config.json").write_text(json.dumps({"model_type": "flint"}))
+        entry.model_path = str(tmp_path)
+        entry.config_model_type = "flint"
+        entry.engine_type = "vlm"
+
+        response = c.put(
+            "/admin/api/models/model-a/settings",
+            json={"model_type_override": override},
+        )
+
+        assert response.status_code == 200, response.text
+        assert response.json()["model_type"] == entry.model_type == "llm"
+        assert response.json()["engine_type"] == entry.engine_type == "vlm"
+        assert mgr.get_settings("model-a").model_type_override is None
+
+    def test_admin_model_type_override_rejects_gguf(self, client):
+        c, mgr = client
+        entry = admin_routes._get_engine_pool().get_entry("model-a")
+        entry.model_format = "gguf"
+
+        response = c.put(
+            "/admin/api/models/model-a/settings",
+            json={"model_type_override": "image"},
+        )
+
+        assert response.status_code == 400, response.text
+        assert "GGUF" in response.json()["detail"]
+        assert entry.model_type == "llm"
+        assert mgr.get_settings("model-a").model_type_override is None
 
 
 class TestActiveProfileDriftClearing:
@@ -1745,9 +2048,9 @@ class TestSettingsSnapshotRoutes:
         from omlx.model_settings import validate_ane_prefill
 
         c, mgr = client
-        admin_routes._get_engine_pool().get_entry("model-a").config_model_type = (
-            target_type
-        )
+        admin_routes._get_engine_pool().get_entry(
+            "model-a"
+        ).config_model_type = target_type
         source = ModelSettings(
             temperature=0.2,
             qwen35_ane_prefill_enabled=False,
@@ -1805,9 +2108,7 @@ class TestSettingsSnapshotRoutes:
         assert body["applied"]["turboquant_kv_enabled"] is False
         assert body["applied"]["index_cache_freq"] is None
         saved = mgr.get_settings("model-a")
-        assert body["applied"] == {
-            key: getattr(saved, key) for key in body["applied"]
-        }
+        assert body["applied"] == {key: getattr(saved, key) for key in body["applied"]}
 
     def test_reset_reports_metadata_only_change(self, client):
         c, mgr = client

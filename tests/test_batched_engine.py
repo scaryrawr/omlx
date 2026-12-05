@@ -15,15 +15,68 @@ Note: mlx_lm.load() is mocked to avoid loading real models.
 
 import threading
 import time
-from abc import ABC
 from types import SimpleNamespace
-from typing import Any, Dict, List, Optional
+from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 from omlx.api.grammar import GRAMMAR_CACHE_LIMIT_BYTES
 from omlx.engine.base import BaseEngine, BaseNonStreamingEngine, GenerationOutput
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["adapter", "base", "invalid"])
+async def test_start_attaches_lora_before_post_load(
+    tmp_path, monkeypatch, write_lora_adapter, case
+):
+    from omlx import lora_adapter
+    from omlx.engine.batched import BatchedEngine
+    from omlx.exceptions import AdapterShapeError
+    from omlx.utils import model_loading
+
+    class PostLoadReachedError(Exception):
+        pass
+
+    source = lora_adapter.parse_adapter(write_lora_adapter(tmp_path / "adapter"))
+    binding = lora_adapter.bind_adapter(source, lora_adapter.BaseRef("base", tmp_path))
+    model, tokenizer = object(), object()
+    calls = []
+
+    def load(*args, **kwargs):
+        calls.append("load")
+        return model, tokenizer
+
+    def attach(loaded, adapter):
+        assert loaded is model and adapter is binding
+        calls.append("attach")
+        if case == "invalid":
+            raise AdapterShapeError("invalid test adapter", source.path)
+        return 1
+
+    def post_load(loaded, settings):
+        assert loaded is model
+        calls.append("post_load")
+        raise PostLoadReachedError
+
+    monkeypatch.setattr(
+        model_loading, "maybe_apply_pre_load_patches", lambda *a, **kw: None
+    )
+    monkeypatch.setattr(model_loading, "maybe_load_custom_quantization", load)
+    monkeypatch.setattr(lora_adapter, "attach_lora", attach)
+    monkeypatch.setattr(model_loading, "apply_post_load_transforms", post_load)
+    engine = BatchedEngine(str(tmp_path), lora=None if case == "base" else binding)
+    if case == "invalid":
+        with pytest.raises(AdapterShapeError, match="invalid test adapter"):
+            await engine.start()
+        assert calls == ["load", "attach"]
+        assert engine.tokenizer is None
+    else:
+        with pytest.raises(PostLoadReachedError):
+            await engine.start()
+        assert calls == (
+            ["load", "post_load"] if case == "base" else ["load", "attach", "post_load"]
+        )
 
 
 class FakeStreamingCore:
@@ -167,7 +220,7 @@ class TestBaseEngine:
                 max_tokens: int = 256,
                 temperature: float = 0.7,
                 top_p: float = 0.9,
-                stop: Optional[List[str]] = None,
+                stop: list[str] | None = None,
                 **kwargs,
             ) -> GenerationOutput:
                 return GenerationOutput(text="test")
@@ -178,41 +231,41 @@ class TestBaseEngine:
                 max_tokens: int = 256,
                 temperature: float = 0.7,
                 top_p: float = 0.9,
-                stop: Optional[List[str]] = None,
+                stop: list[str] | None = None,
                 **kwargs,
             ):
                 yield GenerationOutput(text="test")
 
             async def chat(
                 self,
-                messages: List[Dict[str, Any]],
+                messages: list[dict[str, Any]],
                 max_tokens: int = 256,
                 temperature: float = 0.7,
                 top_p: float = 0.9,
-                tools: Optional[List[dict]] = None,
+                tools: list[dict] | None = None,
                 **kwargs,
             ) -> GenerationOutput:
                 return GenerationOutput(text="test")
 
             async def stream_chat(
                 self,
-                messages: List[Dict[str, Any]],
+                messages: list[dict[str, Any]],
                 max_tokens: int = 256,
                 temperature: float = 0.7,
                 top_p: float = 0.9,
-                tools: Optional[List[dict]] = None,
+                tools: list[dict] | None = None,
                 **kwargs,
             ):
                 yield GenerationOutput(text="test")
 
             @property
-            def model_type(self) -> Optional[str]:
+            def model_type(self) -> str | None:
                 return "test"
 
-            def get_stats(self) -> Dict[str, Any]:
+            def get_stats(self) -> dict[str, Any]:
                 return {}
 
-            def get_cache_stats(self) -> Optional[Dict[str, Any]]:
+            def get_cache_stats(self) -> dict[str, Any] | None:
                 return None
 
         engine = ConcreteEngine()
@@ -396,6 +449,39 @@ class TestBatchedEngineAbortRequest:
         core.abort_request.assert_awaited_once_with(
             "req-1", reason="stop", error_code="admin_abort"
         )
+
+
+class TestBailingHybridWarmup:
+    def test_compiles_sorted_prefill_and_decode_paths(self):
+        import mlx.core as mx
+
+        from omlx.engine.batched import _warmup_bailing_hybrid
+
+        class FakeModel:
+            args = SimpleNamespace(model_type="bailing_hybrid")
+
+            def __init__(self):
+                self.calls = []
+                self.cache = object()
+
+            def make_cache(self):
+                return self.cache
+
+            def __call__(self, tokens, cache):
+                self.calls.append((tokens.shape, cache))
+                return mx.zeros((*tokens.shape, 4))
+
+        model = FakeModel()
+
+        assert _warmup_bailing_hybrid(model, token_id=7) is True
+        assert model.calls == [((1, 8), model.cache), ((1, 1), model.cache)]
+
+    def test_skips_other_model_types(self):
+        from omlx.engine.batched import _warmup_bailing_hybrid
+
+        model = SimpleNamespace(args=SimpleNamespace(model_type="qwen3"))
+
+        assert _warmup_bailing_hybrid(model) is False
 
 
 class TestBatchedEngineStreamingCleanup:
@@ -1392,6 +1478,7 @@ class TestBatchedEnginePreparedPrompt:
         assert engine._apply_chat_template.call_args.args[0] == messages[1:]
         engine._tokenizer.encode.assert_called_once_with("USER_ONLY")
 
+
 class TestBatchedEngineMoeOffloadWiring:
     """The text engine's offload call must carry the Lightning MTP residency flag.
 
@@ -1409,13 +1496,13 @@ class TestBatchedEngineMoeOffloadWiring:
 
         seen: dict = {}
 
-        class _Abort(Exception):
+        class _AbortError(Exception):
             """Unwinds start() once the call site has been observed."""
 
         def _recorder(model, model_name, fraction, **kwargs):
             seen["kwargs"] = kwargs
             seen["args"] = (model_name, fraction)
-            raise _Abort
+            raise _AbortError
 
         engine = BatchedEngine(
             model_name="test-model",
@@ -1438,9 +1525,9 @@ class TestBatchedEngineMoeOffloadWiring:
                 "omlx.patches.moe_expert_offload.apply_moe_expert_offload", _recorder
             ),
             patch("omlx.engine_core.get_mlx_executor", return_value=None),
+            pytest.raises(_AbortError),
         ):
-            with pytest.raises(_Abort):
-                await engine.start()
+            await engine.start()
 
         assert seen["kwargs"] == {"mtp_resident": expected}
         assert seen["args"] == (
@@ -1469,7 +1556,7 @@ class TestBatchedEngineToolParserRepair:
         from omlx.engine.batched import BatchedEngine
         from omlx.model_settings import ModelSettings
 
-        class _Abort(Exception):
+        class _AbortError(Exception):
             """Unwinds start() right after the model load."""
 
         tokenizer = TokenizerWrapper.__new__(TokenizerWrapper)
@@ -1492,12 +1579,12 @@ class TestBatchedEngineToolParserRepair:
             ),
             patch(
                 "omlx.utils.model_loading.apply_post_load_transforms",
-                side_effect=_Abort,
+                side_effect=_AbortError,
             ),
             patch("omlx.engine_core.get_mlx_executor", return_value=None),
+            pytest.raises(_AbortError),
         ):
-            with pytest.raises(_Abort):
-                await engine.start()
+            await engine.start()
 
         assert engine.tokenizer is tokenizer
         assert tokenizer.tool_parser.__module__ == f"mlx_lm.tool_parsers.{expected}"
