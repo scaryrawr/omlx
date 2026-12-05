@@ -13,6 +13,7 @@ from PIL import Image
 
 from omlx.exceptions import InvalidRequestError
 from omlx.utils.image import (
+    compute_audio_video_hash,
     compute_image_hash,
     compute_per_image_hashes,
     extract_images_from_messages,
@@ -98,8 +99,8 @@ class TestLoadImage:
         img = _make_test_image(4, 4)
         path = tmp_path / "local.png"
         img.save(path)
-
         with pytest.raises(InvalidRequestError):
+            load_image(str(path))
             load_image(str(path))
 
     def test_load_invalid_format_raises(self):
@@ -448,8 +449,137 @@ class TestExtractImagesFromMessages:
         # Text content should be preserved
         assert "Describe this image and audio" in text_msgs[0]["content"]
 
+    def test_input_video_data_uri_is_preserved(self):
+        """Inline video stays in memory until model-specific preprocessing."""
+        video_b64 = base64.b64encode(b"fake mp4 bytes").decode("ascii")
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_video",
+                        "input_video": {
+                            "data": f"data:video/mp4;base64,{video_b64}",
+                            "format": "mp4",
+                            "filename": "clip.mp4",
+                        },
+                    },
+                    {"type": "text", "text": "Describe this clip"},
+                ],
+            }
+        ]
 
-def test_video_input_is_rejected():
+        text_msgs, images, audio, videos = extract_media_from_messages(messages)
+        assert images == []
+        assert audio == []
+        assert videos == [f"data:video/mp4;base64,{video_b64}"]
+        assert text_msgs[0]["content"] == "Describe this clip"
+
+    def test_input_video_base64_data_is_normalized(self):
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_video",
+                        "input_video": {"data": "cmVjb3JkaW5n", "format": "mp4"},
+                    }
+                ],
+            }
+        ]
+        _, _, _, videos = extract_media_from_messages(messages)
+        assert videos == ["data:video/mp4;base64,cmVjb3JkaW5n"]
+
+    def test_input_video_url_is_rejected(self):
+        """Video inputs must be inline rather than server-fetched."""
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_video",
+                        "input_video": {
+                            "url": "https://example.com/clip.mp4",
+                            "format": "mp4",
+                        },
+                    }
+                ],
+            }
+        ]
+
+        with pytest.raises(InvalidRequestError, match="base64"):
+            extract_media_from_messages(messages)
+
+    def test_input_video_private_url_rejected(self):
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_video",
+                        "input_video": {
+                            "url": "http://127.0.0.1/clip.mp4",
+                            "format": "mp4",
+                        },
+                    }
+                ],
+            }
+        ]
+
+        with pytest.raises(InvalidRequestError, match="base64"):
+            extract_media_from_messages(messages)
+
+    def test_input_video_string_private_url_rejected(self):
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_video",
+                        "input_video": "http://127.0.0.1/clip.mp4",
+                    }
+                ],
+            }
+        ]
+
+        with pytest.raises(InvalidRequestError, match="base64"):
+            extract_media_from_messages(messages)
+
+    def test_input_video_string_private_url_rejected_after_strip(self):
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_video",
+                        "input_video": " http://127.0.0.1/clip.mp4 ",
+                    }
+                ],
+            }
+        ]
+
+        with pytest.raises(InvalidRequestError, match="base64"):
+            extract_media_from_messages(messages)
+
+    def test_input_video_empty_string_rejected(self):
+        """Empty video parts fail explicitly instead of silently disappearing."""
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "input_video",
+                        "input_video": "   ",
+                    }
+                ],
+            }
+        ]
+
+        with pytest.raises(InvalidRequestError, match="base64"):
+            extract_media_from_messages(messages)
+
+
+def test_compat_image_extraction_rejects_video():
     messages = [
         {
             "role": "user",
@@ -497,6 +627,16 @@ def test_extract_media_rejects_video_part_without_url():
 
     with pytest.raises(InvalidRequestError, match="missing video_url"):
         extract_media_from_messages(messages)
+
+
+def test_audio_cache_hash_preserves_buffer_position():
+    recording = io.BytesIO(b"recording")
+    recording.seek(3)
+    digest = compute_audio_video_hash([recording], [])
+    assert recording.tell() == 3
+    assert digest == compute_audio_video_hash([io.BytesIO(b"recording")], [])
+    assert digest != compute_audio_video_hash([io.BytesIO(b"different")], [])
+    assert compute_audio_video_hash([], []) is None
 
 
 # =============================================================================
@@ -835,7 +975,9 @@ class TestImageSizeAndDownscaling:
         b64 = _image_to_base64(img)
         uri = f"data:image/png;base64,{b64}"
 
-        with pytest.raises(InvalidRequestError, match="exceeds the maximum allowed limit"):
+        with pytest.raises(
+            InvalidRequestError, match="exceeds the maximum allowed limit"
+        ):
             load_image(uri)
 
     def test_rejects_oversized_encoded_length_early(self, monkeypatch):
@@ -846,56 +988,36 @@ class TestImageSizeAndDownscaling:
         fake_b64 = "A" * 2000
         uri = f"data:image/png;base64,{fake_b64}"
 
-        with pytest.raises(InvalidRequestError, match="exceeds the maximum allowed limit"):
+        with pytest.raises(
+            InvalidRequestError, match="exceeds the maximum allowed limit"
+        ):
             load_image(uri)
 
-    def test_downscales_oversized_width_preserving_aspect(self, monkeypatch):
-        """Wide image exceeding max side length is downscaled preserving aspect ratio."""
+    @pytest.mark.parametrize(
+        ("size", "color", "max_side", "expected_size"),
+        [
+            pytest.param(
+                (2048, 1024), "red", 1024, (1024, 512), id="wide-preserves-aspect"
+            ),
+            pytest.param(
+                (1024, 2048), "green", 1024, (512, 1024), id="tall-preserves-aspect"
+            ),
+            pytest.param((800, 600), "yellow", 2048, (800, 600), id="within-limit"),
+            pytest.param(
+                (3000, 1500), "purple", 0, (3000, 1500), id="downscaling-disabled"
+            ),
+        ],
+    )
+    def test_image_side_limit(self, monkeypatch, size, color, max_side, expected_size):
         from omlx.utils import image as module
 
-        monkeypatch.setattr(module, "get_max_image_side_length", lambda: 1024)
-        img = _make_test_image(2048, 1024, "red")
+        monkeypatch.setattr(module, "get_max_image_side_length", lambda: max_side)
+        img = _make_test_image(*size, color)
         b64 = _image_to_base64(img)
         uri = f"data:image/png;base64,{b64}"
 
         loaded = load_image(uri)
-        assert loaded.size == (1024, 512)
-
-    def test_downscales_oversized_height_preserving_aspect(self, monkeypatch):
-        """Tall image exceeding max side length is downscaled preserving aspect ratio."""
-        from omlx.utils import image as module
-
-        monkeypatch.setattr(module, "get_max_image_side_length", lambda: 1024)
-        img = _make_test_image(1024, 2048, "green")
-        b64 = _image_to_base64(img)
-        uri = f"data:image/png;base64,{b64}"
-
-        loaded = load_image(uri)
-        assert loaded.size == (512, 1024)
-
-    def test_preserves_dimensions_within_limit(self, monkeypatch):
-        """Images within limits are not resized."""
-        from omlx.utils import image as module
-
-        monkeypatch.setattr(module, "get_max_image_side_length", lambda: 2048)
-        img = _make_test_image(800, 600, "yellow")
-        b64 = _image_to_base64(img)
-        uri = f"data:image/png;base64,{b64}"
-
-        loaded = load_image(uri)
-        assert loaded.size == (800, 600)
-
-    def test_downscaling_disabled_when_side_limit_zero(self, monkeypatch):
-        """Setting max side length to 0 disables downscaling."""
-        from omlx.utils import image as module
-
-        monkeypatch.setattr(module, "get_max_image_side_length", lambda: 0)
-        img = _make_test_image(3000, 1500, "purple")
-        b64 = _image_to_base64(img)
-        uri = f"data:image/png;base64,{b64}"
-
-        loaded = load_image(uri)
-        assert loaded.size == (3000, 1500)
+        assert loaded.size == expected_size
 
     def test_decompression_bomb_raises_invalid_request_error(self, monkeypatch):
         """Decompression bombs detected by Pillow raise InvalidRequestError."""
@@ -1085,7 +1207,9 @@ class TestImageSizeAndDownscaling:
             }
         ]
 
-        with pytest.raises(InvalidRequestError, match="exceeds the maximum allowed limit"):
+        with pytest.raises(
+            InvalidRequestError, match="exceeds the maximum allowed limit"
+        ):
             extract_images_from_messages(messages)
 
     def test_cache_stores_downscaled_image_and_accounts_accurately(self, monkeypatch):
