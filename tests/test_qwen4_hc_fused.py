@@ -342,9 +342,9 @@ def test_dense_two_launch_qwen4_35b_matches_canonical_bits(
     for name in ("input_mix_weight_down", "input_mix_weight_up", "block_inject_weight"):
         if name in module:
             w = module[name].weight
-            module[name].weight = (mx.random.normal(w.shape) * (w.shape[1] ** -0.5)).astype(
-                dtype
-            )
+            module[name].weight = (
+                mx.random.normal(w.shape) * (w.shape[1] ** -0.5)
+            ).astype(dtype)
     module.hc_norm.weight = (mx.random.normal((width,)) * 0.1).astype(dtype)
     rows = 4
     x = (mx.random.normal((1, rows, width)) * 0.5).astype(dtype)
@@ -373,7 +373,9 @@ def test_dense_two_launch_qwen4_35b_matches_canonical_bits(
         for got, dec, v1, ref in zip(
             verify, decode[r], v1_decode[r], canonical[r], strict=True
         ):
-            assert mx.array_equal(got[:, r : r + 1].view(mx.uint16), dec.view(mx.uint16)).item()
+            assert mx.array_equal(
+                got[:, r : r + 1].view(mx.uint16), dec.view(mx.uint16)
+            ).item()
             assert mx.array_equal(dec.view(mx.uint16), v1.view(mx.uint16)).item()
             if dtype == mx.bfloat16:
                 assert mx.array_equal(dec.view(mx.uint16), ref.view(mx.uint16)).item()
@@ -1301,7 +1303,9 @@ def test_dense_nax_prefill_is_bit_identical_to_mlx_path(
 
     hidden, lowrank = 2048, 256
     width = HC * hidden
-    mx.random.seed(20261205 + rows + int(use_combine) + int(write) + int(dtype == mx.float16))
+    mx.random.seed(
+        20261205 + rows + int(use_combine) + int(write) + int(dtype == mx.float16)
+    )
     cfg = SimpleNamespace(
         hidden_size=hidden,
         hc_count=HC,
@@ -1336,9 +1340,7 @@ def test_dense_nax_prefill_is_bit_identical_to_mlx_path(
     assert len(out_list) == len(ref_list)
     for observed, expected in zip(out_list, ref_list, strict=True):
         assert observed.dtype == expected.dtype == dtype
-        assert mx.array_equal(
-            observed.view(mx.uint16), expected.view(mx.uint16)
-        ).item()
+        assert mx.array_equal(observed.view(mx.uint16), expected.view(mx.uint16)).item()
 
 
 @needs_nax
@@ -1371,10 +1373,9 @@ def test_dense_nax_prefill_probe_falls_back_on_mismatch(monkeypatch):
     out = hc_fused.dense_forward(module, hyper)
     mx.eval(reference, out)
     for observed, expected in zip(out, reference, strict=True):
-        assert mx.array_equal(
-            observed.view(mx.uint16), expected.view(mx.uint16)
-        ).item()
+        assert mx.array_equal(observed.view(mx.uint16), expected.view(mx.uint16)).item()
     assert hc_fused._NAX_BROKEN
+
 
 def _decode_both_ways(hc_fused, monkeypatch, module, hyper, write):
     """fused_forward outputs from the three-launch and the two-launch decode kernels.

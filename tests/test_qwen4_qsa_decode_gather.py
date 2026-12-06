@@ -1766,9 +1766,9 @@ def test_two_pass_blocks_rows_uses_64_at_1024_keys_on_s_class(monkeypatch):
         k = mx.random.normal((1, kv_heads, n_last, head_dim)).astype(mx.bfloat16)
         v = mx.random.normal((1, kv_heads, n_last, head_dim)).astype(mx.bfloat16)
         masks = mx.ones((rows, n_last), dtype=mx.bool_)
-        gate = mx.sigmoid(
-            mx.random.normal((1, rows, query_heads * head_dim))
-        ).astype(mx.bfloat16)
+        gate = mx.sigmoid(mx.random.normal((1, rows, query_heads * head_dim))).astype(
+            mx.bfloat16
+        )
         out = qsa_fast.masked_decode_sdpa_rows(q, k, v, masks, gate, scale, past_len)
         return out, q, k, v, masks, gate
 

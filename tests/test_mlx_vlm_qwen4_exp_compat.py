@@ -198,7 +198,11 @@ def test_qwen4_moe_thinking_mode_resolves_aliases_and_conflicts():
                 raise ValueError(f"unsupported reasoning_effort: {reasoning_effort!r}")
             if enable_thinking is True and reasoning_effort == "off":
                 raise ValueError("conflict thinking settings")
-            if enable_thinking is False and reasoning_effort in ("low", "high", "xhigh"):
+            if enable_thinking is False and reasoning_effort in (
+                "low",
+                "high",
+                "xhigh",
+            ):
                 raise ValueError("conflict thinking settings")
             if reasoning_effort is not None:
                 return reasoning_effort
@@ -748,10 +752,7 @@ def test_qwen4_exp_sanitize_zero_centered_at_exact_ten_percent_vote(caplog):
     modules = []
     weights = {}
     for layer_idx in range(40):
-        path = (
-            f"language_model.model.layers.{layer_idx}."
-            "attn_hyper_connection.hc_norm"
-        )
+        path = f"language_model.model.layers.{layer_idx}.attn_hyper_connection.hc_norm"
         modules.append((path, qwen4_language.Qwen4ExpRMSNorm(4)))
         residual = 0.6 if layer_idx >= 36 else -0.06
         weights[f"{path}.weight"] = mx.full((4,), residual, dtype=mx.bfloat16)

@@ -94,8 +94,7 @@ class DepthStats:
         """The cost table of ``context``'s range; each range is 4x wider."""
         index = 0
         while (
-            index < self.CONTEXT_RANGES - 1
-            and context >= self.CONTEXT_STEP * 4**index
+            index < self.CONTEXT_RANGES - 1 and context >= self.CONTEXT_STEP * 4**index
         ):
             index += 1
         table = self.tables.get(index)
@@ -196,7 +195,9 @@ class DraftDepthController:
         accepted, seen = self._own.get((self.after_full, position), (0.0, 0.0))
         return (accepted + self.REQUEST_PRIOR * shared) / (seen + self.REQUEST_PRIOR)
 
-    def observe(self, used: int, accepted: int, cycle_ms: float, time_sample: bool = True) -> None:
+    def observe(
+        self, used: int, accepted: int, cycle_ms: float, time_sample: bool = True
+    ) -> None:
         self.cycles += 1
         used = max(0, min(int(used), self.max_depth))
         if time_sample:
@@ -228,7 +229,9 @@ class DraftDepthController:
 
     def _probe_plan(self) -> list:
         table = self.table
-        unmeasured = [d for d in range(self.max_depth, 0, -1) if not table.samples.get(d)]
+        unmeasured = [
+            d for d in range(self.max_depth, 0, -1) if not table.samples.get(d)
+        ]
         plain = table.samples.get(0, 0)
         if unmeasured or not plain:
             plan = unmeasured[:1] + [d for d in unmeasured for _ in range(2)]
@@ -258,7 +261,9 @@ class DraftDepthController:
             d: expected[d] / max(1e-6, floor[d - 1])
             for d in range(1, self.max_depth + 1)
         }
-        depths = sorted((d for d in hopes if hopes[d] >= best), key=hopes.get, reverse=True)
+        depths = sorted(
+            (d for d in hopes if hopes[d] >= best), key=hopes.get, reverse=True
+        )
         return depths + [0]
 
     def _measure(self, depth: int, ms: float) -> None:

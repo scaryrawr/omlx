@@ -149,7 +149,9 @@ class DFlashDrafter:
         causal_dflash2 = self.kind == "dflash2" and getattr(
             model.config, "is_causal", False
         )
-        self.causal = causal_dflash2 or bool(getattr(attn, "causal", getattr(attn, "is_causal", False)))
+        self.causal = causal_dflash2 or bool(
+            getattr(attn, "causal", getattr(attn, "is_causal", False))
+        )
         self._rows: dict[Any, _RowContext] = {}
         self._cohort: _Cohort | None = None
         self._depth_stats: DepthStats | None = None
@@ -876,7 +878,9 @@ class DFlashDrafter:
             if self.causal:
                 block_mask = positions[None, :] <= positions[:, None]
                 if self.query_windows:
-                    block_mask = block_mask & (positions[None, :] >= positions[:, None] - slots)
+                    block_mask = block_mask & (
+                        positions[None, :] >= positions[:, None] - slots
+                    )
             mask = mx.concatenate(
                 [history, mx.broadcast_to(block_mask, (batch, block, block))], axis=2
             )[:, None]

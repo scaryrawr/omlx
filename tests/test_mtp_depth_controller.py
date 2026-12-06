@@ -18,7 +18,11 @@ from types import SimpleNamespace
 import numpy as np
 
 from omlx.patches.mlx_lm_mtp.batch_generator import _DepthController
-from omlx.speculative.dflash.depth import AcceptanceRates, DepthStats, DraftDepthController
+from omlx.speculative.dflash.depth import (
+    AcceptanceRates,
+    DepthStats,
+    DraftDepthController,
+)
 
 
 def _simulate(controller, cycles, p_by_depth, ms_by_depth, seed=0):

@@ -364,7 +364,9 @@ def test_dense_masked_verify_rejects_unaligned_fused_projections():
 
     unaligned = dense_attn(dataclasses.replace(_CONFIG, hidden_size=192))
     assert (
-        unaligned._fused_projections_ready(mx.zeros((1, 4, 192), dtype=mx.bfloat16), None)
+        unaligned._fused_projections_ready(
+            mx.zeros((1, 4, 192), dtype=mx.bfloat16), None
+        )
         is False
     )
 
@@ -374,7 +376,9 @@ def test_dense_masked_verify_rejects_unaligned_fused_projections():
         )
     )
     assert (
-        split_k._fused_projections_ready(mx.zeros((1, 4, 4096), dtype=mx.bfloat16), None)
+        split_k._fused_projections_ready(
+            mx.zeros((1, 4, 4096), dtype=mx.bfloat16), None
+        )
         is False
     )
 
@@ -390,8 +394,12 @@ def test_dense_masked_verify_rejects_unaligned_fused_projections():
     x = mx.zeros((1, 4, _CONFIG.hidden_size), dtype=mx.bfloat16)
     assert valid._fused_projections_ready(x, None) is True
     assert valid._fused_projections_ready(x, mx.zeros((1, 4), dtype=mx.int32)) is True
-    assert valid._fused_projections_ready(x, mx.zeros((3, 1, 4), dtype=mx.int32)) is True
-    assert valid._fused_projections_ready(x, mx.zeros((3, 2, 4), dtype=mx.int32)) is False
+    assert (
+        valid._fused_projections_ready(x, mx.zeros((3, 1, 4), dtype=mx.int32)) is True
+    )
+    assert (
+        valid._fused_projections_ready(x, mx.zeros((3, 2, 4), dtype=mx.int32)) is False
+    )
     assert valid._fused_projections_ready(x, mx.zeros((1, 3), dtype=mx.int32)) is False
     assert valid._fused_projections_ready(x, mx.zeros((2, 4), dtype=mx.int32)) is False
 
