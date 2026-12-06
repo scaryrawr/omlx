@@ -5891,7 +5891,7 @@ class LanguageModel(Qwen3_5LanguageModel):
         # One-row windows (the activation step, depth-0 cycles) have no draft to
         # reject, so they run the serial decode step rather than a verify forward.
         one_row_step = (
-            verify
+            (mtp_capture or (capture_verify and drafter is not None))
             and inputs_embeds is None
             and tuple(inputs.shape) == (1, 1)
             and cache is not None
