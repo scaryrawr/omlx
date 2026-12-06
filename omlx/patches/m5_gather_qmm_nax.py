@@ -2137,9 +2137,7 @@ def sorted_gather_qmm_swiglu(
     not verified; the caller then
     keeps the unfused path (materialising ``x[row_map]``).
     """
-    if not supports(
-        x, w, scales, biases, indices, group_size, bits, mode, row_map
-    ):
+    if not supports(x, w, scales, biases, indices, group_size, bits, mode, row_map):
         return None
     M, K = int(indices.shape[0]), int(x.shape[2])
     E, N = int(w.shape[0]), int(w.shape[1])

@@ -662,7 +662,9 @@ def _format_header(namespace: str, fmt: _Format) -> str:
         body = _MXFP8_ROWS.replace("__FAST__", "1" if fmt.fast else "0")
         return f"namespace {namespace} {{\n{body}\n}}  // namespace {namespace}\n"
     if fmt.mode == "dense":
-        return f"namespace {namespace} {{\n{_DENSE_ROWS}\n}}  // namespace {namespace}\n"
+        return (
+            f"namespace {namespace} {{\n{_DENSE_ROWS}\n}}  // namespace {namespace}\n"
+        )
     if fmt.mode == "dense_split8":
         return f"namespace {namespace} {{\n{_DENSE_SPLIT8_ROWS}\n}}  // namespace {namespace}\n"
     header = (
@@ -934,13 +936,19 @@ def _mxfp8_activation_dtype(block) -> mx.Dtype | None:
     gate = block.get("gate")
     if type(gate) is nn.Linear and gate["weight"].dtype in (mx.bfloat16, mx.float16):
         return gate["weight"].dtype
-    if type(gate) is nn.QuantizedLinear and gate["scales"].dtype in (mx.bfloat16, mx.float16):
+    if type(gate) is nn.QuantizedLinear and gate["scales"].dtype in (
+        mx.bfloat16,
+        mx.float16,
+    ):
         return gate["scales"].dtype
     shared = block.get("shared_expert")
     gp = shared.get("gate_proj") if shared is not None else None
     if type(gp) is nn.Linear and gp["weight"].dtype in (mx.bfloat16, mx.float16):
         return gp["weight"].dtype
-    if type(gp) is nn.QuantizedLinear and gp["scales"].dtype in (mx.bfloat16, mx.float16):
+    if type(gp) is nn.QuantizedLinear and gp["scales"].dtype in (
+        mx.bfloat16,
+        mx.float16,
+    ):
         return gp["scales"].dtype
     return None
 
@@ -1065,7 +1073,9 @@ def _build_plan(block) -> _Plan | None:
         gate_up_operands = tuple(
             _expert_view(gate_up[k]) for k in ("weight", "scales", "biases")
         )
-        down_operands = tuple(_expert_view(down[k]) for k in ("weight", "scales", "biases"))
+        down_operands = tuple(
+            _expert_view(down[k]) for k in ("weight", "scales", "biases")
+        )
     top_k = block.top_k
     shared = _shared_formats(block, hidden, dtype, allow_dense=is_mxfp8)
     gate = block.get("gate")

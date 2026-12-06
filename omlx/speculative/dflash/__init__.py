@@ -87,8 +87,10 @@ def resolve_block_size(
     """
     trained = int(getattr(model.config, "block_size", 0) or 0)
     default = trained
-    if trained and getattr(model.config, "is_causal", False) and hasattr(
-        model, "candidate_selector"
+    if (
+        trained
+        and getattr(model.config, "is_causal", False)
+        and hasattr(model, "candidate_selector")
     ):
         default = min(trained, _CAUSAL_DFLASH2_BLOCK)
     block = int(requested or default or 0)

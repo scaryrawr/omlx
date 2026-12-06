@@ -3641,9 +3641,7 @@ def _chain_next_drafts(
     is_greedy_draft = _is_greedy(gen_batch) and draft_procs is None
     sparse_k = _sparse_top_k(sampler) if draft_procs is None else 0
     coarse = (
-        _coarse_draft_head(model)
-        if (is_greedy_draft or 0 < sparse_k <= 32)
-        else None
+        _coarse_draft_head(model) if (is_greedy_draft or 0 < sparse_k <= 32) else None
     )
     n = committed.shape[0]
     if coarse is None:

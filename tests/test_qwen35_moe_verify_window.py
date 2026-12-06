@@ -497,7 +497,9 @@ def test_fp32_window_router_equals_one_row_router():
             logits[r].view(mx.uint32), logits_r.view(mx.uint32)
         ).item()
         assert mx.array_equal(inds[r], inds_r).item()
-        assert mx.array_equal(scores[r].view(mx.uint32), scores_r.view(mx.uint32)).item()
+        assert mx.array_equal(
+            scores[r].view(mx.uint32), scores_r.view(mx.uint32)
+        ).item()
 
 
 def test_mxfp8_dense_shared_verify_window_is_bit_identical(engaged):

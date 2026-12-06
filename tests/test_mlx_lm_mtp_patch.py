@@ -7514,7 +7514,9 @@ def test_dense_rescore_falls_back_on_cpu(monkeypatch):
     monkeypatch.setattr(bg, "_DENSE_RESCORE_KERNEL", None)
 
     def _forbid_metal(*args, **kwargs):
-        raise AssertionError("metal_kernel must not be invoked when default device is cpu")
+        raise AssertionError(
+            "metal_kernel must not be invoked when default device is cpu"
+        )
 
     monkeypatch.setattr(mx.fast, "metal_kernel", _forbid_metal)
 
