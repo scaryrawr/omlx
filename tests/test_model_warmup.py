@@ -3,7 +3,6 @@
 
 import asyncio
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import httpx
@@ -12,6 +11,7 @@ from fastapi import HTTPException
 from fastapi.testclient import TestClient
 
 import omlx.server as server
+from omlx.engine_pool import EngineEntry
 from omlx.exceptions import EnginePoolError
 from omlx.server import ServerState, load_model_public
 
@@ -19,7 +19,9 @@ from omlx.server import ServerState, load_model_public
 @pytest.fixture
 async def state(monkeypatch):
     pool = MagicMock()
-    pool.get_entry.return_value = SimpleNamespace(engine=None, is_loading=False)
+    pool.get_entry.return_value = EngineEntry(
+        "model", "/models/model", "llm", "batched", 0
+    )
     pool.get_engine = AsyncMock()
     state = ServerState(engine_pool=pool)
     monkeypatch.setattr(server, "_server_state", state)
