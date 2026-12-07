@@ -29,6 +29,7 @@ const source = fs.readFileSync('omlx_web/static/js/dashboard.js', 'utf8');
 const timers = new Map();
 let nextTimer = 1;
 let requests = [];
+let tokenChecks = 0;
 let respond = async () => ({ok: true, json: async () => ({tasks: []})});
 const windowEvents = {};
 const browserWindow = {
@@ -37,12 +38,18 @@ const browserWindow = {
     addEventListener: (name, callback) => {windowEvents[name] = callback;},
 };
 const state = vm.runInNewContext(source + '\n dashboard;', {
-    localStorage: {getItem: () => null},
+    localStorage: {getItem: () => null, removeItem: () => {}},
     THEME_STORAGE_KEY: 'theme', ENHANCED_READABILITY_KEY: 'readability',
     window: browserWindow, navigator: {language: 'en'},
     document: {addEventListener: () => {}}, URLSearchParams,
     console: {error: () => {}},
     fetch: async (url, options) => {
+        if (url === '/admin/api/upload/validate-token') {
+            assert.equal(options.method, 'POST');
+            assert.deepEqual(JSON.parse(options.body), {});
+            tokenChecks++;
+            return {ok: true, json: async () => ({username: 'hub-user', orgs: []})};
+        }
         assert.equal(options, undefined, 'tracking must never mutate uploads');
         requests.push(url);
         return respond();
@@ -89,7 +96,8 @@ async function tick() {
     assert.equal(state.uploadTasks.length, 2);
     assert.equal(state.uploadTasksLoaded, true);
     assert.equal(state.uploadTasksLoading, false);
-    assert.equal(state.uploadTokenValidated, false, 'tracking needs no HF validation');
+    assert.equal(tokenChecks, 1, 'uploader entry validates the stored token');
+    assert.equal(state.uploadHfNamespace, 'hub-user');
     assert.equal(timer().delay, 2000);
 
     state.setModelsTab('uploader');

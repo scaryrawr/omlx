@@ -433,6 +433,7 @@ class TestLaunchCommandFunction:
             ]
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
+            tls=SimpleNamespace(enabled=False),
             auth=SimpleNamespace(api_key="saved-key"),
             integrations=SimpleNamespace(
                 codex_model=saved_model,
@@ -561,6 +562,7 @@ class TestLaunchCommandFunction:
         }
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
+            tls=SimpleNamespace(enabled=False),
             auth=SimpleNamespace(api_key=""),
             integrations=SimpleNamespace(opencode_model=saved_model),
             claude_code=None,
@@ -608,6 +610,7 @@ class TestLaunchCommandFunction:
         }
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
+            tls=SimpleNamespace(enabled=False),
             auth=SimpleNamespace(api_key=""),
             claude_code=None,
         )
@@ -650,6 +653,7 @@ class TestLaunchCommandFunction:
         }
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
+            tls=SimpleNamespace(enabled=False),
             auth=SimpleNamespace(api_key=""),
             integrations=SimpleNamespace(opencode_model="raw-model"),
             claude_code=None,
@@ -698,6 +702,7 @@ class TestLaunchCommandFunction:
         models_response.json.return_value = {"data": [{"id": "coding-profile"}]}
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
+            tls=SimpleNamespace(enabled=False),
             auth=SimpleNamespace(api_key="key"),
             claude_code=None,
         )
@@ -748,6 +753,7 @@ class TestLaunchCommandFunction:
         status_response.ok = False
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
+            tls=SimpleNamespace(enabled=False),
             auth=SimpleNamespace(api_key=""),
             claude_code=None,
         )
@@ -787,6 +793,7 @@ class TestLaunchCommandFunction:
         }
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
+            tls=SimpleNamespace(enabled=False),
             auth=SimpleNamespace(api_key=""),
             integrations=SimpleNamespace(codex_model=None),
             claude_code=None,
@@ -818,6 +825,7 @@ class TestLaunchCommandFunction:
         models_response.json.return_value = {"data": []}
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
+            tls=SimpleNamespace(enabled=False),
             auth=SimpleNamespace(api_key=""),
             claude_code=None,
         )
@@ -1175,6 +1183,7 @@ class TestLaunchCommandFunction:
         }
         settings = SimpleNamespace(
             server=SimpleNamespace(host="127.0.0.1", port=8000),
+            tls=SimpleNamespace(enabled=False),
             auth=SimpleNamespace(api_key=""),
             integrations=SimpleNamespace(),
             claude_code=None,
