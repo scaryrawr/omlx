@@ -407,7 +407,9 @@ def serve_command(args):
         # A secondary address such as a VPN IP can be missing until its link is up.
         for h in bind_hosts[1:]:
             if not _is_local_address(h):
-                print(f"Warning: skipping {h}, it is not assigned to any local interface")
+                print(
+                    f"Warning: skipping {h}, it is not assigned to any local interface"
+                )
                 bind_hosts.remove(h)
         tls_enabled = settings.tls.enabled
         http_hosts = ["127.0.0.1"] if tls_enabled else bind_hosts
@@ -415,7 +417,9 @@ def serve_command(args):
             print(f"Binding server at http://{bracket_host(h)}:{settings.server.port}")
         # uvicorn does not support "trace" — map to "debug" for its internal logging
         uvicorn_level = (
-            "debug" if settings.server.log_level == "trace" else settings.server.log_level
+            "debug"
+            if settings.server.log_level == "trace"
+            else settings.server.log_level
         )
         # Only show access logs at trace level
         show_access_log = settings.server.log_level == "trace"
@@ -568,14 +572,18 @@ def serve_command(args):
             latest_transformers(settings.base_path).finish_boot()
 
             for h in http_hosts:
-                print(f"Starting server at http://{bracket_host(h)}:{settings.server.port}")
+                print(
+                    f"Starting server at http://{bracket_host(h)}:{settings.server.port}"
+                )
             server = uvicorn.Server(uvicorn_config)
             if https_config is not None:
                 for h in bind_hosts:
                     print(
                         f"Starting HTTPS at https://{bracket_host(h)}:{settings.tls.port}"
                     )
-                server = _with_https_listener(uvicorn_config, https_config, https_sockets)
+                server = _with_https_listener(
+                    uvicorn_config, https_config, https_sockets
+                )
             with contextlib.suppress(KeyboardInterrupt):
                 server.run(sockets=serve_sockets)
         finally:

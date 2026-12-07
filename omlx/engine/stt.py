@@ -875,9 +875,7 @@ class STTEngine(BaseNonStreamingEngine):
                 raw_segs = getattr(result, "segments", None) or getattr(
                     result, "sentences", None
                 )
-                segments = [
-                    _normalize_segment(s) for s in raw_segs
-                ] if raw_segs else []
+                segments = [_normalize_segment(s) for s in raw_segs] if raw_segs else []
 
                 output = {
                     "text": result.text or "",

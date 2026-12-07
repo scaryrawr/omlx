@@ -512,7 +512,11 @@ class TestHFUploaderStoredToken:
     @pytest.mark.asyncio
     async def test_blank_request_token_reaches_hub_as_none(self, monkeypatch):
         monkeypatch.setattr(admin_routes, "_hf_uploader", HFUploader(model_dirs=[]))
-        mock_info = {"name": "u", "orgs": [], "auth": {"accessToken": {"role": "write"}}}
+        mock_info = {
+            "name": "u",
+            "orgs": [],
+            "auth": {"accessToken": {"role": "write"}},
+        }
         with patch("huggingface_hub.HfApi") as mock_api:
             mock_api.return_value.whoami.return_value = mock_info
             result = await admin_routes.validate_upload_token(

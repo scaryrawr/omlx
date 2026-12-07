@@ -1854,7 +1854,7 @@ def _rows_attention(inputs, paddings, width, topk):
         width,
         compress_ratio=RATIO,
         block_topk=topk,
-        scale=ROWS_DIM**-0.5
+        scale=ROWS_DIM**-0.5,
     )
 
 

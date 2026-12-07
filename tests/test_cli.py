@@ -1709,7 +1709,9 @@ class TestServeCommandFunctions:
         settings.server = SimpleNamespace(
             host=host, port=port, log_level="info", burst_decode_mode="balanced"
         )
-        settings.huggingface = SimpleNamespace(endpoint=None, hf_cache_enabled=True, token="")
+        settings.huggingface = SimpleNamespace(
+            endpoint=None, hf_cache_enabled=True, token=""
+        )
         settings.modelscope = SimpleNamespace(endpoint=None)
         settings.network = SimpleNamespace(
             http_proxy=None,
