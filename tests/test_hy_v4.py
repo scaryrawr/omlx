@@ -53,9 +53,7 @@ from omlx.patches.hy_v4.processor import (  # noqa: E402
 from omlx.patches.hy_v4.rope import rope_index  # noqa: E402
 from omlx.patches.hy_v4.tool_parser import parse_tool_call  # noqa: E402
 from omlx.patches.hy_v4.vision import VisionModel  # noqa: E402
-from omlx.patches.mlx_lm_mtp import apply_mlx_lm_mtp_patch  # noqa: E402
 from omlx.patches.mlx_lm_mtp import batch_generator as bg  # noqa: E402
-from omlx.patches.mlx_lm_mtp import cache_rollback  # noqa: E402
 from omlx.patches.qwen35_verify_qmm import apply_verify_qmm_patch  # noqa: E402
 
 VOCAB = 320
@@ -357,6 +355,8 @@ def _draft_block(lm, hidden, row, anchor):
 
 @pytest.mark.parametrize("kind", ["hy4", "flash"])
 def test_dfly_cycles_roll_back_to_the_accepted_prefix(kind):
+    from omlx.patches.mlx_lm_mtp import cache_rollback
+
     # Verify blocks of 4 on an 8-slot sliding window rotate the ring, close
     # compressed-indexer groups and extend the Engram history; a rejected
     # tail must leave every cache as if only the accepted prefix had run.
@@ -458,6 +458,8 @@ def _decode_logits(lm, cache, tokens):
     ],
 )
 def test_exact_verify_rows_match_decode(monkeypatch, kind, bits, batched):
+    from omlx.patches.mlx_lm_mtp import cache_rollback
+
     # Past the index top-k and the 8-slot sliding window, so sparse selection
     # and a rotated ring are both in play. mlx-lm's generator hands even one
     # request one-row batch caches.
@@ -666,6 +668,8 @@ def test_mtp_drafts_for_concurrent_requests(monkeypatch, kind):
 
 
 def test_concurrent_mtp_rows_verify_at_one_buffer_size(monkeypatch):
+    from omlx.patches.mlx_lm_mtp import apply_mlx_lm_mtp_patch
+
     assert apply_mlx_lm_mtp_patch()
     model = _quantized_model("flash", None, dfly=True, calm=True, dtype=mx.float32)
     widths = []

@@ -3036,7 +3036,6 @@ def test_ngram_prefetch_computes_the_next_chunks_indices():
     assert mx.array_equal(seen["prefetch"], seen["call"]).item()
 
 
-
 @pytest.mark.parametrize("previous", [None, [[7, 0], [0, 0], [3, 9]]])
 def test_host_ngram_indices_match_the_device_hash(previous):
     from mlx_vlm.models.qwen4_exp.language import Qwen4ExpNGramEmbedding
@@ -3062,9 +3061,13 @@ def test_host_ngram_indices_match_the_device_hash(previous):
         assert np.array_equal(host, np.array(device))
 
 
-@pytest.mark.parametrize(("bits", "dtype"), [(5, mx.bfloat16), (None, mx.bfloat16), (None, mx.float16)])
+@pytest.mark.parametrize(
+    ("bits", "dtype"), [(5, mx.bfloat16), (None, mx.bfloat16), (None, mx.float16)]
+)
 def test_disk_backed_ple_small_gathers_copy_the_same_rows(tmp_path, bits, dtype):
-    embedding, table = _disk_ple(tmp_path, shards=3, rows=8, dims=64, bits=bits, dtype=dtype)
+    embedding, table = _disk_ple(
+        tmp_path, shards=3, rows=8, dims=64, bits=bits, dtype=dtype
+    )
     host = np.array([3, 17, 5, 22, 3, 9, 0, 23], dtype=np.int64)
     plan = embedding._plan(host)
     small = embedding._assemble_small(host, plan)
@@ -3074,7 +3077,9 @@ def test_disk_backed_ple_small_gathers_copy_the_same_rows(tmp_path, bits, dtype)
         assert small[family].dtype == reference[family].dtype
         assert np.array_equal(small[family], reference[family])
     values = embedding.gather_host(host, (2, 4))
-    assert mx.array_equal(values, mx.take(table, mx.array(host), axis=0).reshape(2, 4, 64)).item()
+    assert mx.array_equal(
+        values, mx.take(table, mx.array(host), axis=0).reshape(2, 4, 64)
+    ).item()
     embedding.close()
 
 
@@ -3101,7 +3106,11 @@ def test_tiny_model_forward_is_unchanged_with_host_hashed_ple():
     config = _tiny_config()
     model = LanguageModel(config.text_config, config)
     mx.eval(model.parameters())
-    ple = next(layer.ple for layer in model.model.layers if getattr(layer, "ple", None) is not None)
+    ple = next(
+        layer.ple
+        for layer in model.model.layers
+        if getattr(layer, "ple", None) is not None
+    )
     embedding = ple.ple_embedding
     inner = embedding.ngram_embedding
     used = []

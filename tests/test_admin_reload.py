@@ -5,6 +5,8 @@ import asyncio
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import pytest
+
 import omlx.admin.routes as admin_routes
 import omlx.server
 
@@ -308,9 +310,7 @@ class TestApplyModelDirsRuntime:
 
         with patch.object(omlx.server, "_server_state", mock_server_state):
             success, msg = asyncio.run(
-                admin_routes._apply_model_dirs_runtime(
-                    [str(primary)], writable=False
-                )
+                admin_routes._apply_model_dirs_runtime([str(primary)], writable=False)
             )
         assert success is True
         pool.discover_models.assert_called_once_with([str(primary.resolve())], [])

@@ -1869,7 +1869,9 @@ def test_qwen4_batched_decode_engages_above_16_rows(monkeypatch, qwen4_verify, r
     module = _real_qwen4_decode_module(((4, 64),) * 4, 41, mx.bfloat16, 2048, 32)
     mx.random.seed(rows)
     inputs = (mx.random.normal((rows, 1, 2048)) * 0.3).astype(mx.bfloat16)
-    conv_state = (mx.random.normal((rows, 3, module.conv_dim)) * 0.3).astype(mx.bfloat16)
+    conv_state = (mx.random.normal((rows, 3, module.conv_dim)) * 0.3).astype(
+        mx.bfloat16
+    )
     recurrent_state = mx.random.normal((rows, 32, DV, DK)) * 0.05
     cache = ArraysCache(size=2)
     cache[0], cache[1] = conv_state, recurrent_state

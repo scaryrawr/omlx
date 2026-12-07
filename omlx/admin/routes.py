@@ -6378,25 +6378,20 @@ async def update_global_settings(
         elif "HF_TOKEN" in os.environ:
             del os.environ["HF_TOKEN"]
         runtime_applied.append("hf_token")
-        logger.info(
-            "HuggingFace token %s", "set" if request.hf_token else "cleared"
-        )
-    if request.hf_cache_enabled is not None:
-        if global_settings.huggingface.hf_cache_enabled != request.hf_cache_enabled:
-            global_settings.huggingface.hf_cache_enabled = request.hf_cache_enabled
-            effective_dirs = [
-                str(d) for d in global_settings.get_effective_model_dirs()
-            ]
-            success, msg = await _apply_model_dirs_runtime(
-                effective_dirs, writable=False
+        logger.info("HuggingFace token %s", "set" if request.hf_token else "cleared")
+    if request.hf_cache_enabled is not None and (
+        global_settings.huggingface.hf_cache_enabled != request.hf_cache_enabled
+    ):
+        global_settings.huggingface.hf_cache_enabled = request.hf_cache_enabled
+        effective_dirs = [str(d) for d in global_settings.get_effective_model_dirs()]
+        success, msg = await _apply_model_dirs_runtime(effective_dirs, writable=False)
+        if not success:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Failed to change HuggingFace cache discovery: {msg}",
             )
-            if not success:
-                raise HTTPException(
-                    status_code=400,
-                    detail=f"Failed to change HuggingFace cache discovery: {msg}",
-                )
-            runtime_applied.append("hf_cache_enabled")
-            logger.info(msg)
+        runtime_applied.append("hf_cache_enabled")
+        logger.info(msg)
 
     # Apply ModelScope settings (Live - immediately applied via env var)
     if request.ms_endpoint is not None:

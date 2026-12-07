@@ -1688,7 +1688,9 @@ class TestGrammarThinkingBudget:
             ({"reasoning_effort": "none"}, None),
         ],
     )
-    def test_qwen4_answer_starts_without_padding(self, compiler, schema, kwargs, reasoning):
+    def test_qwen4_answer_starts_without_padding(
+        self, compiler, schema, kwargs, reasoning
+    ):
         engine = SimpleNamespace(model_type="qwen4_moe", grammar_compiler=compiler)
         response_format = (
             {"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}}

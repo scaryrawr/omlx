@@ -9,6 +9,7 @@ from dataclasses import asdict
 
 import mlx.core as mx
 import mlx.nn as nn
+import numpy as np
 import pytest
 from mlx.utils import tree_flatten
 
@@ -205,6 +206,13 @@ def test_mixed_shards_match_native_oracles_exactly(tmp_path, ple, modes):
             assert not embedding.last_prefetch_hit
             assert embedding.rows_read == len(host)
             assert embedding.last_touched_shards == (0, 1, 2)
+
+        host_rows = [0, 3] if modes[0] == "mxfp4" else [4, 7]
+        host = np.array(host_rows, dtype=np.int64)
+        actual = embedding.gather_host(host, host.shape)
+        expected = _expected(oracles, host_rows, host.shape, embedding.weight_scale)
+        assert mx.array_equal(actual, expected).item()
+        assert embedding.last_uploads == 2
     finally:
         embedding.close()
 

@@ -693,7 +693,6 @@ def _qwen38_gguf(vocab: list[str]) -> dict:
 
 
 class TestGguf:
-
     @pytest.mark.parametrize("projector", [False, True])
     @pytest.mark.parametrize("arch, layers", [("inkling2", 48), ("inkling2_loop", 24)])
     def test_inkling2_gguf_discovers_and_resolves(
