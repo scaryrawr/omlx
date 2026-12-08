@@ -14,6 +14,7 @@ from fastapi.testclient import TestClient
 
 from omlx.admin import recipe as settings_recipe
 from omlx.admin import routes as admin_routes
+from omlx.engine_pool import EnginePool
 from omlx.model_settings import ModelSettings, ModelSettingsManager
 
 
@@ -31,6 +32,7 @@ class _FakeEntry:
         self.config_model_type = config_model_type
         self.model_format = None
         self.engine = None
+        self.adapter = None
         self.is_pinned = False
         self.is_loading = False
         self.load_failed = False
@@ -40,6 +42,8 @@ class _FakeEntry:
 
 
 class _FakePool:
+    _has_mlx_lm_path = staticmethod(EnginePool._has_mlx_lm_path)
+
     def __init__(self):
         self._entries = {"model-a": _FakeEntry("model-a")}
         self.recommended_sampling = {}
