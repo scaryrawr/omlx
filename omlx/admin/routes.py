@@ -3178,9 +3178,13 @@ async def _require_admin_or_bearer(request: Request) -> bool:
     """Allow admin session OR a valid Bearer API key (for CLI use)."""
     gs = _get_global_settings() if _get_global_settings else None
 
-    if gs is not None and gs.auth.skip_api_key_verification:
-        if is_loopback_bind(_active_bind_host(gs)) and is_local_origin(request):
-            return True
+    if (
+        gs is not None
+        and gs.auth.skip_api_key_verification
+        and is_loopback_bind(_active_bind_host(gs))
+        and is_local_origin(request)
+    ):
+        return True
 
     if verify_session(request):
         return True

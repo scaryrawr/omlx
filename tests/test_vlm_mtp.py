@@ -916,8 +916,9 @@ def test_moe_vlm_sanitize_stacks_per_expert_backbone_quantized(monkeypatch):
 def test_moe_vlm_sanitize_stacks_mtp_experts_beyond_backbone_count(
     monkeypatch, runtime
 ):
-    from omlx.patches.mlx_vlm_mtp import qwen35_moe_vlm_model, qwen35_moe_vlm_runtime
     from mlx_vlm.models.qwen3_5_moe import qwen3_5_moe
+
+    from omlx.patches.mlx_vlm_mtp import qwen35_moe_vlm_model, qwen35_moe_vlm_runtime
 
     if runtime:
 

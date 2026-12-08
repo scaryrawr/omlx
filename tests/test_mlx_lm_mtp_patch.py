@@ -4405,7 +4405,13 @@ def test_block_drafter_skips_empty_draft_jobs_on_shared_commit_boundary():
     def adopt_predraft_batch(states, counts):
         orig_draft(
             [
-                (row, state, [c[:, :n] for c in cap], mx.repeat(anchor.reshape(-1), n), None)
+                (
+                    row,
+                    state,
+                    [c[:, :n] for c in cap],
+                    mx.repeat(anchor.reshape(-1), n),
+                    None,
+                )
                 for (row, state, cap, _, anchor), n in zip(queued, counts)
             ]
         )

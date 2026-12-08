@@ -1198,9 +1198,7 @@ def main():
     if args.sync_min_macos_version:
         info_plist_arg, site_packages_arg = args.sync_min_macos_version
         print(
-            sync_bundle_min_macos_version(
-                Path(info_plist_arg), Path(site_packages_arg)
-            )
+            sync_bundle_min_macos_version(Path(info_plist_arg), Path(site_packages_arg))
         )
         return
 

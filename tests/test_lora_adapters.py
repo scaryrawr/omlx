@@ -225,7 +225,6 @@ def test_lm_head_adapters_apply_only_to_qwen4(tmp_path):
     assert numerics_revision_for_model(model) is None
 
 
-
 _INKLING_ARGS = TextArgs(
     hidden_size=32,
     num_attention_heads=2,
