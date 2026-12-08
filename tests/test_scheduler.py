@@ -7297,9 +7297,7 @@ class TestDetectNeedsThinkPrefix:
         request = self._make_request([1, 2, 3, 4, 5])
         assert scheduler._detect_needs_think_prefix(request) is False
 
-    def test_partial_reasoning_trace_in_the_final_turn_opens_thinking(
-        self, mock_model
-    ):
+    def test_partial_reasoning_trace_in_the_final_turn_opens_thinking(self, mock_model):
         scheduler = self._make_scheduler(
             mock_model, think_start_id=100, think_end_id=101
         )

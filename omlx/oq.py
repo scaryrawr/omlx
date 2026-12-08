@@ -12046,14 +12046,10 @@ def _streamed_hy_v4_hc_head(plan, config: dict):
     return head
 
 
-_QWEN4_EXP_FINAL_MIXER_PREFIX = (
-    "language_model.model.hyper_connection_mixer."
-)
+_QWEN4_EXP_FINAL_MIXER_PREFIX = "language_model.model.hyper_connection_mixer."
 
 
-def _streamed_qwen4_exp_final_modules(
-    source, config, *, materialize_head: bool = True
-):
+def _streamed_qwen4_exp_final_modules(source, config, *, materialize_head: bool = True):
     from mlx_vlm.models.qwen4_exp.config import TextConfig
     from mlx_vlm.models.qwen4_exp.language import Qwen4ExpGatedResidual
 
@@ -12066,10 +12062,7 @@ def _streamed_qwen4_exp_final_modules(
         TextConfig.from_dict(config.get("text_config") or config), use_combine=False
     )
     mixer.load_weights(
-        [
-            (key[len(_QWEN4_EXP_FINAL_MIXER_PREFIX) :], plan.pop(key))
-            for key in keys
-        ],
+        [(key[len(_QWEN4_EXP_FINAL_MIXER_PREFIX) :], plan.pop(key)) for key in keys],
         strict=True,
     )
     if materialize_head:
@@ -12087,9 +12080,7 @@ def _streamed_qwen4_exp_final_modules(
 
 
 def _collect_streamed_qwen4_exp_final(source, config, collector, working) -> int:
-    built = _streamed_qwen4_exp_final_modules(
-        source, config, materialize_head=False
-    )
+    built = _streamed_qwen4_exp_final_modules(source, config, materialize_head=False)
     if built is None:
         return 0
     mixer, head = built

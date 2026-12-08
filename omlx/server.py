@@ -74,7 +74,15 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from omlx._version import __version__
 
-from .admin.auth import _RedirectToLoginError, require_admin, set_web_ui_enabled
+from .admin.auth import (
+    _RedirectToLoginError,
+    check_api_key,
+    fingerprint_key,
+    is_local_origin,
+    require_admin,
+    set_web_ui_enabled,
+    verify_any_api_key,
+)
 from .admin.routes import (
     configured_api_key,
     configured_custom_theme,
@@ -426,9 +434,7 @@ def mcp_tools_exposed() -> bool:
 
 def _accepts_requests_without_key() -> bool:
     global_settings = _server_state.global_settings
-    configured_host = getattr(
-        getattr(global_settings, "server", None), "host", None
-    )
+    configured_host = getattr(getattr(global_settings, "server", None), "host", None)
     if not isinstance(configured_host, str):
         configured_host = None
     bind_host = getattr(_server_state, "bind_host", None)
@@ -462,11 +468,7 @@ async def verify_api_key(
         if api_key_value is None:
             raise HTTPException(status_code=401, detail="API key required")
 
-    sub_keys = (
-        global_settings.auth.sub_keys
-        if global_settings is not None
-        else []
-    )
+    sub_keys = global_settings.auth.sub_keys if global_settings is not None else []
     if not check_api_key(
         request,
         lambda: verify_any_api_key(api_key_value, _server_state.api_key, sub_keys),
@@ -920,26 +922,6 @@ try:
     del _
 except ImportError:
     pass
-
-# Include admin routes
-from .admin.auth import (
-    _RedirectToLogin,
-    check_api_key,
-    fingerprint_key,
-    is_local_origin,
-    require_admin,
-    set_web_ui_enabled,
-    verify_any_api_key,
-)
-from .admin.routes import (
-    configured_api_key,
-    configured_custom_theme,
-    configured_ui_language,
-    is_admin_request,
-    reasoning_levels,
-    set_admin_getters,
-)
-from .admin.routes import router as admin_router
 
 set_admin_getters(
     get_server_state,

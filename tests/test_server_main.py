@@ -24,13 +24,13 @@ from unittest.mock import AsyncMock, patch
 import pytest
 from fastapi.testclient import TestClient
 
+from omlx.admin import routes as admin_routes
+
 LOCAL_URL = "http://127.0.0.1:8000"
 OTHER_SITES = pytest.mark.parametrize(
     "headers",
     [{"Origin": "https://attacker.example"}, {"Host": "attacker.example:8000"}],
 )
-
-from omlx.admin import routes as admin_routes
 
 
 @pytest.fixture

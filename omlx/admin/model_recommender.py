@@ -929,7 +929,7 @@ async def _fetch_families(authors: tuple[str, ...]) -> tuple[list[Family], bool]
                     asyncio.to_thread(_first_commit_author, api, repo_id),
                     timeout=_HF_API_TIMEOUT,
                 )
-            except Exception as e:  # noqa: BLE001 - one build must not sink the list
+            except Exception as e:  # one build must not sink the list
                 logger.warning("Could not read the uploader of %s: %s", repo_id, e)
 
     await asyncio.gather(*(read_uploader(repo_id) for repo_id in shared))

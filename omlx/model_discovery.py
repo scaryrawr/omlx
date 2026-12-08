@@ -2513,23 +2513,6 @@ def _register_model(
             estimate_text_only_model_size(model_dir) if model_type == "vlm" else 0
         )
 
-        # Read raw config model_type for sub-type detection (e.g., OCR models)
-        # and flag speculative-decoding drafters (dFlash/Assistant/MTP).
-        config_model_type = ""
-        is_helper = False
-        # The routing below reads this even when config.json does not parse.
-        _config: dict = {}
-        try:
-            import json
-            with open(model_dir / "config.json") as f:
-                loaded = json.load(f)
-            if isinstance(loaded, dict):
-                _config = loaded
-            config_model_type = _config.get("model_type", "")
-            is_helper = is_helper_model_config(_config)
-        except Exception:
-            pass
-
         if (
             model_type == "llm"
             and config_model_type.lower().replace("-", "_")
