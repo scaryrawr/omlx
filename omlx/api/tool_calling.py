@@ -4225,7 +4225,9 @@ def build_json_system_prompt(
         description = json_schema_spec.get("description", "")
 
         if tools_available:
-            prompt = f"Your final answer must be valid JSON matching the '{name}' schema."
+            prompt = (
+                f"Your final answer must be valid JSON matching the '{name}' schema."
+            )
         else:
             prompt = f"You must respond with valid JSON matching the '{name}' schema."
         if description:
@@ -4237,7 +4239,9 @@ def build_json_system_prompt(
                 "with no Markdown or text outside it."
             )
         else:
-            prompt += "Respond with only the JSON object, no additional text or explanation."
+            prompt += (
+                "Respond with only the JSON object, no additional text or explanation."
+            )
     else:
         return None
 
