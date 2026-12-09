@@ -1,5 +1,7 @@
+# SPDX-License-Identifier: Apache-2.0
 import gc
 import hashlib
+import importlib
 import json
 import shutil
 from types import SimpleNamespace
@@ -32,7 +34,7 @@ from omlx.oqh.trellis import (  # noqa: E402
     fold_shared,
     install,
 )
-from omlx.patches import mlx_lm_mtp  # noqa: E402
+from omlx.patches import mlx_lm_mtp, mlx_vlm_qwen4_exp_compat  # noqa: E402
 from omlx.patches.deepseek_v41.loading import load as load_v41  # noqa: E402
 from omlx.patches.deepseek_v41.oq import quantize as quantize_v41  # noqa: E402
 from omlx.patches.deepseek_v41.sharding import ShardWriter  # noqa: E402
@@ -62,6 +64,17 @@ from tests.test_mlx_vlm_glm5_next_compat import (  # noqa: E402
 )
 
 pytestmark = pytest.mark.skipif(not fast.has_native(), reason="oQh kernels not built")
+
+
+@pytest.fixture(autouse=True)
+def _restore_qwen4_runtime(monkeypatch):
+    mlx_vlm_qwen4_exp_compat.apply_mlx_vlm_qwen4_exp_compat_patch()
+    language = importlib.import_module("mlx_vlm.models.qwen4_exp.language")
+    monkeypatch.setattr(
+        language, "_PLE_RUNTIME_MODEL_PATH", language._PLE_RUNTIME_MODEL_PATH
+    )
+    monkeypatch.setattr(language, "_PLE_RUNTIME_MODE", language._PLE_RUNTIME_MODE)
+    monkeypatch.setattr(language, "_MTP_RUNTIME", language._MTP_RUNTIME)
 
 
 def _rel(a, b):

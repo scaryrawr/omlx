@@ -456,15 +456,13 @@ class OQManager:
         if preserve_ngram_table:
             # The legacy option owns the storage recipe and output name.
             engram_precision = "auto"
-            engram_plan = {"mode": "auto", "tensors": {}}
-        else:
-            engram_plan = await asyncio.to_thread(
-                resolve_engram_precision,
-                source,
-                config,
-                engram_precision,
-                preserve_ngram_table,
-            )
+        engram_plan = await asyncio.to_thread(
+            resolve_engram_precision,
+            source,
+            config,
+            engram_precision,
+            preserve_ngram_table,
+        )
         # The native toggle and the web selector must reserve the same output
         # directory when both retain the published DeepSeek FP8 table.
         source_ngram_name = preserve_ngram_table or (
