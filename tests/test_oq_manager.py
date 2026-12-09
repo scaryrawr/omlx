@@ -1083,7 +1083,17 @@ async def test_qwen4_preserve_ngram_table_reaches_export(tmp_path, monkeypatch):
     source = tmp_path / "Qwen4-35B-A3B"
     source.mkdir()
     (source / "config.json").write_text(json.dumps({"model_type": "qwen4_moe"}))
-    (source / "model.safetensors").write_bytes(bytes(64))
+    header = {
+        "model.language_model.layers.1.ple.ple_embedding.ngram_embedding.shard_0.weight": {
+            "dtype": "BF16",
+            "shape": [2, 32],
+            "data_offsets": [0, 128],
+        }
+    }
+    encoded = json.dumps(header).encode()
+    (source / "model.safetensors").write_bytes(
+        len(encoded).to_bytes(8, "little") + encoded + bytes(128)
+    )
     calls = []
 
     def _fake_quantize(model_path, output_path, *args, **kwargs):

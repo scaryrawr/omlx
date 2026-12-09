@@ -183,12 +183,16 @@ vm.runInContext(fs.readFileSync(path.join(root, 'omlx_web/static/js/dashboard.js
     }
     assert.equal(lastEstimateOptions.engram_precision, '16');
     assert.equal(lastEstimateOptions.dtype, 'float16');
-    assert.ok(!('preserve_ngram_table' in lastEstimateOptions));
+    assert.equal(lastEstimateOptions.preserve_ngram_table, 'false');
 
     app.oqSelectedModelPath = 'v41';
     app.oqApplyModelPolicy();
     assert.equal(app.oqEngramPrecision, 'auto');
     assert.equal(app.oqTrustRemoteCode, false);
+    assert.match(html, /@click="oqPreserveNgram = !oqPreserveNgram"/);
+    app.oqPreserveNgram = true;
+    assert.equal(app.oqOutputOptions().preserve_ngram_table, true);
+    app.oqPreserveNgram = false;
 
     assert.deepEqual(Array.from(app.oqEngramPrecisionChoices(), c => c.value), ['auto', '8']);
     assert.match(app.oqEngramPrecisionChoices()[1].label, /FP8/);
