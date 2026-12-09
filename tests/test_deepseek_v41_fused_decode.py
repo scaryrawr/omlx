@@ -125,14 +125,24 @@ def _trellis(model, seed):
         att, ffn = layer.attn, layer.ffn
         signs = {"in": _sign_bits(rng, c.dim), "post": _sign_bits(rng, c.dim)}
         for owner, name, role in [
-            (att, "wq_a", "in"), (att, "wkv", "in"), (att, "wq_b", None), (att, "wo_b", None),
-            (att.get("compressor"), "wkv", None), (att.get("compressor"), "wgate", None),
-            (att.get("indexer"), "wq_b", None), (att.get("indexer"), "wk", None),
-            (ffn.shared_experts, "w1", "post"), (ffn.shared_experts, "w3", "post"),
+            (att, "wq_a", "in"),
+            (att, "wkv", "in"),
+            (att, "wq_b", None),
+            (att, "wo_b", None),
+            (att.get("compressor"), "wkv", None),
+            (att.get("compressor"), "wgate", None),
+            (att.get("indexer"), "wq_b", None),
+            (att.get("indexer"), "wk", None),
+            (ffn.shared_experts, "w1", "post"),
+            (ffn.shared_experts, "w3", "post"),
             (ffn.shared_experts, "w2", None),
         ]:
             if owner is not None and name in owner:
-                setattr(owner, name, _trellis_linear(rng, *owner[name].weight.shape, signs.get(role)))
+                setattr(
+                    owner,
+                    name,
+                    _trellis_linear(rng, *owner[name].weight.shape, signs.get(role)),
+                )
         weights = {}
         for proj, n, k, isign in [
             ("gate_up_proj", 2 * c.moe_inter_dim, c.dim, signs["post"]),
@@ -177,8 +187,12 @@ def build(seed=4121, fmt="mxfp", **overrides):
     for layer in model.layers:
         att, ffn = layer.attn, layer.ffn
         # convert.py dequantizes the FP8 checkpoint's wo_a to bf16: exactly MXFP8 values
-        packed, scales = mx.quantize(att.wo_a.weight, group_size=32, bits=8, mode="mxfp8")[:2]
-        att.wo_a.weight = mx.dequantize(packed, scales, None, group_size=32, bits=8, mode="mxfp8", dtype=mx.bfloat16)
+        packed, scales = mx.quantize(
+            att.wo_a.weight, group_size=32, bits=8, mode="mxfp8"
+        )[:2]
+        att.wo_a.weight = mx.dequantize(
+            packed, scales, None, group_size=32, bits=8, mode="mxfp8", dtype=mx.bfloat16
+        )
         if fmt == "trellis":
             continue
         for name in ("wq_a", "wkv", "wq_b", "wo_b"):
@@ -192,7 +206,11 @@ def build(seed=4121, fmt="mxfp", **overrides):
                 quantized(getattr(ffn.experts, name).weight, 4, "mxfp4"),
             )
             role = "shared_experts"
-            setattr(ffn.shared_experts, name, quantized(getattr(ffn.shared_experts, name).weight, 8, "mxfp8"))
+            setattr(
+                ffn.shared_experts,
+                name,
+                quantized(getattr(ffn.shared_experts, name).weight, 8, "mxfp8"),
+            )
     if fmt == "trellis":
         return _trellis(model, seed)
     mx.eval(model.parameters())
@@ -994,7 +1012,9 @@ def test_requests_verified_together_match_their_batched_decode(fmt):
     count the caches continue exactly like that batch's."""
     from omlx.patches.deepseek_v41.cache import DeepseekV41Cache
 
-    model = verify_exact(build(fmt=fmt, vocab_size=4096, dspark_target_layer_ids=(2, 3, 4)))
+    model = verify_exact(
+        build(fmt=fmt, vocab_size=4096, dspark_target_layer_ids=(2, 3, 4))
+    )
     rng = np.random.default_rng(37)
     # One request with a full window, one still filling it; different positions.
     prompts = [rng.integers(3, 60, 11).tolist(), rng.integers(3, 60, 2).tolist()]

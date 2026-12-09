@@ -83,7 +83,9 @@ def _trellis_linear(rng, n, k, isign=None, gain=1.0):
     rot = min(k & -k, 4096)
     tensors = {
         "tq_words": bits(n, k * codes.SPEC["t6"]["W"] // 256),
-        "tq_rscale": (rng.uniform(0.8, 1.2, n) * gain / (60 * k**0.5)).astype(np.float32),
+        "tq_rscale": (rng.uniform(0.8, 1.2, n) * gain / (60 * k**0.5)).astype(
+            np.float32
+        ),
         "tq_isign": bits(k // rot, rot // 32) if isign is None else isign,
         "tq_osign": bits(n // 128, 4),
     }

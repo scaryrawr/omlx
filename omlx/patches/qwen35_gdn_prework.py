@@ -1448,7 +1448,11 @@ def _qwen4_verify_step_launch(
         ],
         "grid": (32, rows, hv * batch),
         "threadgroup": (32, rows, 1),
-        "output_shapes": [(batch, 3, c_dim), (batch, 3 + steps, c_dim), (batch, hv, dv, dk)]
+        "output_shapes": [
+            (batch, 3, c_dim),
+            (batch, 3 + steps, c_dim),
+            (batch, hv, dv, dk),
+        ]
         + ([(batch, steps - 1, hv, dv, dk)] if history else [])
         + [(batch, steps, hv * dv)],
         "output_dtypes": [dtype, dtype, state_dtype]
@@ -1509,11 +1513,30 @@ def qwen4_verify_step_fused(
     parts = proj if isinstance(proj, tuple) else (proj,)
     rows = parts[0]
     kernel, launch = _qwen4_verify_step_launch(
-        rows.shape[0], rows.shape[1], rows.dtype, state.dtype, conv_state.shape[-1],
-        hk, hv, dk, dv, history, len(parts) > 1,
+        rows.shape[0],
+        rows.shape[1],
+        rows.dtype,
+        state.dtype,
+        conv_state.shape[-1],
+        hk,
+        hv,
+        dk,
+        dv,
+        history,
+        len(parts) > 1,
     )
     outputs = kernel(
-        inputs=[*parts, conv_state, conv_w, q_scale, A_log, dt_bias, state, norm_w, eps],
+        inputs=[
+            *parts,
+            conv_state,
+            conv_w,
+            q_scale,
+            A_log,
+            dt_bias,
+            state,
+            norm_w,
+            eps,
+        ],
         **launch,
     )
     if len(outputs) == 5:
@@ -1524,15 +1547,36 @@ def qwen4_verify_step_fused(
 
 
 def qwen4_verify_state_after_batch(
-    proj, conv_state, conv_w, q_scale, a_log, dt_bias, state_in, state_final, keeps,
-    hk, hv, dk, dv,
+    proj,
+    conv_state,
+    conv_w,
+    q_scale,
+    a_log,
+    dt_bias,
+    state_in,
+    state_final,
+    keeps,
+    hk,
+    hv,
+    dk,
+    dv,
 ):
     """Recompute per-row recurrent state after ``keeps[b]`` steps of a Qwen4 verify block."""
     parts = proj if isinstance(proj, tuple) else (proj,)
     batch, steps = parts[0].shape[0], parts[0].shape[1]
     rows = dv // 8
     return _qwen4_verify_state_after_kernel(len(parts) > 1)(
-        inputs=[*parts, conv_state, conv_w, q_scale, a_log, dt_bias, state_in, state_final, keeps],
+        inputs=[
+            *parts,
+            conv_state,
+            conv_w,
+            q_scale,
+            a_log,
+            dt_bias,
+            state_in,
+            state_final,
+            keeps,
+        ],
         template=[
             ("T", parts[0].dtype),
             ("HK", hk),
@@ -2069,11 +2113,7 @@ def _build_qwen4_verify_plan(module):
             b=bits,
             m=mode,
         ):
-            if (
-                m == "affine"
-                and qwen35_verify_qmm._is_armed()
-                and _ultra_without_nax()
-            ):
+            if m == "affine" and qwen35_verify_qmm._is_armed() and _ultra_without_nax():
                 batch, steps, width = x.shape
                 rows = batch * steps
                 route = qwen35_verify_qmm._verify_route(
@@ -2086,7 +2126,14 @@ def _build_qwen4_verify_plan(module):
                     if y is not None:
                         return y.reshape(batch, steps, -1)
             return mx.quantized_matmul(
-                x, w, scales=sc, biases=bi, transpose=True, group_size=gs, bits=b, mode=m
+                x,
+                w,
+                scales=sc,
+                biases=bi,
+                transpose=True,
+                group_size=gs,
+                bits=b,
+                mode=m,
             )
 
         out_batch = out
@@ -2226,12 +2273,35 @@ def _qwen4_state_after(
             else proj[:, :keep]
         )
         return qwen4_verify_step_fused(
-            rows, conv_state, conv_w, q_scale, A_log, dt_bias, state, norm_w,
-            eps, hk, hv, dk, dv, False,
+            rows,
+            conv_state,
+            conv_w,
+            q_scale,
+            A_log,
+            dt_bias,
+            state,
+            norm_w,
+            eps,
+            hk,
+            hv,
+            dk,
+            dv,
+            False,
         )[3]
     return qwen4_verify_state_after_batch(
-        proj, conv_state, conv_w, q_scale, A_log, dt_bias, state, state_final,
-        mx.array(keep, dtype=mx.int32), hk, hv, dk, dv,
+        proj,
+        conv_state,
+        conv_w,
+        q_scale,
+        A_log,
+        dt_bias,
+        state,
+        state_final,
+        mx.array(keep, dtype=mx.int32),
+        hk,
+        hv,
+        dk,
+        dv,
     )
 
 
@@ -2259,8 +2329,22 @@ def _qwen4_batch_decode(module, plan, inputs, cache):
     projection, which reads the weights once for all rows (faster from four
     rows on, M5 Ultra)."""
     (
-        projections, fused, conv_w, q_scale, A_log, dt_bias, norm_w, eps, out_proj,
-        hk, hv, dk, dv, _, _, _,
+        projections,
+        fused,
+        conv_w,
+        q_scale,
+        A_log,
+        dt_bias,
+        norm_w,
+        eps,
+        out_proj,
+        hk,
+        hv,
+        dk,
+        dv,
+        _,
+        _,
+        _,
     ) = plan
     rows = inputs.shape[0]
     verify = _qwen4_verify_plan(module) if rows <= _QWEN4_BATCH_ROW_EXACT_ROWS else None
@@ -2687,7 +2771,12 @@ def apply_qwen35_gdn_prework_patch() -> bool:
             and 1 <= length <= _QWEN4_VERIFY_MAX_ROWS
             and (
                 (batch == 1 and (length == 1 or armed_row_exact))
-                or (batch > 1 and (not armed_row_exact or batch * length <= _QWEN4_VERIFY_MAX_ROWS))
+                or (
+                    batch > 1
+                    and (
+                        not armed_row_exact or batch * length <= _QWEN4_VERIFY_MAX_ROWS
+                    )
+                )
             )
         ):
             plan = _qwen4_verify_plan(layer)

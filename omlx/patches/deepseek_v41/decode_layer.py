@@ -754,7 +754,11 @@ def kernel(name, formats=()):
         "wqb_rope_nb": (["x", "w", "sc", "bi", "cosv", "sinv"], ["y"], _WQB_ROPE_NB),
         "woa_nb": (["x", "w", "sc"], ["yq"], _WOA_NB),
         "woa_bf16_nb": (["x", "w", "sc"], ["y"], _WOA_BF16_NB),
-        "gemv_fp8_mma": (["x", "wa", "sa", "ba", "wb", "sb", "bb"], ["ya", "yb"], _GEMV_FP8_MMA),
+        "gemv_fp8_mma": (
+            ["x", "wa", "sa", "ba", "wb", "sb", "bb"],
+            ["ya", "yb"],
+            _GEMV_FP8_MMA,
+        ),
         "wqb_rope_mma": (["x", "w", "sc", "bi", "cosv", "sinv"], ["y"], _WQB_ROPE_MMA),
         "woa_mma": (["x", "w", "sc"], ["yq"], _WOA_MMA),
         "attn_scores_bq": (

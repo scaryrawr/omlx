@@ -1092,9 +1092,7 @@ async def test_qwen4_preserve_ngram_table_reaches_export(tmp_path, monkeypatch):
 
     monkeypatch.setattr("omlx.oq.quantize_oq_streaming", _fake_quantize)
     manager = OQManager(model_dirs=[str(tmp_path)])
-    task = await manager.start_quantization(
-        str(source), 4, preserve_ngram_table=True
-    )
+    task = await manager.start_quantization(str(source), 4, preserve_ngram_table=True)
     await manager._active_tasks[task.task_id]
 
     assert task.status is QuantStatus.COMPLETED
@@ -1223,7 +1221,7 @@ def test_engram_source_errors_match_estimate_and_start(tmp_path, monkeypatch, da
 @pytest.mark.parametrize(
     ("model_type", "option", "expected"),
     [
-        ("qwen4_exp", {"preserve_ngram_table": True}, "only available for DeepSeek"),
+        ("llama", {"preserve_ngram_table": True}, "only available for DeepSeek"),
         ("deepseek_v41", {"text_only": True}, "preserves the vision encoder"),
         ("deepseek_v41", {"group_size": 32}, "group_size=64"),
     ],

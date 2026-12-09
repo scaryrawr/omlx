@@ -172,7 +172,8 @@ SPLIT_SUM = r"""
     }
 """
 
-GEMM_NAX = r"""
+GEMM_NAX = (
+    r"""
     using namespace omlx_nax;
     constexpr int BM = BMT, BN = 128, BK = 64, WM = BM / 16, WN = 4 / WM;
     constexpr int BKP = BK + 8;
@@ -272,9 +273,12 @@ GEMM_NAX = r"""
             }
         }
     }
-""" + SPLIT_SUM
+"""
+    + SPLIT_SUM
+)
 
-GEMM_SIMD = r"""
+GEMM_SIMD = (
+    r"""
     constexpr int BM = 32, BN = 128, BK = 32;
     constexpr int BKP = BK + 8;
     constexpr int W4 = W / 4, NB = W4 - 4;
@@ -372,7 +376,9 @@ GEMM_SIMD = r"""
             o[1] = f2bf(z[2]) | (f2bf(z[3]) << 16);
         }
     }
-""" + SPLIT_SUM
+"""
+    + SPLIT_SUM
+)
 
 EXPAND = r"""
     constexpr int BN = 128, BK = 64, BKP = BK + 8;

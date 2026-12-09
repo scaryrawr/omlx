@@ -1483,6 +1483,11 @@ def resolve_engram_precision(
         )
     v41 = _is_v41_engram_config(config)
     qwen = _is_qwen4_exp_config(config)
+    if preserve_ngram_table and not (v41 or qwen):
+        raise ValueError(
+            "Keeping the original Engram tables is only available for "
+            "DeepSeek V4.1 and Qwen4 models"
+        )
     if (
         requested == "auto"
         and not preserve_ngram_table
@@ -4610,10 +4615,6 @@ def estimate_bpw_and_size(
         raise ValueError(f"Invalid dtype {dtype!r}. Must be one of {OQ_DTYPES}")
     _validate_oq_dtype_for_model(config, dtype)
     ernie5_5_oq.check_level(config, oq_level)
-    if preserve_ngram_table and not _is_v41_engram_config(config):
-        raise ValueError(
-            "Keeping the original Engram tables is only available for DeepSeek V4.1"
-        )
     engram_plan = resolve_engram_precision(
         source, config, engram_precision, preserve_ngram_table
     )

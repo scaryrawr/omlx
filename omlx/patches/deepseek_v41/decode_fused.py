@@ -11,13 +11,16 @@ against the DeepSeek-V4.1-Flash-1017 reference.
 """
 
 import contextlib
-from functools import lru_cache
+from functools import cache
 
 import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
 
+from ...oqh.modules import exact_rows
+from ...oqh.trellis import TrellisExperts, TrellisLinear
 from . import decode_layer, decode_moe, decode_nax, growth
+from .activation import rope_activation
 from .kernels import (
     index_select,
     index_select_rows,
@@ -25,9 +28,6 @@ from .kernels import (
     packed_index_scores_rows,
     packed_index_topk,
 )
-from ...oqh.modules import exact_rows
-from ...oqh.trellis import TrellisExperts, TrellisLinear
-from .activation import rope_activation
 from .quantization import QuantizedProjection, pack_activation, quantize_activation
 
 
@@ -229,7 +229,10 @@ def woa(att, oq, c, tiles=False):
 
 def _trellis_ok(blk, c):
     return (
-        all(isinstance(getattr(blk.attn, n), TrellisLinear) for n in ("wq_a", "wkv", "wq_b", "wo_b"))
+        all(
+            isinstance(getattr(blk.attn, n), TrellisLinear)
+            for n in ("wq_a", "wkv", "wq_b", "wo_b")
+        )
         and c.score_func == "sqrtsoftplus"
         and blk.ffn.trellis_block() is not None
     )
@@ -238,19 +241,29 @@ def _trellis_ok(blk, c):
 def _trellis_q(att, qr, cos, sin, c):
     r_n = qr.shape[0]
     q = att.wq_b(qr).reshape(1, r_n, c.n_heads, c.head_dim)
-    return rope_activation(q, cos.reshape(r_n, -1), sin.reshape(r_n, -1)).reshape(r_n, -1)
+    return rope_activation(q, cos.reshape(r_n, -1), sin.reshape(r_n, -1)).reshape(
+        r_n, -1
+    )
 
 
 def _trellis_out(att, oq, c):
     wq, ws = _woa_mxfp8(att)
     rows = c.o_groups * c.o_lora_rank
-    step = DM.MMA_MIN_BATCH - 1
+    step = decode_moe.MMA_MIN_BATCH - 1
     ys = [
-        DL.kernel("woa_bf16_nb")(
+        decode_layer.kernel("woa_bf16_nb")(
             inputs=[part, wq, ws],
-            template=[("R", c.o_lora_rank), ("K", c.n_heads * c.head_dim // c.o_groups), ("G", c.o_groups), ("NB", part.shape[0])],
-            grid=(rows // 32 * 256, 1, 1), threadgroup=(256, 1, 1),
-            output_shapes=[(part.shape[0], rows)], output_dtypes=[mx.bfloat16])[0]
+            template=[
+                ("R", c.o_lora_rank),
+                ("K", c.n_heads * c.head_dim // c.o_groups),
+                ("G", c.o_groups),
+                ("NB", part.shape[0]),
+            ],
+            grid=(rows // 32 * 256, 1, 1),
+            threadgroup=(256, 1, 1),
+            output_shapes=[(part.shape[0], rows)],
+            output_dtypes=[mx.bfloat16],
+        )[0]
         for part in (oq[i : i + step] for i in range(0, oq.shape[0], step))
     ]
     return att.wo_b(ys[0] if len(ys) == 1 else mx.concatenate(ys))
@@ -283,9 +296,9 @@ def _out_nb(att, oq, c, tiles, mma, exact):
 
 def _ffn_nb(blk, x, c, tiles):
     if isinstance(blk.ffn.experts, TrellisExperts):
-        idx, w = DM.route(blk.ffn, x, c)
+        idx, w = decode_moe.route(blk.ffn, x, c)
         return blk.ffn.trellis_block()(x, idx, w)
-    return DM.fused_decode_moe_nb(blk.ffn, x, c, mma=tiles)[0]
+    return decode_moe.fused_decode_moe_nb(blk.ffn, x, c, mma=tiles)[0]
 
 
 def hc_post(f, h, post, comb, c):
@@ -1362,7 +1375,9 @@ def decode_block_nb(blk, h, pre, caches, shareds, starts, c, together=True):
     tiles = decode_moe.use_mma(b_n) or getattr(blk, "_omlx_verify_exact", False)
     # Below MMA_MIN_BATCH, MXFP8 projections take matrix tiles only where requests verify
     # together (their shared verify runs on tiles); the rows kernels are faster there.
-    mx_tiles = DM.use_mma(b_n) or (together and getattr(blk, "_omlx_verify_exact", False))
+    mx_tiles = decode_moe.use_mma(b_n) or (
+        together and getattr(blk, "_omlx_verify_exact", False)
+    )
     exact = getattr(blk, "_omlx_verify_exact", False)
     qa, kv_in = _qa_kv_nb(att, x, xq, mx_tiles, exact)
     cos, sin = _cos_sin_nb(c, bool(ratio), starts)
@@ -1377,12 +1392,27 @@ def decode_block_nb(blk, h, pre, caches, shareds, starts, c, together=True):
             mx.split(packed, b_n),
         )
         cs, ss = mx.split(cos, b_n), mx.split(sin, b_n)
-        oq = mx.concatenate([attention_core(att, xs[r].reshape(-1), qrs[r].reshape(-1), qs[r].reshape(-1), ps[r].reshape(-1),
-                                            caches[r], shareds[r], starts[r], cs[r].reshape(-1), ss[r].reshape(-1), c)[None]
-                             for r in range(b_n)])
+        oq = mx.concatenate(
+            [
+                attention_core(
+                    att,
+                    xs[r].reshape(-1),
+                    qrs[r].reshape(-1),
+                    qs[r].reshape(-1),
+                    ps[r].reshape(-1),
+                    caches[r],
+                    shareds[r],
+                    starts[r],
+                    cs[r].reshape(-1),
+                    ss[r].reshape(-1),
+                    c,
+                )[None]
+                for r in range(b_n)
+            ]
+        )
     a = blk.sum_ranks(_out_nb(att, oq, c, tiles, mx_tiles, exact))
     coef_f, x2, _, h2 = mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
-    fp, fo, fc = coef_f[:, :hc], coef_f[:, hc:2 * hc], coef_f[:, 2 * hc:]
+    fp, fo, fc = coef_f[:, :hc], coef_f[:, hc : 2 * hc], coef_f[:, 2 * hc :]
     f = blk.sum_ranks(_ffn_nb(blk, x2, c, tiles))
     h3 = hc_post_nb(f, h2, fo, fc, c)
     return h3.reshape(b_n, 1, hc, dim), fp.reshape(b_n, 1, hc)
@@ -1582,15 +1612,28 @@ def decode_block_verify_nb(blk, h, pre, caches, shareds, starts, c):
                     att, q, win, parts, memo, cos, sin, c, win_offs=win_offs
                 )
             else:
-                oq = mx.concatenate([
-                    p[1] if p[0] == "done" else window_attention_bq(
-                        att, q[sl], p[1], p[2], p[3], cos[sl], sin[sl], c, win_offs=list(range(1, r_n + 1))
-                    )
-                    for p, sl in zip(prepared, rows)
-                ], 0)
+                oq = mx.concatenate(
+                    [
+                        p[1]
+                        if p[0] == "done"
+                        else window_attention_bq(
+                            att,
+                            q[sl],
+                            p[1],
+                            p[2],
+                            p[3],
+                            cos[sl],
+                            sin[sl],
+                            c,
+                            win_offs=list(range(1, r_n + 1)),
+                        )
+                        for p, sl in zip(prepared, rows)
+                    ],
+                    0,
+                )
     a = blk.sum_ranks(_out_nb(att, oq, c, tiles, mx_tiles, True))
     coef_f, x2, _, h2 = mix_nb(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
-    fp, fo, fc = coef_f[:, :hc], coef_f[:, hc:2 * hc], coef_f[:, 2 * hc:]
+    fp, fo, fc = coef_f[:, :hc], coef_f[:, hc : 2 * hc], coef_f[:, 2 * hc :]
     f = blk.sum_ranks(_ffn_nb(blk, x2, c, tiles))
     h3 = hc_post_nb(f, h2, fo, fc, c)
     return h3.reshape(b_n, r_n, hc, dim), fp.reshape(b_n, r_n, hc)
@@ -1612,8 +1655,13 @@ def supported(blk, c):
             and c.n_heads % 8 == 0
             and (
                 (
-                    all(_fused_projection(getattr(att, n)) for n in ("wq_a", "wkv", "wq_b", "wo_b"))
-                    and DM.supported(blk.ffn, _empty((1, 1, c.dim), mx.bfloat16), c)
+                    all(
+                        _fused_projection(getattr(att, n))
+                        for n in ("wq_a", "wkv", "wq_b", "wo_b")
+                    )
+                    and decode_moe.supported(
+                        blk.ffn, _empty((1, 1, c.dim), mx.bfloat16), c
+                    )
                 )
                 or _trellis_ok(blk, c)
             )
@@ -1632,7 +1680,7 @@ def decode_block(blk, h, pre, cache, shared, start, c):
     tiles = getattr(blk, "_omlx_verify_exact", False)
     a = blk.sum_ranks(decode_attention(blk.attn, x, xq, cache, shared, start, c, tiles))
     coef_f, x2, _, h2 = mix(blk, "ffn", c, hf, ap, sub=a, post=ao, comb=ac)
-    fp, fo, fc = coef_f[:hc], coef_f[hc:2 * hc], coef_f[2 * hc:]
+    fp, fo, fc = coef_f[:hc], coef_f[hc : 2 * hc], coef_f[2 * hc :]
     if tiles or isinstance(blk.ffn.experts, TrellisExperts):
         f = _ffn_nb(blk, x2.reshape(1, -1), c, True).reshape(-1)
     else:

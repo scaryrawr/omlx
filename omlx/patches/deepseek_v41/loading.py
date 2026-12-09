@@ -100,7 +100,9 @@ def _swap_trellis(model, values) -> set[str]:
     for name in experts:
         module = model
         for part in name.split("."):
-            module = module[int(part)] if isinstance(module, list) else getattr(module, part)
+            module = (
+                module[int(part)] if isinstance(module, list) else getattr(module, part)
+            )
         set_module(model, name, TrellisExperts(module, name, values))
     owned = {f"{e}.{p}" for e in experts for p in ("gate_up_proj", "down_proj")}
     for name in paths - owned:

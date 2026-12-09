@@ -91,10 +91,10 @@ from .model_discovery import (
 from .model_settings import (
     ModelSettings,
     a8_prefill_on,
-    dflash_draft_quant_on,
     ane_prefill_backend,
     ane_prefill_fraction,
     ced_prefill_on,
+    dflash_draft_quant_on,
     is_qwen4_exp_model_type,
     specprefill_draft,
     validate_ane_prefill,
@@ -812,7 +812,9 @@ class EnginePool:
             runtime_settings
         )
         if quantizes and not config.get("quantization"):
-            bits = int(getattr(runtime_settings, "dflash_draft_quant_weight_bits", 0) or 4)
+            bits = int(
+                getattr(runtime_settings, "dflash_draft_quant_weight_bits", 0) or 4
+            )
             # bf16 checkpoints shrink by bits/16 plus scales; the selector
             # codebooks stay unquantized, so keep a third as headroom.
             weights = int(weights * max(bits / 16 + 0.05, 0.34))

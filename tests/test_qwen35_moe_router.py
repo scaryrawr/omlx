@@ -458,7 +458,9 @@ def test_router_gemv_matches_mlx_linear(experts, width, dtype):
         weight = (mx.random.normal((experts, width)) * scale).astype(dtype)
         x = (mx.random.normal((1, 1, width)) * (1 + seed % 3)).astype(dtype)
         out = router.router_gemv(weight)(x)
-        assert mx.array_equal(out.view(mx.uint16), (x @ weight.T).view(mx.uint16)).item()
+        assert mx.array_equal(
+            out.view(mx.uint16), (x @ weight.T).view(mx.uint16)
+        ).item()
         sums = probe(
             inputs=[x, weight],
             template=[("T", dtype), ("K", width)],

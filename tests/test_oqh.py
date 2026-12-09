@@ -38,17 +38,17 @@ from omlx.patches.deepseek_v41.oq import quantize as quantize_v41  # noqa: E402
 from omlx.patches.deepseek_v41.sharding import ShardWriter  # noqa: E402
 from omlx.patches.hy_v4 import verify_dispatch  # noqa: E402
 from omlx.patches.mlx_lm_mtp import cache_rollback  # noqa: E402
-from omlx.patches.mlx_vlm_qwen4_exp_compat import (  # noqa: E402
-    configure_qwen4_exp_runtime,
-)
 from omlx.patches.mlx_vlm_glm5_next_compat import (  # noqa: E402
     decode_kernels as glm_kernels,
+)
+from omlx.patches.mlx_vlm_mtp import glm5_next_vlm_runtime  # noqa: E402
+from omlx.patches.mlx_vlm_qwen4_exp_compat import (  # noqa: E402
+    configure_qwen4_exp_runtime,
 )
 from omlx.patches.qwen35_moe_router import (  # noqa: E402
     router_gemv,
     softmax_topk_row,
 )
-from omlx.patches.mlx_vlm_mtp import glm5_next_vlm_runtime  # noqa: E402
 from omlx.patches.qwen35_verify_qmm import (  # noqa: E402
     apply_verify_qmm_patch,
     set_verify_qmm_armed,
@@ -1860,9 +1860,7 @@ _FAMILIES = {
 
 
 @pytest.mark.parametrize("family", sorted(_FAMILIES))
-def test_oqh_build_serves_each_family(
-    tmp_path, monkeypatch, family
-):
+def test_oqh_build_serves_each_family(tmp_path, monkeypatch, family):
     spec = _FAMILIES[family]
     monkeypatch.setattr(mlx_lm_mtp, "_MTP_ACTIVE", mlx_lm_mtp.is_mtp_active())
     source, tokens = spec["build"](tmp_path)
@@ -1942,7 +1940,7 @@ def test_oqh_build_serves_each_family(
     assert text._verify_stack.graphs
 
 
-class _Interrupted(Exception):
+class _InterruptedError(Exception):
     pass
 
 
@@ -1978,11 +1976,11 @@ def test_oqh_build_resumes_from_its_finished_shards(tmp_path, monkeypatch):
 
     def flush_once(self):
         flush(self)
-        raise _Interrupted
+        raise _InterruptedError
 
     out = tmp_path / "resumed"
     monkeypatch.setattr(writer.OqhWriter, "_flush_oqh", flush_once)
-    with pytest.raises(_Interrupted):
+    with pytest.raises(_InterruptedError):
         build(out)
     kept = {
         k.rsplit(".", 1)[0]

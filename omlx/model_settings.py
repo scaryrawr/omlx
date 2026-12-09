@@ -1294,7 +1294,7 @@ class ModelSettingsManager:
                 for model_id, settings in self._settings.items()
             }
 
-    def get_model_id_for_alias(self, alias: str) -> Optional[str]:
+    def get_model_id_for_alias(self, alias: str) -> str | None:
         """Return the model ID whose ``model_alias`` is ``alias``, if any."""
         with self._lock:
             for model_id, settings in self._settings.items():
