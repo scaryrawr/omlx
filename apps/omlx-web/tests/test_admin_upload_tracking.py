@@ -60,6 +60,8 @@ const state = vm.runInNewContext(source + '\n dashboard;', {
         return id;
     },
     clearTimeout: id => timers.delete(id),
+    setInterval: () => 0,
+    clearInterval: () => {},
 })();
 for (const name of [
     'loadModels', 'loadHFModels', 'loadHFTasks', 'loadOQTasks',

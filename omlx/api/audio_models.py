@@ -39,14 +39,14 @@ class AudioSpeechRequest(BaseModel):
     ref_text: str | None = None
     # Sampling params must be non-negative and max_tokens positive; negative
     # values otherwise flow silently into the TTS engine's sampler.
-    temperature: Optional[float] = Field(default=None, ge=0)
-    top_k: Optional[int] = Field(default=None, ge=0)
-    top_p: Optional[float] = Field(default=None, ge=0)
-    repetition_penalty: Optional[float] = Field(default=None, ge=0)
-    max_tokens: Optional[int] = Field(default=None, gt=0)
+    temperature: float | None = Field(default=None, ge=0)
+    top_k: int | None = Field(default=None, ge=0)
+    top_p: float | None = Field(default=None, ge=0)
+    repetition_penalty: float | None = Field(default=None, ge=0)
+    max_tokens: int | None = Field(default=None, gt=0)
     cfg_scale: float | None = Field(default=None, ge=0, allow_inf_nan=False)
-    stream: Optional[bool] = False
-    streaming_interval: Optional[float] = None
+    stream: bool | None = False
+    streaming_interval: float | None = None
 
 
 class AudioProcessRequest(BaseModel):

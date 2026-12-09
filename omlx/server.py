@@ -5158,13 +5158,11 @@ async def create_completion(
                 total_cached_tokens += output.cached_tokens
 
             elapsed = time.perf_counter() - start_time
-            ttft = (
-                (first_token_at - start_time)
-                if first_token_at is not None
-                else None
-            )
+            ttft = (first_token_at - start_time) if first_token_at is not None else None
             prefill_duration = ttft if ttft is not None else 0.0
-            gen_duration = elapsed - prefill_duration if prefill_duration > 0 else elapsed
+            gen_duration = (
+                elapsed - prefill_duration if prefill_duration > 0 else elapsed
+            )
             tokens_per_sec = (
                 total_completion_tokens / gen_duration if gen_duration > 0 else 0
             )
@@ -5769,15 +5767,9 @@ async def create_chat_completion(
             elapsed = time.perf_counter() - start_time
             is_diffusion = getattr(engine, "is_diffusion_model", False)
             first_token_at = getattr(output, "first_token_at", None)
-            ttft = (
-                (first_token_at - start_time)
-                if first_token_at is not None
-                else None
-            )
+            ttft = (first_token_at - start_time) if first_token_at is not None else None
             metric_prefill = ttft if ttft is not None else 0.0
-            gen_duration = (
-                elapsed - metric_prefill if metric_prefill > 0 else elapsed
-            )
+            gen_duration = elapsed - metric_prefill if metric_prefill > 0 else elapsed
             speed_duration = elapsed if is_diffusion else gen_duration
             tokens_per_sec = (
                 output.completion_tokens / speed_duration if speed_duration > 0 else 0
@@ -10061,7 +10053,7 @@ class _ResponsesSearchContinuation:
     prompt_tokens: int = 0
     completion_tokens: int = 0
     cached_tokens: int = 0
-    start_time: float = field(default_factory=time.perf_counter)
+    start_time: float = field(default_factory=lambda: time.perf_counter())
     first_token_time: float | None = None
 
 

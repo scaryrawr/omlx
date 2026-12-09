@@ -1556,9 +1556,7 @@ class TestProcessChatMessages:
             }
             vocab = {"before": 1, "after": 2, image_token: 200054, marker: 200056}
 
-            def encode(
-                self, text, add_special_tokens=True, split_special_tokens=False
-            ):
+            def encode(self, text, add_special_tokens=True, split_special_tokens=False):
                 if split_special_tokens:
                     return [91, 29]
                 return [self.vocab[word] for word in text.split()]

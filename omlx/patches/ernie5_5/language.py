@@ -29,6 +29,7 @@ from ...custom_kernels.attention import fast as attention_fast
 from ...custom_kernels.nax import is_nax_available
 from ...custom_kernels.quant_matmul import fast as quant_fast
 from ...custom_kernels.sparse_index import fast as index_fast
+from ...oqh.trellis import TrellisExperts
 from .. import fp4_expert_rows
 from ..deepseek_v4.sparse_attention_nax import sparse_topk_attention_nax
 from ..deepseek_v4.verify_attention import rowwise_gemm
@@ -38,7 +39,6 @@ from ..deepseek_v41.gemv import mxfp8_gemv_each
 from ..deepseek_v41.head import project_logits
 from ..glm_moe_dsa.indexer_nax import indexer_scores_nax, max_rows_per_call
 from ..glm_moe_dsa.sparse_mla_nax import sparse_mla_attention_nax
-from ...oqh.trellis import TrellisExperts
 from ..mimo_v2.decode_fast import combine_rms
 from ..mlx_lm_mtp.cache_rollback import stage_functional_rotating_update
 from ..moe_routes import sort_routes

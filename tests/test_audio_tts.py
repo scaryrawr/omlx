@@ -1950,12 +1950,8 @@ class TestMing3Patches:
         for got, want in zip(actual, expected):
             assert mx.array_equal(got, want).item()
 
-    @pytest.mark.parametrize(
-        "cfg, temperature", [(2.0, 0.5), (1.0, 0.5), (0.0, 0.0)]
-    )
-    def test_tiny_compiled_flow_matches_eager_flow(
-        self, monkeypatch, cfg, temperature
-    ):
+    @pytest.mark.parametrize("cfg, temperature", [(2.0, 0.5), (1.0, 0.5), (0.0, 0.0)])
+    def test_tiny_compiled_flow_matches_eager_flow(self, monkeypatch, cfg, temperature):
         from omlx.patches.mlx_audio_ming3 import apply_ming3_patches
 
         tiny_flow = pytest.importorskip("mlx_audio.tts.models.lingv3_tts.flow")

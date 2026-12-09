@@ -1108,8 +1108,13 @@ def _gate(moe, x, config, xq_dtype=mx.float32):
 
 @cache
 def _route_kernel():
-    return mx.fast.metal_kernel(name="v41_decode_moe_route", input_names=["scores", "bias", "route_scale"],
-                                output_names=["out_idx", "out_w"], source=_ROUTE, header=_HEADER)
+    return mx.fast.metal_kernel(
+        name="v41_decode_moe_route",
+        input_names=["scores", "bias", "route_scale"],
+        output_names=["out_idx", "out_w"],
+        source=_ROUTE,
+        header=_HEADER,
+    )
 
 
 def route(moe, x, config):
@@ -1120,8 +1125,11 @@ def route(moe, x, config):
     return _route_kernel()(
         inputs=[scores, moe.gate.bias, _const((config.route_scale,))],
         template=[("NE", ne), ("TOPK", topk)],
-        grid=(32, nb, 1), threadgroup=(32, 1, 1),
-        output_shapes=[(nb, topk), (nb, topk)], output_dtypes=[mx.uint32, mx.float32])
+        grid=(32, nb, 1),
+        threadgroup=(32, 1, 1),
+        output_shapes=[(nb, topk), (nb, topk)],
+        output_dtypes=[mx.uint32, mx.float32],
+    )
 
 
 @cache

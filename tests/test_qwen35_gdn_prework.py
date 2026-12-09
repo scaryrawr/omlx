@@ -1915,14 +1915,38 @@ def test_qwen4_verify_step_fused_batched_matches_b1(dtype):
     proj = (mx.random.normal((batch, rows, proj_dim)) * 0.8).astype(dtype)
 
     co_b, win_b, hist_b, fin_b, out_b = prework_mod.qwen4_verify_step_fused(
-        proj, conv_state, conv_w, q_scale, a_log, dt_bias, state, norm_w, eps,
-        HK, HV, DK, DV, True,
+        proj,
+        conv_state,
+        conv_w,
+        q_scale,
+        a_log,
+        dt_bias,
+        state,
+        norm_w,
+        eps,
+        HK,
+        HV,
+        DK,
+        DV,
+        True,
     )
     mx.eval(co_b, win_b, hist_b, fin_b, out_b)
     for b in range(batch):
         co1, win1, hist1, fin1, out1 = prework_mod.qwen4_verify_step_fused(
-            proj[b : b + 1], conv_state[b : b + 1], conv_w, q_scale, a_log, dt_bias,
-            state[b : b + 1], norm_w, eps, HK, HV, DK, DV, True,
+            proj[b : b + 1],
+            conv_state[b : b + 1],
+            conv_w,
+            q_scale,
+            a_log,
+            dt_bias,
+            state[b : b + 1],
+            norm_w,
+            eps,
+            HK,
+            HV,
+            DK,
+            DV,
+            True,
         )
         mx.eval(co1, win1, hist1, fin1, out1)
         assert _same(co1, co_b[b : b + 1])
@@ -1944,16 +1968,23 @@ def test_qwen4_batch_verify_rollback_matches_b1(
     monkeypatch.setattr(prework_mod, "_QWEN4_VERIFY_DEFERRED_STATES", deferred)
     mx.random.seed(59)
     inputs = (mx.random.normal((batch, rows, 2560)) * 0.5).astype(mx.bfloat16)
-    conv_state = (mx.random.normal((batch, 3, module.conv_dim)) * 0.5).astype(mx.bfloat16)
+    conv_state = (mx.random.normal((batch, 3, module.conv_dim)) * 0.5).astype(
+        mx.bfloat16
+    )
     recurrent_state = mx.random.normal((batch, HV, DV, DK)) * 0.05
 
-    got, cache, tx = _verify_block(module, inputs, conv_state, recurrent_state, row_exact=True)
+    got, cache, tx = _verify_block(
+        module, inputs, conv_state, recurrent_state, row_exact=True
+    )
     tx.commit(lengths)
     mx.eval(got, cache[0], cache[1])
 
     for b in range(batch):
         out1, c1, tx1 = _verify_block(
-            module, inputs[b : b + 1], conv_state[b : b + 1], recurrent_state[b : b + 1],
+            module,
+            inputs[b : b + 1],
+            conv_state[b : b + 1],
+            recurrent_state[b : b + 1],
             row_exact=True,
         )
         tx1.commit([lengths[b]])
@@ -1970,10 +2001,14 @@ def test_qwen4_batch_verify_non_row_exact_engages_and_bounds(qwen4_verify, signa
     module = _real_qwen4_decode_module(signatures, 67, mx.bfloat16, 2048, 32)
     mx.random.seed(73)
     inputs = (mx.random.normal((batch, rows, 2048)) * 0.3).astype(mx.bfloat16)
-    conv_state = (mx.random.normal((batch, 3, module.conv_dim)) * 0.3).astype(mx.bfloat16)
+    conv_state = (mx.random.normal((batch, 3, module.conv_dim)) * 0.3).astype(
+        mx.bfloat16
+    )
     recurrent_state = mx.random.normal((batch, 32, DV, DK)) * 0.05
 
-    got, cache, tx = _verify_block(module, inputs, conv_state, recurrent_state, row_exact=False)
+    got, cache, tx = _verify_block(
+        module, inputs, conv_state, recurrent_state, row_exact=False
+    )
     assert qwen4_verify == [rows]
     tx.commit([1, 4])
     mx.eval(got, cache[0], cache[1])
@@ -1984,10 +2019,32 @@ def test_qwen4_batch_verify_non_row_exact_engages_and_bounds(qwen4_verify, signa
         for t in range(rows):
             y = module(inputs[b : b + 1, t : t + 1], cache=serial)
             mx.eval(y, serial[0], serial[1])
-            assert float(mx.abs(y.astype(mx.float32) - got[b : b + 1, t : t + 1].astype(mx.float32)).max().item()) < 0.05
+            assert (
+                float(
+                    mx.abs(
+                        y.astype(mx.float32)
+                        - got[b : b + 1, t : t + 1].astype(mx.float32)
+                    )
+                    .max()
+                    .item()
+                )
+                < 0.05
+            )
             if t + 1 == keep:
-                assert float(mx.abs(serial[0].astype(mx.float32) - cache[0][b : b + 1].astype(mx.float32)).max().item()) < 0.05
-                assert float(mx.abs(serial[1] - cache[1][b : b + 1]).max().item()) < 0.01
+                assert (
+                    float(
+                        mx.abs(
+                            serial[0].astype(mx.float32)
+                            - cache[0][b : b + 1].astype(mx.float32)
+                        )
+                        .max()
+                        .item()
+                    )
+                    < 0.05
+                )
+                assert (
+                    float(mx.abs(serial[1] - cache[1][b : b + 1]).max().item()) < 0.01
+                )
 
     qwen4_verify.clear()
     over_b, over_rows = 5, 4

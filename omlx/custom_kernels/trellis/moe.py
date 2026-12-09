@@ -81,12 +81,16 @@ GU_SHGATE = (
     + "            return;\n        }\n        tg -= M;\n    }\n"
 )
 
-GU_ROUTE = r"""
+GU_ROUTE = (
+    r"""
     if (tg < M) {
         if (sg == 0u)
             omlx_router_topk<LT, NE>::template write<TOPK>(logits + size_t(tg) * NE, lane, inds + tg * TOPK, scores + tg * TOPK);
         if (HAS_SH) {
-""" + SHGATE + "        }\n        return;\n    }\n    tg -= M;\n"
+"""
+    + SHGATE
+    + "        }\n        return;\n    }\n    tg -= M;\n"
+)
 
 SELECT = r"""
     const int row = tg % M;
@@ -960,13 +964,15 @@ class MoEBlock:
         self.hidden, self.inter, self.top_k = hidden, inter, top_k
         self.nsel = top_k + self.has_sh
         self.n_experts = n_experts
-        self.rot_gu, self.rot_dn = min(hidden & -hidden, 4096), min(
-            inter & -inter, 4096
+        self.rot_gu, self.rot_dn = (
+            min(hidden & -hidden, 4096),
+            min(inter & -inter, 4096),
         )
         self.kr = hidden if hidden % 512 else min(1024, self.rot_gu)
         self.kr_dn = inter if inter % 512 else min(2048, self.rot_dn)
-        self.v_gu, self.v_dn = _one_expert_view(gate_up.words), _one_expert_view(
-            down.words
+        self.v_gu, self.v_dn = (
+            _one_expert_view(gate_up.words),
+            _one_expert_view(down.words),
         )
         self.os_gu, self.os_dn, self.isg, self.is_dn = (
             gate_up.osign,
@@ -1107,9 +1113,7 @@ class MoEBlock:
             grid=(rows * self.nsel * (self.hidden // 128) * nsplit * 256, 1, 1),
             threadgroup=(256, 1, 1),
             **launch,
-        )[
-            0
-        ]
+        )[0]
 
     def _contributions(self, x, inds, scores) -> mx.array:
         h, rows = self.hidden, x.size // self.hidden
