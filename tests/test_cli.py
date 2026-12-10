@@ -673,7 +673,7 @@ class TestLaunchCommandFunction:
             launch_command(args)
         assert integration.launch.call_args.args[0].model == "served-alias"
 
-    @pytest.mark.parametrize("tool", ["codex", "codex_app", "copilot"])
+    @pytest.mark.parametrize("tool", ["codex", "codex_app", "copilot", "zed"])
     @pytest.mark.parametrize("load_failure", [None, "http", "timeout"])
     def test_codex_warms_selected_profile_before_launch(
         self, tool, load_failure, mock_model_load, capsys
@@ -738,6 +738,63 @@ class TestLaunchCommandFunction:
         assert ("Warning: could not warm up" in capsys.readouterr().out) == (
             load_failure is not None
         )
+
+    @pytest.mark.parametrize(
+        ("model", "status_entry", "warm_expected"),
+        [
+            # No --model: nothing was explicitly requested.
+            (None, {"id": "coding-profile", "model_type": "llm"}, False),
+            ("coding-profile", {"id": "coding-profile", "model_type": "llm"}, True),
+            # The agent panel lists chat models only; do not load others.
+            ("embed", {"id": "embed", "model_type": "embedding"}, False),
+            # Already loaded: no warm-up needed.
+            (
+                "coding-profile",
+                {"id": "coding-profile", "model_type": "llm", "loaded": True},
+                False,
+            ),
+        ],
+    )
+    def test_zed_warmup_follows_the_explicit_chat_model(
+        self, model, status_entry, warm_expected, mock_model_load
+    ):
+        from omlx.cli import launch_command
+
+        integration = MagicMock()
+        integration.display_name = "Zed"
+        integration.is_installed.return_value = True
+        integration.requires_model_selection = False
+        health_response = MagicMock()
+        health_response.json.return_value = {"default_model": ""}
+        status_response = MagicMock()
+        status_response.json.return_value = {"models": [status_entry]}
+        settings = SimpleNamespace(
+            server=SimpleNamespace(host="127.0.0.1", port=8000),
+            tls=SimpleNamespace(enabled=False),
+            auth=SimpleNamespace(api_key="key"),
+            claude_code=None,
+            integrations=SimpleNamespace(),
+        )
+        args = argparse.Namespace(
+            tool="zed", host=None, port=None, api_key=None, model=model
+        )
+        with (
+            patch("requests.get", side_effect=[health_response, status_response]),
+            patch("omlx.integrations.get_integration", return_value=integration),
+            patch("omlx.settings.GlobalSettings.load", return_value=settings),
+        ):
+            launch_command(args)
+
+        if warm_expected:
+            mock_model_load.assert_called_once_with(
+                "http://127.0.0.1:8000/v1/models/coding-profile/load",
+                headers={"Authorization": "Bearer key"},
+                params={"wait": "false"},
+                timeout=3,
+            )
+        else:
+            mock_model_load.assert_not_called()
+        assert integration.launch.call_args.args[0].model == (model or "")
 
     @pytest.mark.parametrize("tool", ["codex", "codex_app", "copilot"])
     def test_codex_model_listing_failure_keeps_explicit_model(self, tool, capsys):

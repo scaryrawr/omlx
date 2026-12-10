@@ -12,6 +12,7 @@ from omlx.integrations.openclaw import OpenClawIntegration
 from omlx.integrations.opencode import OpenCodeIntegration
 from omlx.integrations.pi import PiIntegration
 from omlx.integrations.vibe import VibeIntegration
+from omlx.integrations.zed import ZedIntegration
 
 INTEGRATIONS: dict[str, Integration] = {
     "claude": ClaudeCodeIntegration(),
@@ -25,6 +26,7 @@ INTEGRATIONS: dict[str, Integration] = {
     "vibe": VibeIntegration(),
     "copilot": CopilotIntegration(),
     "dsh": DshIntegration(),
+    "zed": ZedIntegration(),
 }
 
 

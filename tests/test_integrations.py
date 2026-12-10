@@ -56,6 +56,12 @@ from omlx.integrations.openclaw import OpenClawIntegration
 from omlx.integrations.opencode import OpenCodeIntegration, opencode_provider_config
 from omlx.integrations.pi import PiIntegration, _get_agent_dir
 from omlx.integrations.vibe import VibeIntegration
+from omlx.integrations.zed import (
+    ZedIntegration,
+    zed_provider_config,
+    zed_reasoning_effort,
+    zed_settings_path,
+)
 
 
 def ctx(**overrides) -> IntegrationContext:
@@ -102,7 +108,7 @@ launch_command(SimpleNamespace(tool="list"))
 
     def test_list_integrations(self):
         integrations = list_integrations()
-        assert len(integrations) == 11
+        assert len(integrations) == 12
         names = {i.name for i in integrations}
         assert names == {
             "claude",
@@ -116,6 +122,7 @@ launch_command(SimpleNamespace(tool="list"))
             "pi",
             "vibe",
             "dsh",
+            "zed",
         }
 
     def test_get_integration(self):
@@ -130,6 +137,7 @@ launch_command(SimpleNamespace(tool="list"))
         assert get_integration("pi") is not None
         assert get_integration("vibe") is not None
         assert get_integration("dsh") is not None
+        assert get_integration("zed") is not None
         assert get_integration("nonexistent") is None
 
 
@@ -4199,3 +4207,355 @@ class TestDshCredentialsRef:
             assert bool(backups) == (seed is not None), name
             if seed is None:
                 assert path.stat().st_mode & 0o777 == 0o600, name
+
+
+def zed_capabilities(images=False):
+    return {
+        "tools": True,
+        "images": images,
+        "parallel_tool_calls": False,
+        "prompt_cache_key": False,
+        "chat_completions": True,
+        "interleaved_reasoning": False,
+        "max_tokens_parameter": False,
+    }
+
+
+class TestZedIntegration:
+    @pytest.fixture(autouse=True)
+    def model_inventory(self):
+        with patch("omlx.integrations.base.requests.get") as get:
+            get.side_effect = ConnectionError("public inventory unavailable")
+            yield get
+
+    @pytest.fixture
+    def settings_path(self, tmp_path, monkeypatch):
+        path = tmp_path / "settings.json"
+        monkeypatch.setattr("omlx.integrations.zed.zed_settings_path", lambda: path)
+        return path
+
+    def test_get_command(self):
+        zed = ZedIntegration()
+        cmd = zed.get_command(ctx(port=8000, api_key="key", model="qwen3.5"))
+        assert "omlx launch zed" in cmd
+        assert "--model qwen3.5" in cmd
+
+    def test_get_command_no_model(self):
+        cmd = ZedIntegration().get_command(ctx(port=8000, api_key="", model=""))
+        assert cmd.endswith("launch zed")
+
+    def test_type(self):
+        zed = ZedIntegration()
+        assert zed.type == "config_file"
+        assert zed.display_name == "Zed"
+        assert zed.install_check == "zed"
+        assert zed.requires_model_selection is False
+
+    def test_settings_path_default(self, monkeypatch, tmp_path):
+        monkeypatch.setattr(Path, "home", lambda: tmp_path)
+        assert zed_settings_path() == tmp_path / ".config" / "zed" / "settings.json"
+
+    @pytest.mark.parametrize(
+        ("info", "expected"),
+        [
+            (
+                {
+                    "enable_thinking": True,
+                    "reasoning_levels": ["off", "low", "high", "xhigh"],
+                },
+                "high",
+            ),
+            ({"enable_thinking": True, "reasoning_levels": ["low", "xhigh"]}, "low"),
+            ({"enable_thinking": True, "reasoning_levels": ["off", "on"]}, None),
+            ({"enable_thinking": False, "reasoning_levels": ["high"]}, None),
+            ({"reasoning_levels": ["high"]}, "high"),
+            ({"reasoning_levels": ["off", "on", "none"]}, None),
+            ({}, None),
+        ],
+    )
+    def test_reasoning_effort(self, info, expected):
+        assert zed_reasoning_effort(info) == expected
+
+    def test_catalog_filters_models_and_describes_capabilities(self, model_inventory):
+        model_inventory.side_effect = None
+        model_inventory.return_value.json.return_value = {
+            "data": [
+                {"id": "vision-alias", "model_type": "vlm", "max_model_len": 131072},
+                {"id": "text", "model_type": "llm"},
+                {"id": "embed", "model_type": "embedding"},
+                {"id": "hidden", "model_type": "llm"},
+                {"id": "helper", "model_type": "llm"},
+                {"id": "unservable", "model_type": "llm"},
+            ]
+        }
+        vision = {
+            "model_alias": "vision-alias",
+            "model_type": "vlm",
+            "max_context_window": 131072,
+            "max_tokens": 4096,
+            "enable_thinking": True,
+            "reasoning_levels": ["off", "low", "high", "xhigh"],
+        }
+        config = zed_provider_config(
+            ctx(
+                models_status_map={
+                    "vision": vision,
+                    "vision-alias": vision,
+                    "text": {
+                        "model_type": "llm",
+                        "enable_thinking": False,
+                        "reasoning_levels": ["high"],
+                    },
+                    "hidden": {"model_type": "llm", "is_hidden": True},
+                    "helper": {"model_type": "llm", "is_helper": True},
+                    "unservable": {"model_type": "llm", "unavailable_reason": "x"},
+                }
+            )
+        )
+        assert config["api_url"] == "http://127.0.0.1:8000/v1"
+        assert config["available_models"] == [
+            {
+                "name": "vision-alias",
+                "max_tokens": 131072,
+                "max_output_tokens": 4096,
+                "reasoning_effort": "high",
+                "capabilities": zed_capabilities(images=True),
+            },
+            {
+                "name": "text",
+                "max_tokens": 32768,
+                "capabilities": zed_capabilities(),
+            },
+        ]
+
+    def test_requested_model_missing_from_catalog_warns(self, settings_path, capsys):
+        ZedIntegration().configure(
+            ctx(model="typo", models_status_map={"other": {"model_type": "llm"}})
+        )
+        assert (
+            "Warning: model 'typo' is not in the oMLX catalog; Zed will not list it."
+            in capsys.readouterr().out
+        )
+        config = json.loads(settings_path.read_text())
+        entries = config["language_models"]["openai_compatible"]["omlx"][
+            "available_models"
+        ]
+        assert [entry["name"] for entry in entries] == ["other"]
+
+    def test_requested_model_resolves_alias_without_warning(
+        self, settings_path, capsys
+    ):
+        ZedIntegration().configure(
+            ctx(
+                model="raw-id",
+                models_status_map={
+                    "raw-id": {
+                        "model_alias": "pretty-name",
+                        "model_type": "llm",
+                        "max_context_window": 65536,
+                    }
+                },
+            )
+        )
+        assert "not in the oMLX catalog" not in capsys.readouterr().out
+        config = json.loads(settings_path.read_text())
+        entries = config["language_models"]["openai_compatible"]["omlx"][
+            "available_models"
+        ]
+        assert entries == [
+            {
+                "name": "pretty-name",
+                "max_tokens": 65536,
+                "capabilities": zed_capabilities(),
+            }
+        ]
+
+    def test_configure_creates_missing_settings(self, settings_path, model_inventory):
+        model_inventory.side_effect = None
+        model_inventory.return_value.json.return_value = {"data": [{"id": "m"}]}
+        ZedIntegration().configure(ctx(port=8001, api_key="k"))
+        assert json.loads(settings_path.read_text()) == {
+            "language_models": {
+                "openai_compatible": {
+                    "omlx": {
+                        "api_url": "http://127.0.0.1:8001/v1",
+                        "available_models": [
+                            {
+                                "name": "m",
+                                "max_tokens": 32768,
+                                "capabilities": zed_capabilities(),
+                            }
+                        ],
+                    }
+                }
+            }
+        }
+        assert not list(settings_path.parent.glob("settings.*.bak"))
+
+    def test_configure_merges_into_commented_settings(
+        self, tmp_path, settings_path, model_inventory
+    ):
+        original = (
+            "// Zed settings\n"
+            "{\n"
+            '  "language_models": {\n'
+            '    "openai_compatible": {\n'
+            '      "gateway": {"api_url": "https://gateway/v1"},\n'
+            '      "omlx": {"api_url": "http://stale/v1", "available_models": []},\n'
+            "    },\n"
+            '    "ollama": {"api_url": "http://localhost:11434"},\n'
+            "  },\n"
+            '  "ui_font_size": 16,\n'
+            "}\n"
+        )
+        settings_path.write_text(original)
+        model_inventory.side_effect = None
+        model_inventory.return_value.json.return_value = {"data": [{"id": "m"}]}
+        ZedIntegration().configure(ctx(port=8000, api_key="k"))
+        updated = settings_path.read_text()
+        config = json.loads(updated)
+        assert updated == json.dumps(config, indent=2, ensure_ascii=False) + "\n"
+        providers = config["language_models"]["openai_compatible"]
+        assert providers["gateway"] == {"api_url": "https://gateway/v1"}
+        assert providers["omlx"]["api_url"] == "http://127.0.0.1:8000/v1"
+        assert [entry["name"] for entry in providers["omlx"]["available_models"]] == [
+            "m"
+        ]
+        assert config["language_models"]["ollama"] == {
+            "api_url": "http://localhost:11434"
+        }
+        assert config["ui_font_size"] == 16
+        backups = list(tmp_path.glob("settings.*.bak"))
+        assert [backup.read_text() for backup in backups] == [original]
+
+    def test_configure_skips_rewrite_when_unchanged(
+        self, settings_path, model_inventory
+    ):
+        model_inventory.side_effect = None
+        model_inventory.return_value.json.return_value = {"data": [{"id": "m"}]}
+        launch_ctx = ctx(port=8000, api_key="k")
+        ZedIntegration().configure(launch_ctx)
+        mtime = settings_path.stat().st_mtime_ns
+        ZedIntegration().configure(launch_ctx)
+        assert settings_path.stat().st_mtime_ns == mtime
+        assert not list(settings_path.parent.glob("settings.*.bak"))
+
+    @pytest.mark.parametrize(
+        "existing",
+        [
+            "not json {{{",
+            '["legacy"]',
+            '{"language_models": 5}',
+            '{"keep": Infinity}',
+        ],
+    )
+    def test_configure_invalid_config_is_not_changed(
+        self, settings_path, existing, model_inventory
+    ):
+        settings_path.write_text(existing)
+        model_inventory.side_effect = None
+        model_inventory.return_value.json.return_value = {"data": [{"id": "m"}]}
+        with pytest.raises(ValueError, match="Config was not changed"):
+            ZedIntegration().configure(ctx())
+        assert settings_path.read_text() == existing
+        assert not list(settings_path.parent.glob("settings.*.bak"))
+
+    def test_configure_without_chat_models_keeps_existing(self, settings_path, capsys):
+        settings_path.write_text('{"keep": true}')
+        ZedIntegration().configure(ctx())
+        assert settings_path.read_text() == '{"keep": true}'
+        assert "no chat models" in capsys.readouterr().out
+        assert not list(settings_path.parent.glob("settings.*.bak"))
+
+    def test_configure_rejects_symlink(self, tmp_path, monkeypatch, model_inventory):
+        target = tmp_path / "real-settings.json"
+        target.write_text('{"keep": true}')
+        path = tmp_path / "settings.json"
+        path.symlink_to(target)
+        monkeypatch.setattr("omlx.integrations.zed.zed_settings_path", lambda: path)
+        with pytest.raises(ValueError, match="Refusing to overwrite symlink"):
+            ZedIntegration().configure(
+                ctx(models_status_map={"m": {"model_type": "llm"}})
+            )
+        assert target.read_text() == '{"keep": true}'
+        assert not list(tmp_path.glob("settings.*.bak"))
+
+    def test_configure_fills_empty_settings(self, settings_path, model_inventory):
+        settings_path.write_text("")
+        model_inventory.side_effect = None
+        model_inventory.return_value.json.return_value = {"data": [{"id": "m"}]}
+        ZedIntegration().configure(ctx())
+        config = json.loads(settings_path.read_text())
+        assert config["language_models"]["openai_compatible"]["omlx"]["api_url"] == (
+            "http://127.0.0.1:8000/v1"
+        )
+
+    def test_launch_execs_zed_with_provider_key(
+        self, settings_path, model_inventory, capsys
+    ):
+        model_inventory.side_effect = None
+        model_inventory.return_value.json.return_value = {"data": [{"id": "m"}]}
+        captured = {}
+
+        def fake_exec(file, argv, env):
+            captured["file"] = file
+            captured["argv"] = argv
+            captured["env"] = env
+
+        base_env = {
+            "PATH": "/usr/bin",
+            "PYTHONHOME": "/bundle/python",
+            "PYTHONPATH": "/bundle/lib",
+            "PYTHONDONTWRITEBYTECODE": "1",
+        }
+        with (
+            patch("omlx.integrations.zed.os.environ", base_env),
+            patch("omlx.integrations.zed.os.execvpe", side_effect=fake_exec),
+            patch("omlx.integrations.zed._zed_is_running", return_value=False),
+        ):
+            ZedIntegration().launch(
+                ctx(port=8000, api_key="secret", extra_args=("--foreground",))
+            )
+        assert captured["file"] == "zed"
+        assert captured["argv"] == ["zed", "--foreground"]
+        assert captured["env"]["OMLX_API_KEY"] == "secret"
+        assert "PYTHONHOME" not in captured["env"]
+        assert "PYTHONPATH" not in captured["env"]
+        assert "PYTHONDONTWRITEBYTECODE" not in captured["env"]
+        assert "already running" not in capsys.readouterr().out
+        config = json.loads(settings_path.read_text())
+        assert config["language_models"]["openai_compatible"]["omlx"]["api_url"] == (
+            "http://127.0.0.1:8000/v1"
+        )
+
+    def test_launch_warns_when_zed_already_running(self, settings_path, capsys):
+        with (
+            patch("omlx.integrations.zed.os.environ", {"PATH": "/usr/bin"}),
+            patch("omlx.integrations.zed.os.execvpe"),
+            patch("omlx.integrations.zed._zed_is_running", return_value=True),
+        ):
+            ZedIntegration().launch(
+                ctx(
+                    port=8000,
+                    api_key="secret",
+                    models_status_map={"m": {"model_type": "llm"}},
+                )
+            )
+        assert (
+            "Zed is already running — restart it to load the oMLX API key."
+            in capsys.readouterr().out
+        )
+
+    def test_launch_still_runs_without_chat_models(self, settings_path):
+        captured = {}
+        with (
+            patch("omlx.integrations.zed.os.environ", {"PATH": "/usr/bin"}),
+            patch(
+                "omlx.integrations.zed.os.execvpe",
+                side_effect=lambda f, a, e: captured.update(argv=a, env=e),
+            ),
+        ):
+            ZedIntegration().launch(ctx())
+        assert captured["argv"] == ["zed"]
+        assert captured["env"]["OMLX_API_KEY"] == "omlx"
+        assert not settings_path.exists()
