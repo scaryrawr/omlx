@@ -966,8 +966,14 @@ def launch_command(args, extra_args: list[str] | None = None):
 
     # Only warm a model the user explicitly requested; an auto-selected
     # default may never be used once the user switches models in the client.
+    # Zed cannot be told a starting model, so --model only pre-loads the
+    # model the user is likely to pick in its agent panel; the panel lists
+    # chat models, so non-chat models are not worth loading.
     if (
-        native_model_picker
+        (
+            native_model_picker
+            or (tool_name == "zed" and is_codex_chat_model(model_info))
+        )
         and explicit_model
         and not (model_info.get("loaded") or model_info.get("is_loading"))
     ):
@@ -1714,7 +1720,7 @@ Example directory structure:
             "Configure and launch external coding tools (Claude Code, Claude Desktop, "
             "Copilot, Codex, Codex App, OpenCode, OpenClaw, Hermes Agent, Pi, Mistral Vibe, "
             "DeepSeek "
-            "Harness) to use the running oMLX server."
+            "Harness, Zed) to use the running oMLX server."
         ),
     )
     launch_parser.add_argument(
@@ -1722,7 +1728,7 @@ Example directory structure:
         type=str,
         help=(
             "Tool to launch: claude, claude_desktop, copilot, codex, codex_app, opencode, "
-            "openclaw, hermes, pi, vibe, dsh, or 'list' to show available"
+            "openclaw, hermes, pi, vibe, dsh, zed, or 'list' to show available"
         ),
     )
     launch_parser.add_argument(
