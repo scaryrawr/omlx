@@ -2592,6 +2592,8 @@ def test_completions_grammar_reaches_the_engine(
     assert response.status_code == 200, response.text
     generated = streamed_kwargs[0] if stream else engine.generate.call_args.kwargs
     assert generated["compiled_grammar"] is compiled
+
+
 @pytest.mark.parametrize("stream", [False, True])
 def test_responses_tool_result_round_trip_renders_native_arguments(monkeypatch, stream):
     """The next Codex turn must reach generation, not retry a template HTTP 500."""
