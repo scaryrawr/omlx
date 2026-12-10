@@ -1037,12 +1037,18 @@ class TestStatsSecurity:
                 "importlib.metadata.distribution",
                 side_effect=importlib.metadata.PackageNotFoundError,
             ) as distribution:
-                admin_routes._get_engine_info()
-                admin_routes._get_engine_info()
+                engines = admin_routes._get_engine_info()
+                assert admin_routes._get_engine_info() is engines
         finally:
             admin_routes._get_engine_info.cache_clear()
 
-        assert distribution.call_count == 5
+        assert list(engines) == ["mlx", "mlx-lm", "mlx-vlm", "mlx-audio"]
+        assert [call.args for call in distribution.call_args_list] == [
+            ("mlx",),
+            ("mlx-lm",),
+            ("mlx-vlm",),
+            ("mlx-audio",),
+        ]
 
 
 class TestRuntimeCacheObservability:
