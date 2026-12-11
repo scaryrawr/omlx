@@ -1116,9 +1116,7 @@ def test_wide_block_is_drafted_only_with_the_default_block_size():
     assert not dd.reports_confidence(model)
 
     drafter = _tiny_drafter()
-    gen_batch = SimpleNamespace(
-        samplers=[None], fallback_sampler=None, prompt_cache=[]
-    )
+    gen_batch = SimpleNamespace(samplers=[None], fallback_sampler=None, prompt_cache=[])
     assert drafter.fixed_block == drafter.block_size == BLOCK
     assert drafter.depth_sizer(gen_batch, drafter.depth) is None
 
@@ -1172,11 +1170,16 @@ def test_block_attention_kernel_matches_the_stock_op(ring, block):
 
     queries = draw(1, heads, block, dim)
     ring_keys, ring_values = draw(1, kv_heads, ring, dim), draw(1, kv_heads, ring, dim)
-    block_keys, block_values = draw(1, kv_heads, block, dim), draw(1, kv_heads, block, dim)
+    block_keys, block_values = (
+        draw(1, kv_heads, block, dim),
+        draw(1, kv_heads, block, dim),
+    )
     slots = mx.arange(ring)
     history = mx.broadcast_to(((slots >= 9) & (slots < ring - 13))[None], (block, ring))
     steps = mx.arange(block)
-    mask = mx.concatenate([history, steps[None, :] <= steps[:, None]], axis=1)[None, None]
+    mask = mx.concatenate([history, steps[None, :] <= steps[:, None]], axis=1)[
+        None, None
+    ]
     assert kernels.block_attention_eligible(queries, mask)
     got = kernels.block_attention(
         queries, ring_keys, ring_values, block_keys, block_values, mask[0, 0], dim**-0.5
@@ -1204,10 +1207,15 @@ def test_faster_on_this_gpu_times_each_key_once(monkeypatch):
         return run
 
     one = mx.ones((4,))
-    first = kernels.faster_on_this_gpu("key", build("candidate", one), build("stock", one))
+    first = kernels.faster_on_this_gpu(
+        "key", build("candidate", one), build("stock", one)
+    )
     timed = len(calls)
     assert timed > 0 and isinstance(first, bool)
-    assert kernels.faster_on_this_gpu("key", build("candidate", one), build("stock", one)) is first
+    assert (
+        kernels.faster_on_this_gpu("key", build("candidate", one), build("stock", one))
+        is first
+    )
     assert len(calls) == timed
 
 

@@ -773,8 +773,9 @@ _QWEN4_VERIFY_STEP_BODY = (
       state[i] = static_cast<float>(state_in[state_offset + i]);
     }
 """
-    + _QWEN4_VERIFY_PREWORK_BODY.replace("__CONV_WRITE__", _QWEN4_VERIFY_CONV_WRITE)
-    .replace("__ROW_OUT__", _QWEN4_VERIFY_ROW_OUT)
+    + _QWEN4_VERIFY_PREWORK_BODY.replace(
+        "__CONV_WRITE__", _QWEN4_VERIFY_CONV_WRITE
+    ).replace("__ROW_OUT__", _QWEN4_VERIFY_ROW_OUT)
     + """
     threadgroup_barrier(mem_flags::mem_threadgroup);
 
@@ -2242,8 +2243,22 @@ def _qwen4_verify(plan, inputs, cache, *, row_exact=True):
             state,
             steps,
             functools.partial(
-                _qwen4_state_after, proj, conv_start, conv_w, q_scale, A_log, dt_bias,
-                start, state, norm_w, eps, hk, hv, dk, dv, live_rows.active(steps),
+                _qwen4_state_after,
+                proj,
+                conv_start,
+                conv_w,
+                q_scale,
+                A_log,
+                dt_bias,
+                start,
+                state,
+                norm_w,
+                eps,
+                hk,
+                hv,
+                dk,
+                dv,
+                live_rows.active(steps),
             ),
         )
     else:
@@ -2256,8 +2271,22 @@ def _qwen4_verify(plan, inputs, cache, *, row_exact=True):
 
 
 def _qwen4_state_after(
-    proj, conv_state, conv_w, q_scale, A_log, dt_bias, state, state_final, norm_w, eps,
-    hk, hv, dk, dv, live, keep,
+    proj,
+    conv_state,
+    conv_w,
+    q_scale,
+    A_log,
+    dt_bias,
+    state,
+    state_final,
+    norm_w,
+    eps,
+    hk,
+    hv,
+    dk,
+    dv,
+    live,
+    keep,
 ):
     """The recurrent state after the first ``keep`` rows of a verify block (one
     shared int or per-row lengths): rerunning the fused step on those prefix rows

@@ -2038,7 +2038,11 @@ def test_logit_bias_forwarded_and_validated(
     with TestClient(srv.app, raise_server_exceptions=False) as client:
         ok = client.post(
             path,
-            json={"model": "test-model", **payload, "logit_bias": {"5": 2.5, "9": -100}},
+            json={
+                "model": "test-model",
+                **payload,
+                "logit_bias": {"5": 2.5, "9": -100},
+            },
         )
         assert ok.status_code == 200, ok.text
         call = engine.chat if "chat" in path else engine.generate

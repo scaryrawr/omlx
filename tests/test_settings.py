@@ -1178,7 +1178,11 @@ class TestLoggingSettings:
         """Test conversion to dictionary."""
         settings = LoggingSettings(log_dir="/logs", retention_days=30)
         result = settings.to_dict()
-        assert result == {"log_dir": "/logs", "retention_days": 30, "save_to_disk": True}
+        assert result == {
+            "log_dir": "/logs",
+            "retention_days": 30,
+            "save_to_disk": True,
+        }
 
     def test_from_dict(self):
         """Test creation from dictionary."""

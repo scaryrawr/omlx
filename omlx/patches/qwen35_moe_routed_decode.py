@@ -781,9 +781,9 @@ def _gate_up_window_kernel(routed: _Format, shared: _Format, gate: _Format):
 def _down_window_kernel(routed: _Format, shared: _Format):
     """The folded down/combine launch for every row of a verify window."""
     header = _COMMON + _format_header("rd", routed) + _format_header("sd", shared)
-    tail = _DOWN_TAIL.replace("SHARED_VALUE", "part[TOPK * RPS + int(simd_lid)]").replace(
-        "GATE_VALUE", "x[TOPK * K + KS]"
-    )
+    tail = _DOWN_TAIL.replace(
+        "SHARED_VALUE", "part[TOPK * RPS + int(simd_lid)]"
+    ).replace("GATE_VALUE", "x[TOPK * K + KS]")
     return live_rows.kernel(
         row="int(threadgroup_position_in_grid.y) % M",
         rows=live_rows.template_rows("M"),

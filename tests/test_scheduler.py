@@ -3493,6 +3493,31 @@ class TestSchedulerBoundarySnapshots:
 
         assert 4 in scheduler._boundary_cache_snapshots["req-cl-ok"]
 
+    def test_cleanup_finished_drops_block_table_when_cache_store_is_skipped(
+        self, mock_model, mock_tokenizer
+    ):
+        scheduler = Scheduler(model=mock_model, tokenizer=mock_tokenizer)
+        paged = PagedCacheManager(
+            block_size=4, max_blocks=10, model_name="test-model", initial_blocks=10
+        )
+        scheduler.paged_cache_manager = paged
+        scheduler.block_aware_cache = MagicMock()
+        request = Request(
+            request_id="req-skip-store",
+            prompt="hello",
+            prompt_token_ids=[1, 2],
+            sampling_params=SamplingParams(),
+            skip_cache_store=True,
+        )
+        request.block_table = paged.create_block_table(request.request_id)
+        scheduler.running[request.request_id] = request
+        scheduler.requests[request.request_id] = request
+
+        with patch("omlx.scheduler._safe_sync_stream"):
+            scheduler._cleanup_finished({request.request_id})
+
+        assert paged.request_tables == {}
+
     @pytest.mark.parametrize(
         "prompt_tokens,output_tokens,cached_tokens,shared_prefix_blocks,needs_think_prefix,"
         "preserve_reasoning,expected_reason",

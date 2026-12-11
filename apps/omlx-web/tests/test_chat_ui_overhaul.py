@@ -438,4 +438,4 @@ def test_message_role_blocks_mount_only_for_their_role():
         in loop
     )
     assert "<template x-if=\"msg.role === 'tool' && msg._web\">" in loop
-    assert "x-show=\"msg.role ===" not in loop
+    assert 'x-show="msg.role ===' not in loop

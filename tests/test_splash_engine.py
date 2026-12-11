@@ -1830,7 +1830,9 @@ class TestLifecycle:
     async def test_exit_during_start_without_a_log_dir_writes_no_log(
         self, tmp_path, lifecycle
     ):
-        engine = lifecycle("echo \"error: device check failed\" >&2\nexit 1\n", logs=False)
+        engine = lifecycle(
+            'echo "error: device check failed" >&2\nexit 1\n', logs=False
+        )
 
         with pytest.raises(
             RuntimeError, match=r"exited with code 1 .*\(logs are not saved to disk\)"

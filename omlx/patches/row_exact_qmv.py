@@ -434,7 +434,8 @@ def _kernel(bits: int, group_size: int, fast: bool, unrolled: bool = False):
     return live_rows.kernel(
         row=_TILE_ROW,
         rows=_launch_rows,
-        name=f"omlx_row_exact_qmv_b{bits}_gs{group_size}_{int(fast)}" + ("_u" if unrolled else ""),
+        name=f"omlx_row_exact_qmv_b{bits}_gs{group_size}_{int(fast)}"
+        + ("_u" if unrolled else ""),
         input_names=["x", "w", "scales", "biases"],
         output_names=["y"],
         header=_header(bits, group_size, fast, unrolled),

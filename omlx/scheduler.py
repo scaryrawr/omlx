@@ -15577,9 +15577,8 @@ class Scheduler:
                         )
                         block_table = None
                         if self.paged_cache_manager:
-                            block_table = (
-                                self.paged_cache_manager.detach_block_table(request_id)
-                                or request.block_table
+                            block_table = self.paged_cache_manager.detach_block_table(
+                                request_id
                             )
                         if block_table and self.paged_cache_manager:
                             self.paged_cache_manager.release_for_eviction(
@@ -15594,11 +15593,10 @@ class Scheduler:
                     # No extracted_cache to store, but ensure block leak guard.
                     block_table = None
                     if self.paged_cache_manager:
-                        block_table = self.paged_cache_manager.get_block_table(
-                            request_id
+                        block_table = (
+                            self.paged_cache_manager.detach_block_table(request_id)
+                            or request.block_table
                         )
-                        if block_table is None and hasattr(request, "block_table"):
-                            block_table = request.block_table
                     if block_table and self.paged_cache_manager:
                         self.paged_cache_manager.release_for_eviction(
                             block_table.block_ids

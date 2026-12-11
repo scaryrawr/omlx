@@ -2104,8 +2104,19 @@ def test_qwen4_verify_step_in_a_live_window_stops_after_the_live_rows(live):
 
     def step(rows):
         return prework_mod.qwen4_verify_step_fused(
-            rows, conv_state, conv_w, q_scale, a_log, dt_bias, state, norm_w, eps,
-            HK, HV, DK, DV,
+            rows,
+            conv_state,
+            conv_w,
+            q_scale,
+            a_log,
+            dt_bias,
+            state,
+            norm_w,
+            eps,
+            HK,
+            HV,
+            DK,
+            DV,
         )
 
     _, _, want_history, want_final, want_out = step(proj[:, :live])
