@@ -3,12 +3,15 @@
 
 from __future__ import annotations
 
+import asyncio
 import importlib
 import json
+import threading
 from dataclasses import replace
 from io import BytesIO
 from types import ModuleType, SimpleNamespace
 
+import httpx
 import mlx.core as mx
 import numpy as np
 import pytest
@@ -16,8 +19,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 from PIL import Image
 
+from omlx import server
+from omlx.admin import routes as admin_routes
 from omlx.api import image_routes
 from omlx.engine.image import ImageEngine, _image_api
+from omlx.exceptions import RequestAbortedError
 from omlx.patches import mlx_vlm_qwen_image_compat as compat
 
 SIGMAS = [1, 0.978453, 0.95418, 0.926626, 0.89508, 0.845148, 0.704534, 0.414568]
@@ -196,9 +202,8 @@ def test_real_wrappers_and_sampler_report_effective_steps(
     assert pipeline.sample_sigmas == tuple(SIGMAS)
 
 
-def test_qwen_engine_routes_execute_saved_recipe_without_weights(
-    qwen, checkpoint, monkeypatch, tmp_path
-):
+@pytest.fixture
+def image_app(qwen, checkpoint, monkeypatch):
     pipeline, calls, references = _tiny_pipeline(qwen, checkpoint, monkeypatch)
     api = _image_api()
 
@@ -220,11 +225,15 @@ def test_qwen_engine_routes_execute_saved_recipe_without_weights(
         tasks=["generation", "edit"],
     )
     entry = SimpleNamespace(
-        model_type="image", engine_type="image", tasks=["generation", "edit"]
+        model_type="image",
+        engine_type="image",
+        tasks=["generation", "edit"],
+        engine=engine,
     )
 
     class Pool:
         leases = 0
+        leased = asyncio.Event()
 
         def get_entry(self, model_id):
             return entry
@@ -233,16 +242,26 @@ def test_qwen_engine_routes_execute_saved_recipe_without_weights(
             assert _lease
             await engine.start()
             self.leases += 1
+            self.leased.set()
             return engine
 
         async def release_engine(self, model_id):
             self.leases -= 1
 
     pool = Pool()
+    monkeypatch.setattr(admin_routes, "_get_engine_pool", lambda: pool)
     monkeypatch.setattr(image_routes, "_get_engine_pool", lambda: pool)
     monkeypatch.setattr(image_routes, "_resolve_model", lambda model: model)
     app = FastAPI()
     app.include_router(image_routes.router)
+    app.include_router(admin_routes.router)
+    app.dependency_overrides[admin_routes.require_admin] = lambda: True
+    app.add_exception_handler(RequestAbortedError, server.request_aborted_handler)
+    return app, engine, pool, pipeline, calls, references
+
+
+def test_qwen_engine_routes_execute_saved_recipe_without_weights(image_app, tmp_path):
+    app, _, pool, _, calls, references = image_app
     with TestClient(app) as client:
         generation = client.post(
             "/v1/images/generations",
@@ -278,6 +297,69 @@ def test_qwen_engine_routes_execute_saved_recipe_without_weights(
         assert len(calls) == 8
         assert pool.leases == 0
         assert not list((tmp_path / "inputs").glob("*"))
+
+
+async def test_dashboard_abort_interrupts_only_selected_image_requests(
+    image_app, monkeypatch
+):
+    app, engine, pool, pipeline, calls, _ = image_app
+    first_step, resume = threading.Event(), threading.Event()
+    transformer = pipeline.transformer
+
+    def wait_on_step(**kwargs):
+        first_step.set()
+        assert resume.wait(10)
+        return transformer(**kwargs)
+
+    wait_on_step.causal_condition = False
+    monkeypatch.setattr(pipeline, "transformer", wait_on_step)
+    generation = {"prompt": "bird", "size": "32x32", "model": "tiny-qwen", "n": 2}
+    abort_url = "/admin/api/models/tiny-qwen/requests/{}/abort"
+    async with httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test"
+    ) as client:
+        running = asyncio.create_task(
+            client.post("/v1/images/generations", json=generation)
+        )
+        try:
+            assert await asyncio.to_thread(first_step.wait, 10)
+            [active] = engine.get_activity_snapshot()["activities"]
+            pool.leased.clear()
+            source = BytesIO()
+            Image.new("RGB", (32, 32)).save(source, format="PNG")
+            queued = asyncio.create_task(
+                client.post(
+                    "/v1/images/edits",
+                    data=generation,
+                    files={"image": ("input.png", source.getvalue(), "image/png")},
+                )
+            )
+            await asyncio.wait_for(pool.leased.wait(), 10)
+            _, waiting = engine.get_activity_snapshot()["activities"]
+            queued_url = abort_url.format(waiting["request_id"])
+            assert (await client.post(queued_url)).status_code == 200
+            assert (await asyncio.wait_for(queued, 5)).status_code == 409
+            assert pool.leases == 1
+            assert (await client.post(queued_url)).status_code == 404
+            assert (
+                await client.post(abort_url.format(active["request_id"]))
+            ).status_code == 200
+        finally:
+            resume.set()
+        response = await running
+        assert response.status_code == 409
+        assert (
+            response.json()["error"]["message"] == "Request stopped by the server admin"
+        )
+        assert len(calls) == 1
+        assert pool.leases == 0
+        assert engine.get_activity_snapshot()["activities"] == []
+
+        following = await client.post(
+            "/v1/images/generations", json={**generation, "n": 1}
+        )
+        assert following.status_code == 200
+        assert following.json()["data"][0]["steps"] == len(SIGMAS)
 
 
 def test_source_gate_fixed_noop_unknown_and_repeated_application(qwen, monkeypatch):

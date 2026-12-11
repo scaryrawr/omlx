@@ -4,11 +4,16 @@ from __future__ import annotations
 
 import importlib
 import logging
+import sys
+from collections.abc import Callable
 from functools import wraps
 from pathlib import Path
+from threading import get_ident
+from types import ModuleType
 from typing import Any
 
 from mlx.utils import tree_flatten, tree_unflatten
+from mlx_vlm.generate.image import generate_image
 from mlx_vlm.models.flux2 import pipeline as flux2_pipeline
 from mlx_vlm.models.flux2 import weights as flux2_weights
 from mlx_vlm.models.flux2.vae import Flux2VAE
@@ -18,6 +23,33 @@ from ..mlx_vlm_ideogram46 import register_ideogram46_image_model
 logger = logging.getLogger(__name__)
 
 _APPLIED = False
+
+
+def generate_cancellable_image(
+    model, request, *, task, check_abort: Callable[[], None]
+):
+    """Run a native image pipeline with request-scoped sampling cancellation."""
+    check_abort()
+    pipeline = sys.modules[type(model.pipeline).__module__]
+    worker = get_ident()
+    original = pipeline.mx
+
+    def checked_eval(*arrays):
+        if get_ident() != worker:
+            return original.eval(*arrays)
+        check_abort()
+        original.eval(*arrays)
+        check_abort()
+
+    # mlx-vlm has no image step callback. Its samplers evaluate latents between
+    # steps; replace only the pipeline's binding, never the shared mlx.core.eval.
+    scoped_mx = ModuleType(original.__name__)
+    vars(scoped_mx).update(vars(original), eval=checked_eval)
+    pipeline.mx = scoped_mx
+    try:
+        return generate_image(model, request, task=task)
+    finally:
+        pipeline.mx = original
 
 
 def apply_mlx_vlm_image_compat_patch() -> bool:
@@ -108,4 +140,8 @@ def _patch_flux2_vae_conv_layout() -> None:
     flux2_pipeline.load_vae = load_vae
 
 
-__all__ = ["apply_mlx_vlm_image_compat_patch", "is_applied"]
+__all__ = [
+    "apply_mlx_vlm_image_compat_patch",
+    "generate_cancellable_image",
+    "is_applied",
+]
