@@ -436,6 +436,60 @@ def test_ernie_legacy_mlx_checkpoint_layout_is_preserved(image_apis):
     assert _tensor_layout({"mflux_version": "0.1"}) == "mlx_nhwc"
 
 
+@pytest.mark.parametrize("layout", ["pytorch", "mlx"])
+def test_flux2_vae_loads_rgb_encoder_conv_in_checkpoint_layout(
+    image_apis, monkeypatch, tmp_path, layout
+):
+    import mlx.core as mx
+    from mlx.utils import tree_flatten
+    from mlx_vlm.models.flux2 import weights
+    from mlx_vlm.models.flux2.vae import Flux2VAE
+
+    channels = (32, 32, 32, 32)
+    monkeypatch.setattr(weights, "FULL_DECODER_CHANNELS", channels)
+    source = Flux2VAE(
+        channels, include_encoder=True, encoder_block_out_channels=channels
+    )
+    expected = dict(tree_flatten(source.parameters()))
+    stored = {
+        key: value.transpose(0, 3, 1, 2)
+        if layout == "pytorch" and value.ndim == 4
+        else value
+        for key, value in expected.items()
+    }
+    (tmp_path / "vae").mkdir()
+    mx.save_safetensors(str(tmp_path / "vae" / "model.safetensors"), stored)
+
+    loaded = dict(
+        tree_flatten(weights.load_vae(tmp_path, include_encoder=True).parameters())
+    )
+
+    assert expected["encoder.conv_in.weight"].shape == (32, 3, 3, 3)
+    assert loaded.keys() == expected.keys()
+    for key, value in expected.items():
+        assert mx.array_equal(loaded[key], value.astype(loaded[key].dtype)), key
+
+
+def test_ideogram46_positions_follow_qwen_vl_reference_layout():
+    from omlx.patches.mlx_vlm_ideogram46.pipeline import packed_position_ids
+
+    positions = packed_position_ids(2, [(2, 3), (1, 1)], 1, 2)
+
+    assert positions.tolist() == [
+        [0, 0, 0],
+        [1, 1, 1],
+        [2, 2, 2],
+        [2, 2, 3],
+        [2, 2, 4],
+        [2, 3, 2],
+        [2, 3, 3],
+        [2, 3, 4],
+        [6, 6, 6],
+        [65536, 65536, 65536],
+        [65536, 65536, 65537],
+    ]
+
+
 def test_ernie_edit_defaults_and_converted_source_metadata(image_apis, tmp_path):
     from mlx_vlm.models.ernie_image.config import get_variant, variant_from_local_path
     from mlx_vlm.models.ernie_image.model import ErnieImageEditModel
