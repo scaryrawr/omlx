@@ -2279,7 +2279,7 @@ test('tool-round visibility preserves separate tool cards and ordinary assistant
 
 test('tool-round body binding hides blank padding while preserving reasoning and content bytes', () => {
     const app = appFixture();
-    const roundTemplate = template.split('x-show="msg.role === \'assistant\' && msg._toolRound"')[1]
+    const roundTemplate = template.split('<template x-if="msg.role === \'assistant\' && msg._toolRound">')[1]
         .split('<!-- Built-in web tool activity card')[0];
     const bodyShow = roundTemplate.match(/<div x-show="([^"]+)" class="message-body/)[1];
     const bodyHtml = roundTemplate.match(/x-html="(renderMarkdown\(getTextContent\(msg.content\)\))"/)[1];
