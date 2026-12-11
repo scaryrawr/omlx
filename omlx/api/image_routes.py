@@ -14,7 +14,8 @@ import socket
 import ssl
 import tempfile
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Coroutine, Iterable
+from contextlib import suppress
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -745,6 +746,7 @@ async def _run_generation(
     resolved_model: str,
     engine: Any,
     request: ImageGenerationRequest,
+    request_id_callback: Callable[[str], None],
 ) -> ImageResponse:
     width, height = request.parsed_size()
     data: list[ImageData] = []
@@ -758,6 +760,7 @@ async def _run_generation(
             steps=request.steps,
             guidance=request.guidance,
             output_format=request.output_format,
+            request_id_callback=request_id_callback,
             **_request_engine_kwargs(request),
         )
         data.append(_image_data_from_result(result, request))
@@ -775,6 +778,7 @@ async def _run_edit(
     request: ImageEditRequest | ImageMultipartEditRequest,
     image_paths: list[str],
     mask_path: str | None,
+    request_id_callback: Callable[[str], None],
 ) -> ImageResponse:
     width, height = request.parsed_size()
     data: list[ImageData] = []
@@ -790,6 +794,7 @@ async def _run_edit(
             steps=request.steps,
             guidance=request.guidance,
             output_format=request.output_format,
+            request_id_callback=request_id_callback,
             **_request_engine_kwargs(request),
         )
         data.append(_image_data_from_result(result, request))
@@ -799,6 +804,45 @@ async def _run_edit(
         model=resolved_model,
         usage=ImageUsage(image_count=len(data)),
     )
+
+
+async def _run_with_disconnect_abort(
+    request: Request,
+    engine: Any,
+    operation: Callable[[Callable[[str], None]], Coroutine[Any, Any, ImageResponse]],
+) -> ImageResponse:
+    request_id: str | None = None
+    last_abort_attempt: str | None = None
+
+    def set_request_id(value: str) -> None:
+        nonlocal request_id
+        request_id = value
+
+    task: asyncio.Task[ImageResponse] = asyncio.create_task(operation(set_request_id))
+    try:
+        while not task.done():
+            done, _ = await asyncio.wait({task}, timeout=0.1)
+            if done:
+                break
+            if request_id is not None and request_id != last_abort_attempt:
+                if await request.is_disconnected():
+                    last_abort_attempt = request_id
+                    aborted = await engine.abort_request(
+                        request_id,
+                        reason="Public client transport disconnected",
+                        error_code="client_disconnected",
+                    )
+                    if aborted:
+                        return await task
+            elif request_id is None and await request.is_disconnected():
+                continue
+        return task.result()
+    except asyncio.CancelledError:
+        if not task.done():
+            task.cancel()
+            with suppress(asyncio.CancelledError, RequestAbortedError):
+                await asyncio.shield(task)
+        raise
 
 
 def _is_upload(value: object) -> bool:
@@ -870,7 +914,9 @@ async def _upload_to_path(value: object, field_name: str, temp_dir: Path) -> str
 
 
 @router.post("/v1/images/generations", response_model=ImageResponse)
-async def create_image_generation(request: ImageGenerationRequest) -> ImageResponse:
+async def create_image_generation(
+    request: ImageGenerationRequest, http_request: Request
+) -> ImageResponse:
     """Create images from a prompt using a discovered ImageEngine model."""
     _reject_unsupported_lora(request)
     _reject_unsupported_streaming(request)
@@ -879,7 +925,13 @@ async def create_image_generation(request: ImageGenerationRequest) -> ImageRespo
     _require_image_dependency()
     resolved_model, engine, pool = await _load_image_engine(request.model, "generation")
     try:
-        return await _run_generation(resolved_model, engine, request)
+        return await _run_with_disconnect_abort(
+            http_request,
+            engine,
+            lambda request_id_callback: _run_generation(
+                resolved_model, engine, request, request_id_callback
+            ),
+        )
     except (HTTPException, RequestAbortedError):
         raise
     except ImportError as exc:
@@ -935,12 +987,17 @@ async def _create_json_image_edit(request: Request) -> ImageResponse:
                 edit_request.model, "edit"
             )
             try:
-                return await _run_edit(
-                    resolved_model,
+                return await _run_with_disconnect_abort(
+                    request,
                     engine,
-                    edit_request,
-                    image_paths=image_paths,
-                    mask_path=None,
+                    lambda request_id_callback: _run_edit(
+                        resolved_model,
+                        engine,
+                        edit_request,
+                        image_paths=image_paths,
+                        mask_path=None,
+                        request_id_callback=request_id_callback,
+                    ),
                 )
             finally:
                 await pool.release_engine(resolved_model)
@@ -990,12 +1047,17 @@ async def _create_multipart_image_edit(request: Request) -> ImageResponse:
                 edit_request.model, "edit"
             )
             try:
-                return await _run_edit(
-                    resolved_model,
+                return await _run_with_disconnect_abort(
+                    request,
                     engine,
-                    edit_request,
-                    image_paths=image_paths,
-                    mask_path=None,
+                    lambda request_id_callback: _run_edit(
+                        resolved_model,
+                        engine,
+                        edit_request,
+                        image_paths=image_paths,
+                        mask_path=None,
+                        request_id_callback=request_id_callback,
+                    ),
                 )
             finally:
                 await pool.release_engine(resolved_model)
