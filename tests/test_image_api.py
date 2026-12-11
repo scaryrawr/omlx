@@ -234,7 +234,7 @@ async def test_cancelled_edit_keeps_inputs_and_pool_lease_until_worker_exits(
     async def loaded(*args, **kwargs):
         return None, object()
 
-    def worker(model, request, *, task):
+    def worker(model, request, *, task, check_abort):
         paths.extend(request.image_paths)
         started.set()
         assert finish.wait(5)
