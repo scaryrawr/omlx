@@ -16,6 +16,7 @@ from fastapi.testclient import TestClient
 from PIL import Image
 
 from omlx.api import image_routes
+from omlx.exceptions import RequestAbortedError
 
 
 def _png_bytes(color: tuple[int, int, int] = (255, 0, 0)) -> bytes:
@@ -239,6 +240,7 @@ async def test_cancelled_edit_keeps_inputs_and_pool_lease_until_worker_exits(
         started.set()
         assert finish.wait(5)
         assert all(Path(path).exists() for path in paths)
+        check_abort()
         return SimpleNamespace(image=Image.new("RGB", (2, 2)))
 
     monkeypatch.setattr(engine, "_load_model_for_task", loaded)
@@ -277,6 +279,104 @@ async def test_cancelled_edit_keeps_inputs_and_pool_lease_until_worker_exits(
         await task
     assert pool.in_use == 0
     assert all(not Path(path).exists() for path in paths)
+
+
+@pytest.mark.parametrize("endpoint", ["generation", "edit"])
+async def test_client_disconnect_aborts_active_image_request(
+    endpoint, image_client, monkeypatch
+):
+    task = "generation" if endpoint == "generation" else "edit"
+    engine = _install_pool(monkeypatch, [task])
+    abort_started = asyncio.Event()
+    abort_calls = []
+    request_id = "image-request-id"
+
+    async def generate(prompt, **kwargs):
+        kwargs["request_id_callback"](request_id)
+        await abort_started.wait()
+        raise RequestAbortedError("Public client transport disconnected", request_id)
+
+    async def edit(prompt, image_paths, **kwargs):
+        kwargs["request_id_callback"](request_id)
+        await abort_started.wait()
+        raise RequestAbortedError("Public client transport disconnected", request_id)
+
+    async def abort_request(request_id, *, reason=None, error_code=None):
+        abort_calls.append((request_id, reason, error_code))
+        abort_started.set()
+        return True
+
+    async def is_disconnected():
+        return True
+
+    monkeypatch.setattr(engine, "generate", generate)
+    monkeypatch.setattr(engine, "edit", edit)
+    monkeypatch.setattr(engine, "abort_request", abort_request, raising=False)
+    http_request = SimpleNamespace(is_disconnected=is_disconnected)
+
+    with pytest.raises(RequestAbortedError):
+        if endpoint == "generation":
+            await image_routes.create_image_generation(
+                image_routes.ImageGenerationRequest(model="alias", prompt="a fox"),
+                http_request,
+            )
+        else:
+
+            async def payload():
+                return {
+                    "model": "alias",
+                    "prompt": "edit",
+                    "images": [
+                        {
+                            "image_url": "data:image/png;base64,"
+                            + base64.b64encode(_png_bytes()).decode("ascii")
+                        }
+                    ],
+                }
+
+            await image_routes._create_json_image_edit(
+                SimpleNamespace(
+                    headers={"content-type": "application/json"},
+                    json=payload,
+                    is_disconnected=is_disconnected,
+                )
+            )
+
+    assert abort_calls == [
+        (request_id, "Public client transport disconnected", "client_disconnected")
+    ]
+    assert engine.pool.in_use == 0
+
+
+async def test_disconnect_keeps_watching_after_an_image_already_finished():
+    abort_started = asyncio.Event()
+    abort_calls = []
+
+    class DisconnectingRequest:
+        async def is_disconnected(self):
+            return True
+
+    class ImageEngine:
+        async def abort_request(self, request_id, *, reason=None, error_code=None):
+            abort_calls.append(request_id)
+            if request_id == "second-image":
+                abort_started.set()
+                return True
+            return False
+
+    async def operation(request_id_callback):
+        request_id_callback("first-image")
+        await asyncio.sleep(0.15)
+        request_id_callback("second-image")
+        await abort_started.wait()
+        raise RequestAbortedError("Public client transport disconnected")
+
+    with pytest.raises(RequestAbortedError):
+        await image_routes._run_with_disconnect_abort(
+            DisconnectingRequest(), ImageEngine(), operation
+        )
+
+    assert abort_calls == ["first-image", "second-image"]
 
 
 def test_generation_returns_b64_json_and_increments_seed(image_client, monkeypatch):

@@ -324,7 +324,15 @@ async def test_dashboard_abort_interrupts_only_selected_image_requests(
         try:
             assert await asyncio.to_thread(first_step.wait, 10)
             [active] = engine.get_activity_snapshot()["activities"]
-            pool.leased.clear()
+            registered = asyncio.Event()
+            begin_activity = engine._begin_activity
+
+            def register_activity(*args, **kwargs):
+                request_id = begin_activity(*args, **kwargs)
+                registered.set()
+                return request_id
+
+            monkeypatch.setattr(engine, "_begin_activity", register_activity)
             source = BytesIO()
             Image.new("RGB", (32, 32)).save(source, format="PNG")
             queued = asyncio.create_task(
@@ -334,7 +342,7 @@ async def test_dashboard_abort_interrupts_only_selected_image_requests(
                     files={"image": ("input.png", source.getvalue(), "image/png")},
                 )
             )
-            await asyncio.wait_for(pool.leased.wait(), 10)
+            await asyncio.wait_for(registered.wait(), 10)
             _, waiting = engine.get_activity_snapshot()["activities"]
             queued_url = abort_url.format(waiting["request_id"])
             assert (await client.post(queued_url)).status_code == 200
