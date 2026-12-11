@@ -267,7 +267,12 @@ class ImageEngine(BaseNonStreamingEngine):
 
     @asynccontextmanager
     async def _image_activity(
-        self, kind: str, prompt: str, width: int | None, height: int | None
+        self,
+        kind: str,
+        prompt: str,
+        width: int | None,
+        height: int | None,
+        request_id_callback: Callable[[str], None] | None,
     ) -> AsyncIterator[Callable[[], None]]:
         request_id = self._begin_activity(
             kind,
@@ -277,6 +282,8 @@ class ImageEngine(BaseNonStreamingEngine):
         activity = _ImageActivity(request_id, asyncio.current_task())
         self._image_requests[request_id] = activity
         try:
+            if request_id_callback is not None:
+                request_id_callback(request_id)
             async with self._call_lock:
                 activity.waiting = None
                 yield activity.check_abort
@@ -300,6 +307,7 @@ class ImageEngine(BaseNonStreamingEngine):
         steps: int | None = None,
         guidance: float | None = None,
         output_format: str = "png",
+        request_id_callback: Callable[[str], None] | None = None,
         **kwargs: Any,
     ) -> ImageEngineResult:
         """Generate one image through mlx-vlm's generic generation API."""
@@ -309,7 +317,7 @@ class ImageEngine(BaseNonStreamingEngine):
         self._validate_qwen_options(kwargs, self._resolve_guidance(guidance))
 
         async with self._image_activity(
-            "generating image", prompt, width, height
+            "generating image", prompt, width, height, request_id_callback
         ) as check_abort:
             model_path_override = kwargs.pop("model_path", None)
             key, model = await self._load_model_for_task(
@@ -356,6 +364,7 @@ class ImageEngine(BaseNonStreamingEngine):
         steps: int | None = None,
         guidance: float | None = None,
         output_format: str = "png",
+        request_id_callback: Callable[[str], None] | None = None,
         **kwargs: Any,
     ) -> ImageEngineResult:
         """Edit input images through mlx-vlm's generic edit API."""
@@ -368,7 +377,7 @@ class ImageEngine(BaseNonStreamingEngine):
         if mask_path is not None:
             raise ValueError("mlx-vlm image models do not support masks")
         async with self._image_activity(
-            "editing image", prompt, width, height
+            "editing image", prompt, width, height, request_id_callback
         ) as check_abort:
             model_path_override = kwargs.pop("model_path", None)
             key, model = await self._load_model_for_task(
