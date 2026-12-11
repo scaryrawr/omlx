@@ -605,6 +605,10 @@ def detect_image_tasks(model_path: Path) -> list[str]:
     try:
         from mlx_vlm.generate.edit_image import is_image_edit_model
         from mlx_vlm.generate.image import is_image_generation_model
+
+        from .patches.mlx_vlm_image_compat import apply_mlx_vlm_image_compat_patch
+
+        apply_mlx_vlm_image_compat_patch()
     except ImportError:
         return []
     path = str(model_path)

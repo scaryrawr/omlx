@@ -243,6 +243,19 @@ IMAGE_MODEL_SPECS: tuple[ImageModelSpec, ...] = (
         ),
     ),
     ImageModelSpec(
+        base_model="ideogram-4-6-dev",
+        tasks=("generation", "edit"),
+        estimated_size=36 * 1024**3,
+        discovery_aliases=_aliases(
+            "ideogram-4.6-dev",
+            "ideogram4.6-dev",
+            "ideogram-4.6",
+            "ideogram4.6",
+            "ideogram-ai/Ideogram-4.6-dev",
+        ),
+        allows_multiple_edit_images=True,
+    ),
+    ImageModelSpec(
         base_model="ternary",
         tasks=("generation",),
         estimated_size=8 * 1024**3,
