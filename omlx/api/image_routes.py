@@ -26,6 +26,7 @@ from PIL import Image, UnidentifiedImageError
 from pydantic import ValidationError
 from starlette.datastructures import UploadFile as StarletteUploadFile
 
+from omlx.exceptions import RequestAbortedError
 from omlx.utils.optional_deps import require_mlx_vlm_available
 
 from .image_models import (
@@ -879,7 +880,7 @@ async def create_image_generation(request: ImageGenerationRequest) -> ImageRespo
     resolved_model, engine, pool = await _load_image_engine(request.model, "generation")
     try:
         return await _run_generation(resolved_model, engine, request)
-    except HTTPException:
+    except (HTTPException, RequestAbortedError):
         raise
     except ImportError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -943,7 +944,7 @@ async def _create_json_image_edit(request: Request) -> ImageResponse:
                 )
             finally:
                 await pool.release_engine(resolved_model)
-        except HTTPException:
+        except (HTTPException, RequestAbortedError):
             raise
         except ImportError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc
@@ -998,7 +999,7 @@ async def _create_multipart_image_edit(request: Request) -> ImageResponse:
                 )
             finally:
                 await pool.release_engine(resolved_model)
-        except HTTPException:
+        except (HTTPException, RequestAbortedError):
             raise
         except ImportError as exc:
             raise HTTPException(status_code=503, detail=str(exc)) from exc

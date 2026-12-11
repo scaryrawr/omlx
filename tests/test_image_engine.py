@@ -49,7 +49,7 @@ class _FakeImageAPI:
         return model
 
     def generate_image(
-        self, model: _FakeModel, request: Any, *, task: str
+        self, model: _FakeModel, request: Any, *, task: str, check_abort
     ) -> SimpleNamespace:
         model.calls.append((task, request))
         return SimpleNamespace(
@@ -217,7 +217,7 @@ async def test_image_cancellation_drains_worker_before_unlock_and_cleanup(
     await engine.start()
     started, finish = threading.Event(), threading.Event()
 
-    def generate(model, request, *, task):
+    def generate(model, request, *, task, check_abort):
         started.set()
         assert finish.wait(5), "test worker was not released"
         if worker_error is not None:

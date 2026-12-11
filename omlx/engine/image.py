@@ -8,7 +8,9 @@ import gc
 import importlib
 import logging
 import math
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Callable, Iterable
+from concurrent.futures import Future
+from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -16,6 +18,7 @@ from typing import Any, Literal
 import mlx.core as mx
 
 from ..engine_core import get_mlx_executor
+from ..exceptions import RequestAbortedError
 from ..image_registry import (
     get_image_model_reference,
     get_image_model_spec,
@@ -65,6 +68,17 @@ async def _await_image_worker(future: asyncio.Future[Any]) -> Any:
 class _ModelKey:
     task: ImageTask
     model_reference: str
+
+
+@dataclass
+class _ImageActivity:
+    request_id: str
+    waiting: asyncio.Task | None
+    abort_reason: Future[str] = field(default_factory=Future)
+
+    def check_abort(self) -> None:
+        if self.abort_reason.done():
+            raise RequestAbortedError(self.abort_reason.result(), self.request_id)
 
 
 @dataclass(frozen=True)
@@ -117,6 +131,7 @@ def _image_api() -> _ImageAPI:
     try:
         from ..patches.mlx_vlm_image_compat import (
             apply_mlx_vlm_image_compat_patch,
+            generate_cancellable_image,
         )
 
         apply_mlx_vlm_image_compat_patch()
@@ -127,7 +142,7 @@ def _image_api() -> _ImageAPI:
 
     return _ImageAPI(
         load_image_model=image.load_image_model,
-        generate_image=image.generate_image,
+        generate_image=generate_cancellable_image,
         ImageGenerationRequest=image.ImageGenerationRequest,
         ImageEditRequest=edit_image.ImageEditRequest,
     )
@@ -161,6 +176,7 @@ class ImageEngine(BaseNonStreamingEngine):
         self._models: dict[_ModelKey, Any] = {}
         self._started = False
         self._call_lock = asyncio.Lock()
+        self._image_requests: dict[str, _ImageActivity] = {}
         self._load_lock = asyncio.Lock()
 
     @property
@@ -233,6 +249,48 @@ class ImageEngine(BaseNonStreamingEngine):
             else:
                 gc.collect()
 
+    async def abort_request(
+        self,
+        request_id: str,
+        *,
+        reason: str | None = None,
+        error_code: str | None = None,
+    ) -> bool:
+        """Stop an image request without unloading the model."""
+        activity = self._image_requests.get(request_id)
+        if activity is None or activity.abort_reason.done():
+            return False
+        activity.abort_reason.set_result(reason or "Image request aborted")
+        if activity.waiting is not None:
+            activity.waiting.cancel()
+        return True
+
+    @asynccontextmanager
+    async def _image_activity(
+        self, kind: str, prompt: str, width: int | None, height: int | None
+    ) -> AsyncIterator[Callable[[], None]]:
+        request_id = self._begin_activity(
+            kind,
+            detail=kind.capitalize(),
+            metadata={"prompt_length": len(prompt), "width": width, "height": height},
+        )
+        activity = _ImageActivity(request_id, asyncio.current_task())
+        self._image_requests[request_id] = activity
+        try:
+            async with self._call_lock:
+                activity.waiting = None
+                yield activity.check_abort
+                activity.check_abort()
+        except asyncio.CancelledError:
+            activity.check_abort()
+            raise
+        finally:
+            del self._image_requests[request_id]
+            if activity.waiting is None:
+                await self._finish_activity(request_id)
+            else:
+                self._end_activity(request_id)
+
     async def generate(
         self,
         prompt: str,
@@ -250,47 +308,42 @@ class ImageEngine(BaseNonStreamingEngine):
         self._reject_quantize(kwargs)
         self._validate_qwen_options(kwargs, self._resolve_guidance(guidance))
 
-        activity_id = self._begin_activity(
-            "generating image",
-            detail="Generating image",
-            metadata={"prompt_length": len(prompt), "width": width, "height": height},
-        )
-        try:
-            async with self._call_lock:
-                model_path_override = kwargs.pop("model_path", None)
-                key, model = await self._load_model_for_task(
-                    "generation",
-                    model_path_override=model_path_override,
-                )
-                api = _image_api()
-                size = {
-                    name: int(value)
-                    for name, value in (("width", width), ("height", height))
-                    if value is not None
-                }
-                request = api.ImageGenerationRequest(
-                    prompt=prompt,
-                    seed=None if seed is None else int(seed),
-                    steps=self._resolve_steps(steps),
-                    guidance=self._resolve_guidance(guidance),
-                    output_format="png",
-                    extra=self._request_extra(kwargs),
-                    **size,
-                )
-                raw_result = await self._run_api_call(
-                    api.generate_image,
-                    model,
-                    request,
-                    task="generate",
-                )
-                return self._result_from_raw(
-                    raw_result,
-                    task="generation",
-                    output_format=output_format,
-                    model_key=key,
-                )
-        finally:
-            await self._finish_activity(activity_id)
+        async with self._image_activity(
+            "generating image", prompt, width, height
+        ) as check_abort:
+            model_path_override = kwargs.pop("model_path", None)
+            key, model = await self._load_model_for_task(
+                "generation",
+                model_path_override=model_path_override,
+            )
+            api = _image_api()
+            size = {
+                name: int(value)
+                for name, value in (("width", width), ("height", height))
+                if value is not None
+            }
+            request = api.ImageGenerationRequest(
+                prompt=prompt,
+                seed=None if seed is None else int(seed),
+                steps=self._resolve_steps(steps),
+                guidance=self._resolve_guidance(guidance),
+                output_format="png",
+                extra=self._request_extra(kwargs),
+                **size,
+            )
+            raw_result = await self._run_api_call(
+                api.generate_image,
+                model,
+                request,
+                task="generate",
+                check_abort=check_abort,
+            )
+            return self._result_from_raw(
+                raw_result,
+                task="generation",
+                output_format=output_format,
+                model_key=key,
+            )
 
     async def edit(
         self,
@@ -314,51 +367,42 @@ class ImageEngine(BaseNonStreamingEngine):
             raise ValueError("edit requires at least one input image path")
         if mask_path is not None:
             raise ValueError("mlx-vlm image models do not support masks")
-        activity_id = self._begin_activity(
-            "editing image",
-            detail="Editing image",
-            metadata={"prompt_length": len(prompt), "width": width, "height": height},
-        )
-        try:
-            async with self._call_lock:
-                model_path_override = kwargs.pop("model_path", None)
-                key, model = await self._load_model_for_task(
-                    "edit",
-                    model_path_override=model_path_override,
-                )
-                api = _image_api()
-                image_strength = self._resolve_image_strength(
-                    kwargs.pop("image_strength", None),
-                )
-                request = api.ImageEditRequest(
-                    prompt=prompt,
-                    image_paths=tuple(image_paths),
-                    seed=None if seed is None else int(seed),
-                    steps=self._resolve_steps(steps),
-                    width=None if width is None else int(width),
-                    height=None if height is None else int(height),
-                    guidance=self._resolve_guidance(guidance),
-                    output_format="png",
-                    extra=self._request_extra(
-                        kwargs,
-                        image_strength=image_strength,
-                    ),
-                )
-                raw_result = await self._run_api_call(
-                    api.generate_image,
-                    model,
-                    request,
-                    task="edit",
-                )
-                return self._result_from_raw(
-                    raw_result,
-                    task="edit",
-                    output_format=output_format,
-                    model_key=key,
-                    input_image_count=len(image_paths),
-                )
-        finally:
-            await self._finish_activity(activity_id)
+        async with self._image_activity(
+            "editing image", prompt, width, height
+        ) as check_abort:
+            model_path_override = kwargs.pop("model_path", None)
+            key, model = await self._load_model_for_task(
+                "edit",
+                model_path_override=model_path_override,
+            )
+            api = _image_api()
+            image_strength = self._resolve_image_strength(
+                kwargs.pop("image_strength", None),
+            )
+            request = api.ImageEditRequest(
+                prompt=prompt,
+                image_paths=tuple(image_paths),
+                seed=None if seed is None else int(seed),
+                steps=self._resolve_steps(steps),
+                width=None if width is None else int(width),
+                height=None if height is None else int(height),
+                guidance=self._resolve_guidance(guidance),
+                output_format="png",
+                extra=self._request_extra(
+                    kwargs,
+                    image_strength=image_strength,
+                ),
+            )
+            raw_result = await self._run_api_call(
+                api.generate_image, model, request, task="edit", check_abort=check_abort
+            )
+            return self._result_from_raw(
+                raw_result,
+                task="edit",
+                output_format=output_format,
+                model_key=key,
+                input_image_count=len(image_paths),
+            )
 
     def get_stats(self) -> dict[str, Any]:
         """Get image engine statistics."""
@@ -538,11 +582,12 @@ class ImageEngine(BaseNonStreamingEngine):
         request: Any,
         *,
         task: str,
+        check_abort: Callable[[], None],
     ) -> Any:
         loop = asyncio.get_running_loop()
         future = loop.run_in_executor(
             get_mlx_executor(),
-            lambda: generate_image(model, request, task=task),
+            lambda: generate_image(model, request, task=task, check_abort=check_abort),
         )
         return await _await_image_worker(future)
 
