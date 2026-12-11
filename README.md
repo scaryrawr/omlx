@@ -656,7 +656,7 @@ Models are auto-detected by type. You can also download models directly from the
 | Embedding | BERT, BGE-M3, ModernBERT, EmbeddingGemma, EmbeddingGemma 2, Qwen3-Embedding, Qwen3-VL-Embedding, SigLIP (text only) via [mlx-vlm](https://github.com/Blaizzy/mlx-vlm) or native loaders |
 | Reranker | ModernBERT, XLM-RoBERTa, Qwen3-Reranker, Qwen3-VL-Reranker |
 | Decision | Clef, Clef-Flash, OpenJev, Decision 3.0 (d3, d3-flash, d3-mini, d3-nano, d3-lite, d3-edge) |
-| Image | mlx-vlm models: Qwen Image 2.1/base/Turbo, FLUX.2 Klein, Mage-Flow, Ming-Image 0.1 Design, ERNIE-Image, Z-Image, Ideogram 4, Bonsai |
+| Image | mlx-vlm models: Qwen Image 2.1/base/Turbo, FLUX.2 Klein, Mage-Flow, Ming-Image 0.1 Design, ERNIE-Image, Z-Image, Ideogram 4, Ideogram 4.6 dev, Bonsai |
 
 Embedding and reranker models load through mlx-vlm; the separate mlx-embeddings dependency is gone. NomicBERT checkpoints are no longer supported. SigLIP serves text embeddings only and rejects image inputs. Qwen3-VL-Embedding rejects inputs longer than 8192 tokens instead of truncating them.
 
@@ -896,7 +896,8 @@ checkpoint's native weight format directly.
 Supported `base_model` aliases include FLUX.2 Klein 4B/9B/base/KV variants
 (generation and multi-image edit), Mage-Flow base/aligned/turbo and their edit
 variants, Z-Image and Z-Image Turbo, ERNIE-Image and ERNIE-Image Turbo,
-Ming-Image 0.1 Design (generation only), Ideogram 4 FP8, and Bonsai Ternary.
+Ming-Image 0.1 Design (generation only), Ideogram 4 FP8, Ideogram 4.6 dev
+(generation and multi-image edit), and Bonsai Ternary.
 The original `Ming-Image-0.1-Design` and quantized variants (such as
 `Ming-Image-0.1-Design-mxfp8`) are discovered without a manifest when placed
 under the model directory. Native sampling defaults are 12 steps and guidance 1.0;
@@ -932,6 +933,15 @@ API/UI upload limits still apply. With automatic size, the backend selects
 the output aspect from the last resized reference. Qwen does not implement
 mask editing, `image_strength`, or an alternative `scheduler` selection;
 explicit unsupported options are rejected rather than ignored.
+
+Ideogram 4.6 dev runs from the local bf16 diffusers snapshot
+(`ideogram-ai/Ideogram-4.6-dev`), which is discovered from its
+`Ideogram46Pipeline` layout without a manifest. It samples in 12 steps without
+classifier-free guidance, so a non-zero `guidance` is rejected. Prompts reach
+the model as written; the snapshot's optional magic-prompt rewrite is not
+applied. Editing conditions on every supplied reference image. With automatic
+size, the output keeps the first reference's size, and when the output matches
+that size, unchanged regions are restored from the first reference.
 
 The Qwen image compatibility patch temporarily backports a local mlx-vlm commit
 `9a200804c81b98fd420d1f8a064a6824cec76f4f`'s saved-grid,

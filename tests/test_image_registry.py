@@ -182,6 +182,7 @@ def test_mage_flow_aliases_expose_metadata_hints(alias, base_model, tasks):
         ("ERNIE-Image", "ernie-image", ("generation", "edit")),
         ("Ming-Image-0.1-Design-mxfp8", "ming-image-0-1-design", ("generation",)),
         ("ideogram-4-fp8", "ideogram-4-fp8", ("generation",)),
+        ("Ideogram-4.6-dev", "ideogram-4-6-dev", ("generation", "edit")),
         ("bonsai-image-ternary-4B-mlx-2bit", "ternary", ("generation",)),
     ],
 )
@@ -205,6 +206,40 @@ def test_local_mage_edit_layout_is_discovered_as_mlx_vlm_image(tmp_path):
     assert manifest.tasks == ["edit"]
     assert manifest.metadata["model_path"] == "."
     assert detect_model_type(model_dir) == "image"
+
+
+def test_local_ideogram46_snapshot_is_discovered_as_one_image_model(tmp_path):
+    model_dir = tmp_path / "ideogram-ai" / "Ideogram-4.6-dev"
+    files = {
+        "model_index.json": {"_class_name": "Ideogram46Pipeline"},
+        "tokenizer/tokenizer.json": {},
+        "text_encoder/config.json": {
+            "architectures": ["Qwen3VLModel"],
+            "model_type": "qwen3_vl",
+        },
+        "transformer/config.json": {"_class_name": "Ideogram46Transformer2DModel"},
+        "transformer/diffusion_pytorch_model.safetensors.index.json": {
+            "weight_map": {}
+        },
+        "vae/config.json": {"_class_name": "AutoencoderKLFlux2"},
+    }
+    for name, content in files.items():
+        path = model_dir / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(content))
+    for name in (
+        "text_encoder/model.safetensors",
+        "vae/diffusion_pytorch_model.safetensors",
+    ):
+        (model_dir / name).write_bytes(b"weights")
+
+    models = discover_models(tmp_path)
+
+    assert list(models) == ["Ideogram-4.6-dev"]
+    model = models["Ideogram-4.6-dev"]
+    assert model.model_type == model.engine_type == "image"
+    assert model.tasks == model.capabilities == ["generation", "edit"]
+    assert model.image_metadata["base_model"] == "ideogram-4-6-dev"
 
 
 @pytest.mark.parametrize(
