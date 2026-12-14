@@ -2557,6 +2557,33 @@ class TestFormatMessagesForVLMTemplate:
         assert "<image>" in formatted[-1]
         assert image_ranges == [(0, 1)]
 
+    @pytest.mark.parametrize("text", ["SVG:", "<image> SVG:"])
+    def test_unlimited_svg_checkpoint_uses_its_documented_prompt(self, text):
+        engine = _make_loaded_engine()
+        engine._vlm_model.config = SimpleNamespace(
+            model_type="deepseek_vl_v2",
+            architectures=["UnlimitedSVGForCausalLM", "DeepseekOCRForCausalLM"],
+        )
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": "data:image/png;base64,a"},
+                    },
+                    {"type": "text", "text": text},
+                ],
+            }
+        ]
+
+        formatted, image_ranges = engine._format_messages_for_vlm_template(
+            messages, num_images=1
+        )
+
+        assert formatted == [{"role": "user", "content": "<image> SVG:"}]
+        assert image_ranges == [(0, 1)]
+
     def test_caps_placeholders_by_loaded_image_count(self):
         """Do not add more placeholders than successfully loaded images."""
         engine = _make_loaded_engine(model_type="qwen3_5")

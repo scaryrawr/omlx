@@ -264,7 +264,7 @@ def test_load_model_sanitizes_raw_and_converted_inkling(
     monkeypatch.setattr(
         vlm_utils,
         "get_model_and_args",
-        lambda config, model_path=None: (arch, "inkling"),
+        lambda config, model_path=None, trust_remote_code=False: (arch, "inkling"),
     )
     monkeypatch.setattr(
         vlm_utils,

@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any
 
 import mlx.core as mx
 import numpy as np
+from mlx_vlm.utils import get_model_type
 
 from ..api.media_options import merge_mm_processor_kwargs
 from ..api.tool_calling import convert_tools_for_template
@@ -2122,6 +2123,10 @@ class VLMBatchedEngine(BaseEngine):
         if vlm_model is not None and hasattr(vlm_model, "config"):
             config = vlm_model.config
             if hasattr(config, "model_type"):
+                if config.model_type == "deepseek_vl_v2":
+                    # mlx-vlm routes DeepSeek-OCR and Unlimited-SVG checkpoints by
+                    # architecture but keeps their raw config model_type.
+                    return get_model_type(vars(config))
                 return config.model_type
         return None
 

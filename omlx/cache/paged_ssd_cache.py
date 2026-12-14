@@ -364,13 +364,17 @@ _NUMERICS_REVISIONS = {
     # used by DeepSeek-OCR 2 and Unlimited-OCR), the MiniCPM-V 4.6/4.7 vision
     # tower, and per-expert NVFP4 MoE matmuls (gather_qmm global_scale).
     "mlx_vlm.models.deepseekocr.sam": "mlx-vlm-138d761",
-    "mlx_vlm.models.deepseekocr.vision": "mlx-vlm-138d761",
     "mlx_vlm.models.minicpmv4_6.vision": "mlx-vlm-138d761",
     "mlx_vlm.quantization.nvfp4": "mlx-vlm-138d761",
     # mlx-vlm 36494b4 resizes Phi-4-MM position embeddings with ATen's filter
     # and runs Mage-VL's norms and GELU in FP32.
     "mlx_vlm.models.phi4mm.vision": "mlx-vlm-36494b4",
     "mlx_vlm.models.mage_vl.vision": "mlx-vlm-36494b4",
+    # mlx-vlm 502f350 raises the DeepSeek-OCR CLIP layer norm eps default to
+    # 1e-5, scales Gemma 3 image features by the text hidden size, and lets
+    # Gemma 3 image tokens attend within their image.
+    "mlx_vlm.models.deepseekocr.vision": "mlx-vlm-502f350",
+    "mlx_vlm.models.gemma3.gemma3": "mlx-vlm-502f350",
     # oMLX's Muse Glimmer swaps the position grid axes of non-square images.
     "mlx_vlm.models.muse_glimmer.vision": "glimmer-position-xy-1",
     # Hy4 Flash blocks stored after a restore before #5534 hold wrong ranges.

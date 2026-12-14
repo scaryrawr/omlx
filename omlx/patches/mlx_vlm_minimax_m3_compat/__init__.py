@@ -139,10 +139,14 @@ def _patch_get_model_and_args(vlm_utils: Any) -> None:
     if original is None or getattr(original, "_omlx_minimax_m3_compat", False):
         return
 
-    def patched_get_model_and_args(config: dict, model_path=None):
+    def patched_get_model_and_args(
+        config: dict, model_path=None, trust_remote_code=False
+    ):
         raw_model_type = config.get("model_type") if isinstance(config, dict) else None
         if raw_model_type == "minimax_m3_vl":
-            module, model_type = original(config, model_path=model_path)
+            module, model_type = original(
+                config, model_path=model_path, trust_remote_code=trust_remote_code
+            )
             if model_type != "minimax_m3_vl":
                 module = importlib.import_module("mlx_vlm.models.minimax_m3_vl")
                 return module, "minimax_m3_vl"
@@ -155,8 +159,14 @@ def _patch_get_model_and_args(vlm_utils: Any) -> None:
         ):
             patched_config = dict(config)
             patched_config["model_type"] = "minimax_m3"
-            return original(patched_config, model_path=model_path)
-        return original(config, model_path=model_path)
+            return original(
+                patched_config,
+                model_path=model_path,
+                trust_remote_code=trust_remote_code,
+            )
+        return original(
+            config, model_path=model_path, trust_remote_code=trust_remote_code
+        )
 
     patched_get_model_and_args._omlx_minimax_m3_compat = True
     patched_get_model_and_args._omlx_original = original
