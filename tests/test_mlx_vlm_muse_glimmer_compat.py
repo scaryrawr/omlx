@@ -225,8 +225,8 @@ def test_sliding_window_decode_past_window(applied):
 
 
 def test_multimodal_forward_and_masked_scatter(applied):
+    from mlx_vlm.models.base import masked_scatter_mlx
     from mlx_vlm.models.muse_glimmer import Model
-    from mlx_vlm.models.muse_glimmer.muse_glimmer import masked_scatter
 
     mx.random.seed(0)
     model = Model(_tiny_config())
@@ -242,9 +242,9 @@ def test_multimodal_forward_and_masked_scatter(applied):
     assert bool(mx.isfinite(embeddings).all().item())
 
     inputs = mx.arange(12).reshape(1, 3, 4)
-    mask = mx.broadcast_to(mx.array([[[False], [True], [False]]]), inputs.shape)
+    mask = mx.array([[False, True, False]])
     source = mx.array([[20, 21, 22, 23]])
-    output = masked_scatter(inputs, mask, source)
+    output = masked_scatter_mlx(inputs, mask, source)
     mx.eval(output)
     assert output.tolist() == [[[0, 1, 2, 3], [20, 21, 22, 23], [8, 9, 10, 11]]]
 

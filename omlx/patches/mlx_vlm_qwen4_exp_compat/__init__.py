@@ -96,11 +96,13 @@ def _patch_model_file_bypass() -> None:
 
     original = utils.get_model_and_args
 
-    def get_model_and_args(config, model_path=None):
+    def get_model_and_args(config, model_path=None, trust_remote_code=False):
         if str(config.get("model_type", "")).lower() == "qwen4_exp":
             config = {k: v for k, v in config.items() if k != "model_file"}
             return original(config, model_path=None)
-        return original(config, model_path=model_path)
+        return original(
+            config, model_path=model_path, trust_remote_code=trust_remote_code
+        )
 
     get_model_and_args._omlx_qwen4_exp_bypass = True
     utils.get_model_and_args = get_model_and_args

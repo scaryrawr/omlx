@@ -109,9 +109,9 @@ dependencies = [
     "openai-harmony",
     # Cohere Command/Cohere2 output parser for reasoning and tool calls
     "cohere_melody>=0.9.0",
-    # mlx-vlm from commit 36494b4 (v0.8.1). oMLX model implementations remain registered
-    # by their pre-load patches.
-    "mlx-vlm @ git+https://github.com/Neywa-Labs/mlx-vlm@36494b42c7676081aa3c14878b3175b90c2fedf4",
+    # mlx-vlm main after v0.8.4 (commit 502f350). oMLX model implementations remain
+    # registered by their pre-load patches.
+    "mlx-vlm @ git+https://github.com/Neywa-Labs/mlx-vlm@502f350f3aa86d38e1bf34f2d6cc4884e432f04f",
     # mlx-vlm requires mlx-audio>=0.6.2 in the shared runtime.
     "mlx-audio @ git+https://github.com/Neywa-Labs/mlx-audio@a6fd88e302b25cbb65bba75fa95b62f9fe431e56",
     "Pillow>=9.0.0",

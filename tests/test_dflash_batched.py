@@ -290,7 +290,7 @@ def test_qwen4_causal_dflash2_reads_only_its_sliding_window(tmp_path, monkeypatc
         [6, 7, 8],
         [7, 8, 9],
     ]
-    with pytest.raises(ValueError, match="num_target_layers"):
+    with pytest.raises(ValueError, match="causal draft blocks"):
         DFlash2Config.from_dict(config)
 
 
