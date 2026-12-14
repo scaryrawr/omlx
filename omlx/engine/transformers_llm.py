@@ -67,7 +67,10 @@ from ..engine_core import (
 )
 from ..exceptions import InvalidRequestError
 from ..output_collector import RequestOutputCollector
-from ..prefill_boundaries import clamp_prefill_chunk_to_boundary
+from ..prefill_boundaries import (
+    chunk_end_outside_spans,
+    clamp_prefill_chunk_to_boundary,
+)
 from ..request import Request, RequestOutput, SamplingParams
 from ..scheduler import (
     Scheduler,
@@ -217,12 +220,6 @@ class _ImagePrompt(list):
             inputs = {k: v for k, v in batch.items() if k != "input_ids"}
             positions, offset = rope_index(input_ids, **inputs)
             self.rope_positions = positions, int(offset)
-
-    def chunk_end_outside_images(self, start: int, end: int) -> int:
-        for image_start, image_end in self.image_spans:
-            if image_start < end < image_end:
-                return image_start if image_start > start else image_end
-        return end
 
 
 class _PrefixCache:
@@ -832,7 +829,7 @@ class _TorchRunner:
                     size = min(size, stop - start)
         end = start + size
         if self._bidirectional_images and seq.vision is not None:
-            end = seq.vision.chunk_end_outside_images(start, end)
+            end = chunk_end_outside_spans(seq.vision.image_spans, start, end)
         self._forward(seq, seq.request.prompt_token_ids[start:end])
         if seq.snapshots is not None and (
             seq.position % self.prefix_cache.block_size == 0

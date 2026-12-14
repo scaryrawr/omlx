@@ -1,5 +1,7 @@
 """Shared block-boundary rules for external and resumable prefill."""
 
+from collections.abc import Sequence
+
 
 def clamp_prefill_chunk_to_boundary(
     chunk_tokens: int, *, cache_tokens: int, block_size: int
@@ -11,6 +13,21 @@ def clamp_prefill_chunk_to_boundary(
     """
     next_boundary = ((cache_tokens // block_size) + 1) * block_size
     return max(1, min(chunk_tokens, next_boundary - cache_tokens))
+
+
+def chunk_end_outside_spans(
+    spans: Sequence[tuple[int, int]], start: int, end: int
+) -> int:
+    """Move a chunk end out of a span that one forward must cover.
+
+    A chunk that would cut a later span ends where that span starts; a chunk
+    that starts inside a span runs to its end. ``spans`` are half-open token
+    ranges in the coordinates of ``start`` and ``end``.
+    """
+    for span_start, span_end in spans:
+        if span_start < end < span_end:
+            return span_start if span_start > start else span_end
+    return end
 
 
 def spread_throttled_chunk(

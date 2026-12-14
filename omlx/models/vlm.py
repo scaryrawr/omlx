@@ -25,6 +25,7 @@ from typing import Any
 import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
+from mlx_vlm.apc import media_token_spans
 from mlx_vlm.models.cache import RotatingKVCache
 
 from ..model_settings import QWEN4_EXP_MODEL_TYPES, is_qwen4_exp_model_type
@@ -685,6 +686,17 @@ class VLMModelAdapter(nn.Module):
             ),
             0,
         )
+
+    def bidirectional_prefill_spans(
+        self, tokens: list[int]
+    ) -> tuple[tuple[int, int], ...]:
+        """Return the image token spans that each need one prefill forward."""
+        image_token = getattr(
+            self._language_model, "bidirectional_image_token_id", None
+        )
+        if image_token is None:
+            return ()
+        return media_token_spans(tokens, {image_token})
 
     def prefetch_ple(self, next_ids: mx.array, current_ids: mx.array) -> None:
         """Forward the prompt loop's next-chunk notice to a language model that gathers ahead."""
