@@ -2056,6 +2056,41 @@ class TestPrepareVisionInputs:
 
     @pytest.mark.skipif(not HAS_MLX, reason="MLX not available")
     @patch("mlx_vlm.utils.prepare_inputs")
+    def test_unlimited_svg_documented_image_placeholder_places_the_image(
+        self, mock_prepare
+    ):
+        engine = self._setup_engine_for_vision()
+        engine._vlm_model.config = SimpleNamespace(
+            model_type="deepseek_vl_v2",
+            architectures=["UnlimitedSVGForCausalLM", "DeepseekOCRForCausalLM"],
+        )
+        engine._processor.image_token = "<image>"
+        engine._literal_media_pattern = vlm_module._literal_media_token_pattern(
+            engine._processor, engine._tokenizer, engine.model_type
+        )
+        engine._processor.apply_chat_template.side_effect = lambda messages, **kwargs: (
+            " ".join(message["content"] for message in messages)
+        )
+        mock_prepare.return_value = {
+            "input_ids": mx.array([[1, 2, 3]]),
+            "pixel_values": None,
+        }
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {"type": "image_url", "image_url": {"url": "data:,"}},
+                    {"type": "text", "text": "<image> SVG:"},
+                ],
+            }
+        ]
+
+        engine._prepare_vision_inputs(messages, [Image.new("RGB", (4, 4), "red")])
+
+        assert mock_prepare.call_args[1]["prompts"] == ["<image> SVG:"]
+
+    @pytest.mark.skipif(not HAS_MLX, reason="MLX not available")
+    @patch("mlx_vlm.utils.prepare_inputs")
     def test_gemma3_prompt_carries_boi_token(self, mock_prepare, monkeypatch):
         from mlx_vlm.models.gemma3.processing_gemma3 import Gemma3Processor
         from PIL import Image
