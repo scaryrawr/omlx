@@ -9554,6 +9554,72 @@ def test_external_prefill_keeps_full_chunks_without_snapshots(
     assert request.benchmark_prefill_chunks == [8, 4]
 
 
+def test_external_prefill_runs_each_gemma3_image_in_one_forward(mock_tokenizer):
+    from mlx_vlm.models.gemma3.config import ModelConfig, TextConfig, VisionConfig
+    from mlx_vlm.models.gemma3.gemma3 import Model
+
+    text = TextConfig(
+        model_type="gemma3_text",
+        hidden_size=32,
+        num_hidden_layers=2,
+        intermediate_size=64,
+        num_attention_heads=2,
+        head_dim=16,
+        num_key_value_heads=1,
+        vocab_size=64,
+        query_pre_attn_scalar=16,
+        sliding_window_pattern=2,
+    )
+    vision = VisionConfig(
+        model_type="siglip_vision_model",
+        num_hidden_layers=1,
+        hidden_size=16,
+        intermediate_size=32,
+        num_attention_heads=2,
+        patch_size=14,
+    )
+    mx.random.seed(0)
+    model = Model(
+        ModelConfig(
+            text_config=text,
+            vision_config=vision,
+            model_type="gemma3",
+            image_token_index=63,
+        )
+    )
+    model.set_dtype(mx.float32)
+    prompt = [1, 2, 3] + [63] * 6 + [4, 5, 6]
+    embeds = mx.random.normal((1, len(prompt), 32))
+    reference = model.language_model.make_cache()
+    model.language_model(
+        mx.array([prompt[:-1]]), inputs_embeds=embeds[:, :-1], cache=reference
+    )
+
+    scheduler = Scheduler(
+        model=VLMModelAdapter(model),
+        tokenizer=mock_tokenizer,
+        config=SchedulerConfig(prefill_step_size=4, paged_cache_block_size=4),
+    )
+    scheduler.block_aware_cache = MagicMock()
+    scheduler._emit_prefill_boundary_snapshot = MagicMock()
+    request = Request(
+        request_id="gemma3-image",
+        prompt=list(prompt),
+        sampling_params=SamplingParams(),
+    )
+    request.prompt_token_ids = list(prompt)
+    request.num_prompt_tokens = len(prompt)
+    request.benchmark_trace = True
+    cache, _ = scheduler._do_external_prefill(
+        request, request.prompt_token_ids, None, vlm_embeds=(embeds, {}, 0)
+    )
+
+    assert request.benchmark_prefill_chunks == [3, 6, 2]
+    assert mx.allclose(
+        cache[1].keys[..., :11, :], reference[1].keys[..., :11, :], atol=1e-5
+    ).item()
+
+
 @pytest.mark.parametrize("on_ssd", [True, False])
 def test_first_image_boundary_reached_during_decode(mock_model, mock_tokenizer, on_ssd):
     from mlx_vlm.models.cache import CacheList, PoolingCache, RotatingKVCache

@@ -92,6 +92,7 @@ from .prefill.packed import (
     run_packed_prefill,
 )
 from .prefill_boundaries import (
+    chunk_end_outside_spans,
     clamp_prefill_chunk_to_boundary,
     should_emit_prefill_boundary,
     spread_throttled_chunk,
@@ -4845,6 +4846,12 @@ class Scheduler:
         prefill_tokens = tokens[:-1]
         last_token = tokens[-1:]
         total_length = len(tokens)
+        span_hook = getattr(self.model, "bidirectional_prefill_spans", None)
+        image_spans = (
+            span_hook(prefill_tokens)
+            if vlm_embeds is not None and callable(span_hook)
+            else ()
+        )
 
         # Build the input row on the engine stream: the chunk forwards below
         # run inside mx.stream(self._stream), and a worker-default-stream
@@ -4952,6 +4959,19 @@ class Scheduler:
                         n_to_process = spread_throttled_chunk(
                             n_to_process, span, self._prefill_min_chunk_tokens
                         )
+                # Bidirectional image attention needs each image span in one forward.
+                n_to_process = (
+                    chunk_end_outside_spans(
+                        image_spans, processed_tokens, processed_tokens + n_to_process
+                    )
+                    - processed_tokens
+                )
+                shortest_whole_chunk = (
+                    chunk_end_outside_spans(
+                        image_spans, processed_tokens, processed_tokens + 1
+                    )
+                    - processed_tokens
+                )
                 # Check the predicted peak before submitting work to Metal.
                 n_to_process, gathered_core = Scheduler._guard_prefill_chunk_route(
                     self,
@@ -4961,7 +4981,7 @@ class Scheduler:
                     progress=processed_tokens,
                     loop_label="external",
                     request_id=request.request_id,
-                    **({"minimum_tokens": atomic_prefix} if atomic_prefix else {}),
+                    minimum_tokens=max(atomic_prefix, shortest_whole_chunk),
                 )
             except _PrefillEvictionNeededError:
                 # Keep token progress aligned with the advanced KV on retry.
@@ -4979,6 +4999,13 @@ class Scheduler:
 
             # Keep token and embedding slices aligned at the final prefill chunk.
             n_to_process = min(n_to_process, remaining)
+            # A guard-shrunk chunk ends before the image span it would cut.
+            n_to_process = (
+                chunk_end_outside_spans(
+                    image_spans, processed_tokens, processed_tokens + n_to_process
+                )
+                - processed_tokens
+            )
             if getattr(request, "benchmark_trace", False):
                 request.benchmark_prefill_chunks.append(int(n_to_process))
                 request.benchmark_requested_steps.append(int(prefill_step_size))
