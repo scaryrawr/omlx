@@ -1970,6 +1970,7 @@ _KEEPS_LITERAL_MEDIA_TOKENS = INKLING2_MODEL_TYPES | {
     "deepseek_v41",
     "qwen4_moe",
     "unlimited-ocr",
+    "unlimited_svg",
 }
 
 
