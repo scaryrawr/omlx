@@ -3070,6 +3070,46 @@ class TestFormatMessagesForVLMTemplate:
         )
         assert image_ranges == [(0, 1)]
 
+    def test_format_fish_audio_renders_inline_markers_in_every_turn(self):
+        """Fish's Qwen template has no audio branch, so markers are inline text."""
+        engine = _make_loaded_engine(model_type="fish_omni")
+        messages = [
+            {"role": "system", "content": "Answer briefly."},
+            {
+                "role": "user",
+                "content": [
+                    {"type": "input_audio", "input_audio": {"data": "a"}},
+                    {"type": "text", "text": "What did they say?"},
+                    {"type": "input_audio", "input_audio": {"data": "b"}},
+                ],
+            },
+        ]
+
+        formatted, image_ranges = engine._format_messages_for_vlm_template(
+            messages, num_images=0, num_audios=2
+        )
+
+        marker = "<|audio_start|><|audio_pad|><|audio_end|>"
+        assert formatted == [
+            {"role": "system", "content": "Answer briefly."},
+            {"role": "user", "content": f"{marker}What did they say?{marker}"},
+        ]
+        assert image_ranges == []
+
+    def test_fish_rejects_images_before_processor(self):
+        from omlx.exceptions import InvalidRequestError
+
+        engine = _make_loaded_engine(model_type="fish_omni")
+
+        with (
+            patch("mlx_vlm.utils.prepare_inputs") as prepare,
+            pytest.raises(InvalidRequestError, match="not images or video"),
+        ):
+            engine._prepare_vision_inputs(
+                [{"role": "user", "content": "Describe this."}], images=[object()]
+            )
+        prepare.assert_not_called()
+
     def test_audio_parts_capped_by_num_audios(self):
         """Only load up to num_audios audio parts even if more are in message."""
         engine = _make_loaded_engine(model_type="gemma4")

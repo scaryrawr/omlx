@@ -1238,6 +1238,17 @@ class TestDetectModelType:
         (tmp_path / "config.json").write_text(json.dumps(config))
         assert detect_model_type(tmp_path) == "vlm"
 
+    def test_detect_fish_omni_audio_thinker_as_vlm(self, tmp_path):
+        """Fish Realtime1 Thinker has an audio encoder but no vision config."""
+        config = {
+            "model_type": "fish_omni",
+            "audio_encoder_config": {"model_type": "fish_qwen3_audio_encoder"},
+            "audio_decoder_config": None,
+            "text_config": {"model_type": "fish_omni_text"},
+        }
+        (tmp_path / "config.json").write_text(json.dumps(config))
+        assert detect_model_type(tmp_path) == "vlm"
+
     def test_detect_qwen3_omni_as_vlm(self, tmp_path):
         """Qwen3-Omni ships an empty top-level vision_config and loads in mlx-vlm."""
         config = {

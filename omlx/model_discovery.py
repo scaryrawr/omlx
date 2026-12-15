@@ -144,6 +144,7 @@ VLM_MODEL_TYPES = {
     "glm5_next",
     "lfm3_audio",
     "qwen3_omni_moe",
+    "fish_omni",
 }
 
 # Model families that are implemented in mlx-vlm rather than mlx-lm, mostly
@@ -1282,14 +1283,16 @@ def detect_model_type(model_path: Path) -> ModelType:
     # Check for VLM: model_type field (only if vision capabilities are present)
     # Some model families (e.g., qwen3_5_moe) have both VLM and text-only variants.
     # Text-only quants won't carry a vision sub-config. gemma4_unified,
-    # diffusion_gemma, lfm3_audio and qwen3_omni_moe are exceptions: they are
-    # served by mlx-vlm regardless of vision_config presence in config.json.
+    # diffusion_gemma, lfm3_audio, qwen3_omni_moe and fish_omni are exceptions:
+    # they are served by mlx-vlm regardless of vision_config presence in
+    # config.json.
     if normalized_type in VLM_MODEL_TYPES:
         if normalized_type in {
             "gemma4_unified",
             "diffusion_gemma",
             "lfm3_audio",
             "qwen3_omni_moe",
+            "fish_omni",
         }:
             logger.info(f"{model_type} detected as VLM (mlx-vlm native model)")
             return "vlm"
