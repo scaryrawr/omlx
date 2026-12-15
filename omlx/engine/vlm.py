@@ -204,6 +204,14 @@ VLM_LANGUAGE_PROMPT_KWARGS = ("mm_token_type_ids", "token_type_ids")
 
 COHERE2_MOE_MODEL_TYPE = "cohere2_moe"
 _TEXT_ONLY_MODEL_NAMES = {"flint": "Flint", "ernie5_5_moe": "ERNIE 5.5"}
+FISH_OMNI_MODEL_TYPE = "fish_omni"
+# mlx-vlm cannot format messages for these models, and their chat templates
+# have no audio branch, so each turn is rendered with these inline markers.
+_INLINE_AUDIO_MARKERS = {
+    "mimo_v2": "<|mimo_audio_start|><|audio_pad|><|mimo_audio_end|>",
+    "mimo_v2_flash": "<|mimo_audio_start|><|audio_pad|><|mimo_audio_end|>",
+    FISH_OMNI_MODEL_TYPE: "<|audio_start|><|audio_pad|><|audio_end|>",
+}
 QWEN4_EXP_MODEL_TYPE = "qwen4_exp"
 MINIMAX_M3_VL_MODEL_TYPE = "minimax_m3_vl"
 MINIMAX_M3_MODEL_TYPES = {"minimax_m3", MINIMAX_M3_VL_MODEL_TYPE}
@@ -3891,12 +3899,14 @@ class VLMBatchedEngine(BaseEngine):
                     glm_content.append({"type": "text", "text": content})
 
                 formatted_messages.append({"role": role, "content": glm_content})
-            elif model_type in {"mimo_v2", "mimo_v2_flash"}:
-                # mlx-vlm's get_message_json does not support MiMo, even for
-                # text-only history. Format every turn here so one earlier text
-                # message cannot trigger the fallback that drops image markers.
-                # Render media tokens before templates that drop media dicts.
-                mimo_content: list[str] = []
+            elif model_type in _INLINE_AUDIO_MARKERS:
+                # mlx-vlm's get_message_json does not support MiMo or Fish, even
+                # for text-only history. Format every turn here so one earlier
+                # text message cannot trigger the fallback that drops media
+                # markers. Render media tokens before templates that drop media
+                # dicts.
+                audio_marker = _INLINE_AUDIO_MARKERS[model_type]
+                inline_content: list[str] = []
                 inserted_images = 0
                 inserted_audios = 0
                 inserted_text = False
@@ -3911,22 +3921,19 @@ class VLMBatchedEngine(BaseEngine):
 
                         if item_type in image_part_types:
                             if inserted_images < msg_num_images:
-                                mimo_content.append(
+                                inline_content.append(
                                     "<|vision_start|><|image_pad|><|vision_end|>"
                                 )
                                 inserted_images += 1
                         elif item_type in audio_part_types:
                             if inserted_audios < msg_num_audios:
-                                mimo_content.append(
-                                    "<|mimo_audio_start|><|audio_pad|>"
-                                    "<|mimo_audio_end|>"
-                                )
+                                inline_content.append(audio_marker)
                                 inserted_audios += 1
                         elif item_type == "text":
-                            mimo_content.append(str(item_text))
+                            inline_content.append(str(item_text))
                             inserted_text = True
                         elif isinstance(item, str):
-                            mimo_content.append(item)
+                            inline_content.append(item)
                             inserted_text = True
 
                 missing_media = [
@@ -3934,18 +3941,15 @@ class VLMBatchedEngine(BaseEngine):
                         "<|vision_start|><|image_pad|><|vision_end|>"
                         for _ in range(msg_num_images - inserted_images)
                     ),
-                    *(
-                        "<|mimo_audio_start|><|audio_pad|><|mimo_audio_end|>"
-                        for _ in range(msg_num_audios - inserted_audios)
-                    ),
+                    *(audio_marker for _ in range(msg_num_audios - inserted_audios)),
                 ]
                 if missing_media:
-                    mimo_content[:0] = missing_media
+                    inline_content[:0] = missing_media
                 if not inserted_text:
-                    mimo_content.append(content)
+                    inline_content.append(content)
 
                 formatted_messages.append(
-                    {"role": role, "content": "".join(mimo_content)}
+                    {"role": role, "content": "".join(inline_content)}
                 )
             elif msg_num_videos > 0:
                 # Qwen3-VL chat templates render {"type": "video"} as the
@@ -4733,6 +4737,12 @@ class VLMBatchedEngine(BaseEngine):
         if model_type == "minicpmv4_7" and num_audios:
             raise InvalidRequestError(
                 "MiniCPM-V 4.7 supports text, image and video input, not audio.",
+                field="messages",
+            )
+        if model_type == FISH_OMNI_MODEL_TYPE and (num_images or num_videos):
+            raise InvalidRequestError(
+                "Fish Audio Realtime1 supports text and audio input, not images "
+                "or video.",
                 field="messages",
             )
         if model_type == COHERE2_MOE_MODEL_TYPE and (num_images > 0 or num_audios > 0):

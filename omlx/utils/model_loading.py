@@ -830,7 +830,8 @@ def maybe_apply_pre_load_patches(
         logger.info("Sandboxed %s chat template rendering", model_type)
 
     if for_vlm and (
-        model_type in {"qwen3_5", "qwen3_5_moe"} or is_qwen4_exp_model_type(model_type)
+        model_type in {"qwen3_5", "qwen3_5_moe", "fish_omni"}
+        or is_qwen4_exp_model_type(model_type)
     ):
         from ..patches.qwen35_ssm_mask import apply_qwen35_ssm_mask_patch
 
@@ -1011,6 +1012,13 @@ def maybe_apply_pre_load_patches(
                 "Inkling mlx-vlm compatibility patch applied for %s",
                 model_name,
             )
+
+    if for_vlm and model_type == "fish_omni":
+        from ..patches.mlx_vlm_fish_omni_compat import (
+            apply_mlx_vlm_fish_omni_compat_patch,
+        )
+
+        apply_mlx_vlm_fish_omni_compat_patch()
 
     if for_vlm and model_type == "bailing_moe_v3_vl":
         from ..patches.mlx_vlm_bailing_moe_v3_vl_compat import (
@@ -1382,6 +1390,7 @@ def maybe_apply_pre_load_patches(
     if for_vlm and (
         str(model_type or "").startswith("qwen3_5")
         or str(text_model_type or "").startswith("qwen3_5")
+        or model_type == "fish_omni"
     ):
         try:
             from ..patches.qwen35_gdn_prework import apply_qwen35_vlm_qk_norm_patch
