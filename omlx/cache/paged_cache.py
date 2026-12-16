@@ -1121,13 +1121,13 @@ class PagedCacheManager(CacheManager):
         if not self.enable_caching:
             return None
 
+        block_hash = compute_block_hash(
+            parent_hash,
+            tokens,
+            extra_keys=extra_keys,
+            model_name=self.model_name,
+        )
         with self._lock:
-            block_hash = compute_block_hash(
-                parent_hash,
-                tokens,
-                extra_keys=extra_keys,
-                model_name=self.model_name,
-            )
             block = self.cached_block_hash_to_block.get_block(block_hash)
             if block:
                 block.touch()
@@ -1156,13 +1156,13 @@ class PagedCacheManager(CacheManager):
         if not self.enable_caching:
             return
 
+        block_hash = compute_block_hash(
+            parent_hash,
+            tokens,
+            extra_keys=extra_keys,
+            model_name=self.model_name,
+        )
         with self._lock:
-            block_hash = compute_block_hash(
-                parent_hash,
-                tokens,
-                extra_keys=extra_keys,
-                model_name=self.model_name,
-            )
             block.block_hash = block_hash
             self.cached_block_hash_to_block.insert(block_hash, block)
 
