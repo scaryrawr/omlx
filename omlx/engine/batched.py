@@ -389,18 +389,6 @@ class BatchedEngine(BaseEngine):
         model, tokenizer = await loop.run_in_executor(
             get_mlx_executor(), _load_model_sync
         )
-        if self._lora is not None:
-            from ..lora_adapter import attach_lora
-
-            wrapped = await loop.run_in_executor(
-                get_mlx_executor(), attach_lora, model, self._lora
-            )
-            logger.info(
-                "Applied LoRA adapter %s to %s (%d modules)",
-                self._lora.source.public_id,
-                self._lora.base.model_id,
-                wrapped,
-            )
         self._model, self._tokenizer = model, tokenizer
         # The scheduler repairs only its deep copy, and API tool parsing reads
         # this tokenizer. Repair it here only for MiMo-format templates (#4933).
@@ -490,8 +478,12 @@ class BatchedEngine(BaseEngine):
         )
         # After the fp16 recast so the adapter takes the activation dtype, and
         # before the fusions and packers that replace the projections.
-        lora_path = getattr(self._model_settings, "lora_adapter", None)
-        if lora_path and self._lora is None:
+        lora_path = (
+            self._lora.source.path
+            if self._lora is not None
+            else getattr(self._model_settings, "lora_adapter", None)
+        )
+        if lora_path:
             wrapped = await loop.run_in_executor(
                 get_mlx_executor(), apply_adapter, self._model, lora_path
             )

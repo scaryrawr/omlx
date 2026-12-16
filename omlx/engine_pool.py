@@ -96,6 +96,7 @@ from .model_settings import (
     ced_prefill_on,
     dflash_draft_quant_on,
     is_qwen4_exp_model_type,
+    lora_adapter_conflict,
     specprefill_draft,
     validate_ane_prefill,
 )
@@ -656,9 +657,6 @@ class EnginePool:
         recording forced offload decisions.
         """
 
-        runtime_settings = self._effective_adapter_model_settings(
-            entry, runtime_settings
-        )
         base = self._entry_resident_size(entry) if base_size is None else base_size
         if self._distributed_deployment_for_entry(entry) is not None:
             return base
@@ -1167,33 +1165,6 @@ class EnginePool:
         effective.deepseek_v41_engram_ssd_offload = True
         return effective
 
-    def _effective_adapter_model_settings(
-        self,
-        entry: EngineEntry,
-        settings: object | None,
-        *,
-        log_decision: bool = False,
-    ) -> object | None:
-        if entry.adapter is None:
-            return settings
-        if settings is None and self._settings_manager is not None:
-            settings = self._settings_manager.get_settings(entry.model_id)
-        if not (
-            getattr(settings, "mtp_enabled", False)
-            or getattr(settings, "vlm_mtp_enabled", False)
-        ):
-            return settings
-        if log_decision:
-            logger.warning(
-                "LoRA adapter '%s' runs without multi-token prediction (MTP); "
-                "disabling MTP for this load without changing saved settings",
-                entry.model_id,
-            )
-        effective = copy.copy(settings)
-        effective.mtp_enabled = False
-        effective.vlm_mtp_enabled = False
-        return effective
-
     @property
     def current_model_memory(self) -> int:
         """Current memory used by loaded models in bytes."""
@@ -1368,8 +1339,6 @@ class EnginePool:
             return None
 
         entry = self._entries.get(model_id)
-        if entry is not None:
-            settings = self._effective_adapter_model_settings(entry, settings)
         to_dict = getattr(settings, "to_dict", None)
         data = to_dict() if callable(to_dict) else {}
         is_diffusion = bool(entry and self._entry_is_diffusion_model(entry))
@@ -1924,8 +1893,7 @@ class EnginePool:
     @classmethod
     def _starts_with_lightning_mtp(cls, entry: EngineEntry) -> bool:
         if (
-            entry.adapter is not None
-            or entry.is_helper
+            entry.is_helper
             or entry.source_type == "cluster"
             or entry.model_type not in ("llm", "vlm")
             or cls._entry_is_diffusion_model(entry)
@@ -3149,11 +3117,6 @@ class EnginePool:
             ModelLoadingError: If model is already being loaded
         """
         entry = self._entries.get(model_id)
-        requested_runtime_settings = runtime_settings
-        if entry is not None:
-            runtime_settings = self._effective_adapter_model_settings(
-                entry, runtime_settings
-            )
         if entry is not None and model_id in self._changed_adapter_ids:
             self._raise_if_entry_unavailable(entry)
         if force_lm and entry is not None and not self._has_mlx_lm_path(entry):
@@ -3487,9 +3450,6 @@ class EnginePool:
                     )
 
             # Now load the model
-            self._effective_adapter_model_settings(
-                entry, requested_runtime_settings, log_decision=True
-            )
             await self._load_engine(
                 model_id,
                 force_lm=force_lm,
@@ -4646,9 +4606,6 @@ class EnginePool:
         model_settings = runtime_settings
         if model_settings is None and self._settings_manager is not None:
             model_settings = self._settings_manager.get_settings(model_id)
-        model_settings = self._effective_adapter_model_settings(
-            entry, model_settings, log_decision=True
-        )
 
         if entry.adapter is not None:
             force_lm = force_lm and self._has_mlx_lm_path(entry)
@@ -4657,23 +4614,13 @@ class EnginePool:
                 registry is not None
                 and registry.get_for_model(entry.model_path) is not None
             ):
-                feature = "distributed cluster inference"
-            elif getattr(model_settings, "prefill_helper_node_id", None):
-                feature = "a remote prefill helper"
+                feature: str | None = "distributed cluster inference"
             elif entry.engine_type not in ("batched", "vlm"):
                 feature = f"the {entry.engine_type} engine"
             elif entry.engine_type == "batched" and not self._has_mlx_lm_path(entry):
                 feature = "the batched language engine for this model family"
-            elif getattr(model_settings, "qwen35_ane_prefill_enabled", False):
-                feature = "ANE prefill"
-            elif entry.adapter.source.has_routed_targets and getattr(
-                model_settings, "moe_expert_offload_enabled", False
-            ):
-                feature = "MoE expert offload"
-            elif entry.adapter.source.has_routed_targets and getattr(
-                model_settings, "dflash_enabled", False
-            ):
-                feature = "DFlash"
+            elif isinstance(model_settings, ModelSettings):
+                feature = lora_adapter_conflict(model_settings.to_dict())
             else:
                 feature = None
             if feature is not None:

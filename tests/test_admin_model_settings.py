@@ -6,6 +6,7 @@ import copy
 import json
 import shutil
 import struct
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pydantic
@@ -164,6 +165,15 @@ async def test_lora_adapter_is_checked_when_it_changes(tmp_path):
     assert [(a["path"], a["problem"]) for a in listed["adapters"]] == [
         (str(adapter), "the adapter folder was not found")
     ]
+
+
+def test_lora_conflicts_are_refused_on_an_adapter_entry():
+    entry = SimpleNamespace(adapter=object(), engine_type="vlm")
+    with pytest.raises(HTTPException, match="with MoE expert offload") as conflict:
+        admin_routes._validate_model_settings(
+            entry, {"moe_expert_offload_enabled": True}
+        )
+    assert conflict.value.status_code == 400
 
 
 @pytest.mark.asyncio

@@ -1,7 +1,9 @@
 """LoRA adapters: PEFT and mlx formats, refusals and compatibility."""
 
 import json
+from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 mx = pytest.importorskip("mlx.core")
@@ -347,3 +349,151 @@ def test_refused_inkling_adapter_leaves_the_model_unchanged(tmp_path):
     assert numerics_revision_for_model(model) is None
     for got, want in zip(_project(attn, x), before, strict=True):
         assert mx.array_equal(got, want)
+
+
+def _write_routed(path, stem, a, b, rank, targets=None, extra=None):
+    """A PEFT adapter whose target_parameters names ``stem``'s routed down_proj."""
+    path.mkdir()
+    key = f"base_model.model.{stem}"
+    tensors = dict(extra or {})
+    if a is not None:
+        tensors[f"{key}.lora_A.weight"] = a
+        tensors[f"{key}.lora_B.weight"] = b
+    mx.save_safetensors(str(path / "adapter_model.safetensors"), tensors)
+    config = {
+        "peft_type": "LORA",
+        "r": rank,
+        "lora_alpha": 3,
+        "target_parameters": targets or [stem + ".down_proj"],
+    }
+    (path / "adapter_config.json").write_text(json.dumps(config))
+    return path
+
+
+@pytest.mark.parametrize("layout", ["qwen", "gemma"])
+@pytest.mark.parametrize("bits", [None, 4, 8])
+def test_routed_down_projection(tmp_path, layout, bits):
+    experts, rank, width, outputs = 3, 2, 64, 32
+    layer = nn.Module()
+    if layout == "qwen":
+        from mlx_vlm.models.qwen3_5_moe.language import Qwen3_5MoeSparseMoeBlock
+
+        layer.mlp = Qwen3_5MoeSparseMoeBlock(
+            SimpleNamespace(
+                hidden_size=outputs,
+                moe_intermediate_size=width,
+                shared_expert_intermediate_size=width,
+                num_experts=experts,
+                num_experts_per_tok=2,
+                norm_topk_prob=True,
+            )
+        )
+        switch = layer.mlp.switch_mlp
+        stem = "model.language_model.layers.0.mlp.experts"
+    else:
+        from mlx_lm.models.gemma4_text import Experts
+
+        layer.experts = Experts(
+            SimpleNamespace(
+                hidden_size=outputs, moe_intermediate_size=width, num_experts=experts
+            )
+        )
+        switch = layer.experts.switch_glu
+        stem = "model.layers.0.experts"
+    model = nn.Module()
+    model.layers = [layer]
+    if bits is not None:
+        switch.down_proj = switch.down_proj.to_quantized(group_size=32, bits=bits)
+    original = switch.down_proj
+    weight = (
+        original.weight
+        if bits is None
+        else mx.dequantize(
+            original.weight, original.scales, original.biases, 32, bits=bits
+        )
+    )
+    rng = np.random.default_rng(42)
+    a = rng.normal(0, 0.1, size=(experts, rank, width)).astype(np.float32)
+    b = rng.normal(0, 0.1, size=(outputs, rank, experts)).astype(np.float32)
+    path = _write_routed(
+        tmp_path / "routed",
+        stem,
+        mx.array(a.reshape(experts * rank, width)),
+        mx.array(b.reshape(outputs, rank * experts)),
+        rank,
+    )
+
+    assert adapter_info(path).targets == ("experts.down_proj",)
+    assert apply_adapter(model, path) == 1
+    assert switch.down_proj.base is original
+    assert "lora-" in numerics_revision_for_model(model)
+    # PEFT packs B in [out, rank, expert] order; alpha / r = 1.5.
+    merged = np.array(weight) + 1.5 * np.einsum("ore,eri->eoi", b, a)
+    for routes, sorted_indices in (
+        (np.array([[2, 0], [1, 2]]), False),
+        (np.array([0, 1, 2, 2]), True),
+    ):
+        x = rng.standard_normal((*routes.shape, 1, width)).astype(np.float32)
+        actual = switch.down_proj(mx.array(x), mx.array(routes), sorted_indices)
+        expected = x @ np.swapaxes(merged[routes], -1, -2)
+        np.testing.assert_allclose(np.array(actual), expected, atol=2e-5, rtol=2e-5)
+    x = mx.array(rng.standard_normal((1, 33, outputs)).astype(np.float32))
+    if layout == "qwen":
+        from omlx.patches.qwen35_moe_routed_decode import _build_plan
+
+        # The fused routed decode reads the expert weights directly.
+        model.eval()
+        assert _build_plan(layer.mlp) is None
+        forward, args = layer.mlp, (x,)
+    else:
+        routes = mx.broadcast_to(mx.array([2, 0]), (1, 33, 2))
+        scores = mx.broadcast_to(mx.array([0.75, 0.25]), routes.shape)
+        forward, args = layer.experts, (x, routes, scores)
+    adapted = np.array(forward(*args))
+    switch.down_proj = original
+    assert np.max(np.abs(adapted - np.array(forward(*args)))) > 1e-4
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("duplicate", "lists an expert projection twice"),
+        ("parameter", "raw parameters other than routed expert down_proj"),
+        ("missing", "experts.down_proj is missing its LoRA A or B tensor"),
+        ("rank", "LoRA A and B of different ranks"),
+        ("experts", "holds 8 LoRA rows at r=2; the model has 3 experts"),
+    ],
+)
+def test_invalid_routed_adapter_leaves_the_model_unchanged(tmp_path, case, message):
+    from mlx_lm.models.switch_layers import SwitchGLU
+
+    stem = "model.layers.0.mlp.experts"
+    targets = {
+        "duplicate": [stem + ".down_proj"] * 2,
+        "parameter": [stem + ".gate_up_proj"],
+    }.get(case)
+    dense = "base_model.model.model.layers.0.mlp.dense"
+    path = _write_routed(
+        tmp_path / "routed",
+        stem,
+        None if case == "missing" else mx.ones((8, 64)),
+        mx.ones((32, 7 if case == "rank" else 8)),
+        2,
+        targets,
+        {
+            f"{dense}.lora_A.weight": mx.ones((2, 8)),
+            f"{dense}.lora_B.weight": mx.ones((8, 2)),
+        },
+    )
+    model, layer = nn.Module(), nn.Module()
+    model.layers = [layer]
+    layer.mlp = nn.Module()
+    linear = layer.mlp.dense = nn.Linear(8, 8)
+    switch = layer.mlp.switch_mlp = SwitchGLU(32, 64, 3)
+    down = switch.down_proj
+
+    with pytest.raises(AdapterError, match=message):
+        apply_adapter(model, path)
+    assert layer.mlp.dense is linear
+    assert switch.down_proj is down
+    assert numerics_revision_for_model(model) is None

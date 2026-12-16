@@ -682,6 +682,71 @@ def test_lora_adapter_runs_on_fused_oqh_layers(tmp_path):
     assert _rel(model(ids).astype(mx.float32), want) < 0.03
 
 
+@pytest.mark.parametrize("group_size", [None, 128], ids=["row", "group"])
+def test_routed_lora_adapter_runs_on_fused_oqh_experts(
+    tmp_path, write_lora_adapter, group_size
+):
+    path, ref, _ = _tiny_qwen(tmp_path, True, group_size)
+    install_load_hook()
+    model, _ = load_model(path, strict=True)
+    layer = model.model.layers[0]
+    rank, experts = 2, layer.mlp.num_experts
+    stem = "model.layers.0.mlp.experts"
+    rng = np.random.default_rng(42)
+    a = rng.normal(0, 0.1, (experts, rank, 256)).astype(np.float32)
+    b = rng.normal(0, 0.1, (256, rank, experts)).astype(np.float32)
+    adapter = write_lora_adapter(
+        tmp_path / "adapter",
+        rank=rank,
+        alpha=4,
+        modules={
+            "model.layers.0.mlp.shared_expert.down_proj": (256, 256),
+            "model.layers.0.linear_attn.out_proj": (1024, 256),
+        },
+        tensors={
+            f"base_model.model.{stem}.lora_A.weight": a.reshape(experts * rank, 256),
+            f"base_model.model.{stem}.lora_B.weight": b.reshape(256, rank * experts),
+        },
+        config={"target_parameters": [stem + ".down_proj"]},
+    )
+    weights = mx.load(str(adapter / "adapter_model.safetensors"))
+    cases = []
+    for name in ("mlp.shared_expert.down_proj", "linear_attn.out_proj"):
+        projection = dict(layer.named_modules())[name]
+        x = mx.array(rng.standard_normal((1, 3, projection.input_dims)), mx.bfloat16)
+        key = f"base_model.model.model.layers.0.{name}"
+        lora_a, lora_b = (
+            weights[f"{key}.lora_A.weight"],
+            weights[f"{key}.lora_B.weight"],
+        )
+        delta = 2 * (x.astype(mx.float32) @ lora_a.T) @ lora_b.T
+        cases.append((name, x, projection(x).astype(mx.float32) + delta))
+    routed = []
+    delta = 2 * np.einsum("ore,eri->eoi", b, a)
+    for routes, sorted_indices in (
+        (np.array([[2, 0], [1, 2]]), False),
+        (np.array([0, 1, 2, 2]), True),
+    ):
+        x = mx.array(rng.standard_normal((*routes.shape, 1, 256)), mx.bfloat16)
+        baseline = layer.mlp.switch_mlp.down_proj(x, mx.array(routes), sorted_indices)
+        expected = np.array(baseline.astype(mx.float32)) + np.array(
+            x.astype(mx.float32)
+        ) @ np.swapaxes(delta[routes], -1, -2)
+        routed.append((x, routes, sorted_indices, expected))
+
+    assert apply_adapter(model, adapter) == apply_adapter(ref, adapter) == 3
+    for name, x, expected in cases:
+        assert _rel(dict(layer.named_modules())[name](x), expected) < 0.01
+    for x, routes, sorted_indices, expected in routed:
+        actual = layer.mlp.switch_mlp.down_proj(x, mx.array(routes), sorted_indices)
+        np.testing.assert_allclose(
+            np.array(actual.astype(mx.float32)), expected, atol=0.01, rtol=0.01
+        )
+    for length in (1, 40):
+        x = mx.array(rng.standard_normal((1, length, 256)), mx.bfloat16)
+        assert _rel(layer.mlp(x), ref.model.layers[0].mlp(x)) < 0.03
+
+
 def _sign_bits(rng, n):
     return rng.integers(0, 2**32, n // 32, dtype=np.uint64).astype(np.uint32)
 
@@ -1701,6 +1766,57 @@ def test_trellis_moe_down_launch_can_reread_one_gate_up_output():
     assert mx.array_equal(first, second).item()
 
 
+def test_lora_adapter_runs_on_trellis_shared_experts(tmp_path):
+    rng = np.random.default_rng(17)
+    moe, _, hidden = _routed_trellis_moe(rng)
+    model = nn.Module()
+    model.layers = [nn.Module()]
+    model.layers[0].mlp = moe
+    shared = moe.unfused_shared()
+    xs = [
+        mx.array(rng.normal(0, 1, (1, rows, hidden)), mx.bfloat16)
+        for rows in (1, 12, 80)
+    ]
+    fused = [moe(x).astype(mx.float32) for x in xs]
+    factors = {
+        name: (
+            mx.array(rng.normal(0, 0.05, (4, n_in)), mx.float32),
+            mx.array(rng.normal(0, 0.05, (n_out, 4)), mx.float32),
+        )
+        for name, n_in, n_out in (
+            ("gate_proj", hidden, 128),
+            ("up_proj", hidden, 128),
+            ("down_proj", 128, hidden),
+        )
+    }
+    tensors = {}
+    for name, (a, b) in factors.items():
+        key = f"base_model.model.model.layers.0.mlp.shared_expert.{name}"
+        tensors[f"{key}.lora_A.weight"], tensors[f"{key}.lora_B.weight"] = a, b
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_config.json").write_text(
+        json.dumps({"peft_type": "LORA", "r": 4, "lora_alpha": 8})
+    )
+    mx.save_safetensors(str(adapter / "adapter_model.safetensors"), tensors)
+
+    assert apply_adapter(model, adapter) == 3
+    assert isinstance(moe.shared_expert.gate_proj, LoRALinear)
+
+    def adapted(name, x):
+        a, b = factors[name]
+        y = getattr(shared, name)(x).astype(mx.float32)
+        return y + 2 * (x.astype(mx.float32) @ a.T) @ b.T
+
+    for x, before in zip(xs, fused, strict=True):
+        gate = mx.sigmoid(moe.shared_expert_gate(x).astype(mx.float32))
+        h = nn.silu(adapted("gate_proj", x)) * adapted("up_proj", x)
+        delta = adapted("down_proj", h.astype(mx.bfloat16)) - shared(x)
+        want = before + gate * delta
+        assert _rel(moe(x), want) < 0.02
+        assert _rel(moe(x, residual=x), want + x) < 0.02
+
+
 def test_trellis_modules_take_empty_inputs():
     rng = np.random.default_rng(13)
     weights = {}
@@ -1738,6 +1854,26 @@ def test_trellis_fold_refuses_a_shared_expert_on_another_code():
     )
     with pytest.raises(ValueError, match="codes t4/t4/t3"):
         fold_shared(experts, shared, 2)
+
+
+def test_trellis_fold_leaves_an_adapted_shared_expert_to_the_caller():
+    rng = np.random.default_rng(10)
+    post = _sign_bits(rng, 512)
+    weights = {}
+    for proj, n, k, isign in (
+        ("gate_up_proj", 512, 512, post),
+        ("down_proj", 512, 256, None),
+    ):
+        tensors = _trellis_experts(rng, "t4", n, k, isign)[0]
+        weights.update({f"e.{proj}.{name}": mx.array(v) for name, v in tensors.items()})
+    experts = TrellisExperts(nn.Module(), "e", weights)
+    gate = _trellis_linear(rng, 256, 512, post)
+    shared = (
+        LoRALinear(gate, mx.zeros((4, 512)), mx.zeros((4, 256))),
+        _trellis_linear(rng, 256, 512, post),
+        _trellis_linear(rng, 512, 256),
+    )
+    assert fold_shared(experts, shared, 2) is None
 
 
 def _tiny_hy_v4(tmp_path, kind):

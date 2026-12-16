@@ -4274,7 +4274,7 @@ def _validate_model_settings(entry, settings):
         validate_moe_expert_offload,
     )
 
-    if settings.get("lora_adapter"):
+    if settings.get("lora_adapter") or getattr(entry, "adapter", None) is not None:
         if getattr(entry, "engine_type", None) not in ("batched", "vlm"):
             raise HTTPException(
                 status_code=400,

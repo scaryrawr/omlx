@@ -316,6 +316,23 @@ def _expert_block(experts, code, shared_code, top_k, shared=None, activation=("s
     return build() if cache is None else _PagedBlock(cache, build, top_k, shared)
 
 
+class TrellisSharedExpert(nn.Module):
+    """A TrellisMoE shared expert outside the fused launch: ``down(silu(gate(x)) * up(x))``.
+
+    Its projections can be wrapped, as a LoRA adapter does; the fused launch
+    reads the trellis tensors directly.
+    """
+
+    def __init__(self, gate: TrellisLinear, up: TrellisLinear, down: TrellisLinear):
+        super().__init__()
+        self.gate_proj = gate
+        self.up_proj = up
+        self.down_proj = down
+
+    def __call__(self, x: mx.array) -> mx.array:
+        return self.down_proj(nn.silu(self.gate_proj(x)) * self.up_proj(x))
+
+
 class TrellisMoE(nn.Module):
     """Qwen3.5 / 3.6 sparse MoE block whose routed and shared experts are trellis coded.
 
@@ -323,7 +340,9 @@ class TrellisMoE(nn.Module):
     Decode and verify rows (up to ``QMV_MAX_ROWS``) take the router logits
     with the one-row arithmetic, and where the fused top-k reproduces their
     routing the gate+up launch selects the experts itself. With ``residual``,
-    the block's last launch adds it to the output.
+    the block's last launch adds it to the output. After ``unfuse_shared`` the
+    launches serve the routed experts only and the shared expert runs as its
+    own projections.
     """
 
     def __init__(self, block: nn.Module, path: str, weights: dict):
@@ -355,6 +374,43 @@ class TrellisMoE(nn.Module):
         self.shared_code = formats["shared_expert"]
         self._block = None
         self._shared = None
+
+    def unfused_shared(self) -> TrellisSharedExpert:
+        """The shared expert as gate, up and down projections over the stored rows.
+
+        Gate and up are row views of the stacked gate_up matrix, split at the
+        expert width (a multiple of the output rotation), so the weights stay
+        stored once. Install the result with ``unfuse_shared``.
+        """
+        gate_up, down = self.shared_expert.gate_up_proj, self.shared_expert.down_proj
+        inter = gate_up["tq_words"].shape[0] // 2
+
+        def rows(name: str, start: int, stop: int) -> TrellisLinear:
+            path = f"shared_expert.{name}"
+            return TrellisLinear(
+                path,
+                {
+                    f"{path}.tq_words": gate_up["tq_words"][start:stop],
+                    f"{path}.tq_rscale": gate_up["tq_rscale"][start:stop],
+                    f"{path}.tq_isign": gate_up["tq_isign"],
+                    f"{path}.tq_osign": gate_up["tq_osign"][
+                        start // _ROT_OUT : stop // _ROT_OUT
+                    ],
+                },
+            )
+
+        tensors = {f"shared_expert.down_proj.{name}": down[name] for name in _PARTS}
+        return TrellisSharedExpert(
+            rows("gate_proj", 0, inter),
+            rows("up_proj", inter, 2 * inter),
+            TrellisLinear("shared_expert.down_proj", tensors),
+        )
+
+    def unfuse_shared(self, shared: TrellisSharedExpert) -> None:
+        """Run ``shared`` as this block's shared expert, outside the fused launch."""
+        self.shared_expert = shared
+        object.__setattr__(self, "_block", None)
+        object.__setattr__(self, "_shared", None)
 
     def _shared_expert(self):
         if self._shared is None:
@@ -395,7 +451,9 @@ class TrellisMoE(nn.Module):
                 self.code,
                 self.shared_code,
                 self.top_k,
-                self._shared_expert(),
+                None
+                if isinstance(self.shared_expert, TrellisSharedExpert)
+                else self._shared_expert(),
             )
             object.__setattr__(self, "_block", block)
         return self._block
@@ -426,6 +484,9 @@ class TrellisMoE(nn.Module):
 
     def __call__(self, x: mx.array, residual: mx.array | None = None) -> mx.array:
         block = self.kernels()
+        if isinstance(self.shared_expert, TrellisSharedExpert):
+            shared = mx.sigmoid(self.shared_expert_gate(x)) * self.shared_expert(x)
+            residual = shared if residual is None else residual + shared
         logits = self._logits(x)
         if (
             self.norm_topk_prob
@@ -507,22 +568,21 @@ def fold_shared(
 ) -> moe.MoEBlock | None:
     """``experts`` plus an ungated shared expert in the same launches.
 
-    ``shared`` holds the shared expert's gate, up and down TrellisLinear
-    projections; the expert uses the routed activation. None when the shared
-    expert is wider than one routed expert. The block serves
-    ``(x, indices, scores)`` like ``experts`` with ``weighted_sum``, with the
-    shared expert's output added. Raises ValueError for a shared expert that
-    is not trellis coded on one code with the routed gate_up input signs, which
-    the oQh writer never produces.
+    ``shared`` holds the shared expert's gate, up and down projections; the
+    expert uses the routed activation. None when the shared expert is wider
+    than one routed expert, or when a projection is not a TrellisLinear (a
+    LoRA adapter wraps it), so the caller runs the shared expert on its own.
+    The block serves ``(x, indices, scores)`` like ``experts`` with
+    ``weighted_sum``, with the shared expert's output added. Raises ValueError
+    for a trellis shared expert on more than one code or other input signs
+    than the routed gate_up, which the oQh writer never produces.
     """
     gate, up, down = shared
     routed_gu, routed_dn = experts["gate_up_proj"], experts["down_proj"]
     hidden = routed_gu["tq_isign"].size * 32
     inter = routed_dn["tq_isign"].shape[-2] * routed_dn["tq_isign"].shape[-1] * 32
     if not all(isinstance(m, TrellisLinear) for m in shared):
-        raise ValueError(
-            "oQh trellis experts have a shared expert that is not trellis coded"
-        )
+        return None
     if gate["tq_words"].shape[0] != inter:
         return None
     if len({m.code for m in shared}) > 1 or not mx.array_equal(

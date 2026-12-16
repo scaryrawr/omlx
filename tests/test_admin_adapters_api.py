@@ -14,7 +14,6 @@ from omlx.lora_adapter import (
     BaseCandidate,
     BaseRef,
     IssueKind,
-    bind_adapter,
     parse_adapter,
 )
 from omlx.model_settings import ModelSettings
@@ -114,7 +113,7 @@ class Pool:
         self._entries[source.public_id] = Entry(
             source.public_id,
             str(base.path),
-            bind_adapter(source, BaseRef(base_id, base.path)),
+            AdapterBinding(source, BaseRef(base_id, base.path)),
         )
         self.adapter_issues = ()
 
@@ -150,7 +149,9 @@ def adapter(admin, tmp_path, write_lora_adapter):
     )
     base = pool.candidates[0]
     entry = Entry(
-        "tuned", str(base.path), bind_adapter(source, BaseRef(base.model_id, base.path))
+        "tuned",
+        str(base.path),
+        AdapterBinding(source, BaseRef(base.model_id, base.path)),
     )
     pool._entries[entry.model_id] = entry
     return entry

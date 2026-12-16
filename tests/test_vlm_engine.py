@@ -112,61 +112,49 @@ def _make_engine(**overrides):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["adapter", "base", "invalid"])
-async def test_start_attaches_lora_before_bonsai_restore(
-    tmp_path, monkeypatch, write_lora_adapter, case
+async def test_start_applies_an_adapter_entry_after_the_fp16_recast(
+    tmp_path, monkeypatch, write_lora_adapter
 ):
     from omlx import lora_adapter
-    from omlx.exceptions import UnsupportedAdapterError
+    from omlx.engine import vlm as vlm_engine
     from omlx.models import vlm
     from omlx.utils import model_loading
 
-    class RestoreReachedError(Exception):
+    class AppliedError(Exception):
         pass
 
-    source = lora_adapter.parse_adapter(write_lora_adapter(tmp_path / "adapter"))
-    binding = lora_adapter.bind_adapter(source, lora_adapter.BaseRef("base", tmp_path))
+    adapter = write_lora_adapter(tmp_path / "adapter")
+    binding = lora_adapter.AdapterBinding(
+        lora_adapter.parse_adapter(adapter), lora_adapter.BaseRef("base", tmp_path)
+    )
     model, processor = object(), object()
     calls = []
 
-    def load(*args, **kwargs):
-        calls.append("load")
-        return model, processor
-
-    def attach(loaded, adapter):
-        assert loaded is model and adapter is binding
-        calls.append("attach")
-        if case == "invalid":
-            raise UnsupportedAdapterError(
-                "unsupported test adapter", source.path, feature="test"
-            )
-        return 1
-
-    def restore(loaded):
+    def apply(loaded, path):
         assert loaded is model
-        calls.append("restore")
-        raise RestoreReachedError
+        calls.append(("apply", path))
+        raise AppliedError
 
     monkeypatch.setattr(
         model_loading, "maybe_apply_pre_load_patches", lambda *a, **kw: None
     )
-    monkeypatch.setattr(model_loading, "maybe_load_custom_quantization", load)
-    monkeypatch.setattr(lora_adapter, "attach_lora", attach)
-    monkeypatch.setattr(vlm, "restore_bonsai_quantized_modules", restore)
-    engine = _make_engine(
-        model_name=str(tmp_path), lora=None if case == "base" else binding
+    monkeypatch.setattr(
+        model_loading,
+        "maybe_load_custom_quantization",
+        lambda *a, **kw: (model, processor),
     )
-    if case == "invalid":
-        with pytest.raises(UnsupportedAdapterError, match="unsupported test adapter"):
-            await engine.start()
-        assert calls == ["load", "attach"]
-        assert engine._processor is None
-    else:
-        with pytest.raises(RestoreReachedError):
-            await engine.start()
-        assert calls == (
-            ["load", "restore"] if case == "base" else ["load", "attach", "restore"]
-        )
+    monkeypatch.setattr(vlm, "restore_bonsai_quantized_modules", lambda m: 0)
+    monkeypatch.setattr(
+        model_loading, "materialize_lazy_state", lambda m: calls.append("materialize")
+    )
+    monkeypatch.setattr(
+        model_loading, "apply_activation_fp16", lambda m, s: calls.append("fp16")
+    )
+    monkeypatch.setattr(vlm_engine, "apply_adapter", apply)
+    engine = _make_engine(model_name=str(tmp_path), lora=binding)
+    with pytest.raises(AppliedError):
+        await engine.start()
+    assert calls == ["materialize", "fp16", ("apply", adapter)]
 
 
 @pytest.mark.asyncio

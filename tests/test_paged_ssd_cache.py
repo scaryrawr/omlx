@@ -4730,38 +4730,25 @@ class TestNumericsSignature:
         )
         assert numerics_revision_for_model(nn.Linear(4, 4)) is None
 
-    def test_revision_tracks_attached_lora(self, tmp_path, write_lora_adapter):
-        from dataclasses import replace
-
+    def test_revision_tracks_the_applied_lora(self, tmp_path, write_lora_adapter):
         nn = pytest.importorskip("mlx.nn")
-        from omlx.lora_adapter import BaseRef, attach_lora, bind_adapter, parse_adapter
+        from omlx.lora_adapters import apply_adapter
 
-        source = parse_adapter(write_lora_adapter(tmp_path / "adapter"))
-        binding = bind_adapter(source, BaseRef("base", tmp_path))
-
-        def make_model():
+        def adapted(alpha):
+            adapter = write_lora_adapter(tmp_path / "adapter", alpha=alpha)
             model = nn.Module()
             layer = nn.Module()
             layer.mlp = nn.Module()
             layer.mlp.gate_proj = nn.Linear(8, 16, bias=False)
             model.layers = [layer]
-            return model
+            model._omlx_fp16_recast = True
+            apply_adapter(model, adapter)
+            return numerics_revision_for_model(model)
 
-        base = make_model()
-        assert numerics_revision_for_model(base) is None
-        base._omlx_fp16_recast = True
-        assert numerics_revision_for_model(base) == "fp16-recast"
-
-        attach_lora(base, binding)
-        assert (
-            numerics_revision_for_model(base) == f"fp16-recast,{binding.cache_revision}"
-        )
-
-        updated = make_model()
-        attach_lora(updated, replace(binding, cache_revision="lora-updated"))
-        assert numerics_revision_for_model(updated) == "lora-updated"
-        updated._omlx_fp16_recast = True
-        assert numerics_revision_for_model(updated) == "fp16-recast,lora-updated"
+        first = adapted(8.0)
+        assert first.startswith("fp16-recast,lora-")
+        # A retrained adapter in the same folder must not reuse the old KV.
+        assert adapted(9.0) not in (first, "fp16-recast")
 
     def test_sweep_drops_blocks_from_other_numerics(self, tmp_path: Path):
         mgr = self._make_manager(tmp_path, self.REVISION)

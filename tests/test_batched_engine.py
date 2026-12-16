@@ -26,57 +26,50 @@ from omlx.engine.base import BaseEngine, BaseNonStreamingEngine, GenerationOutpu
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("case", ["adapter", "base", "invalid"])
-async def test_start_attaches_lora_before_post_load(
-    tmp_path, monkeypatch, write_lora_adapter, case
+async def test_start_applies_an_adapter_entry_after_the_fp16_recast(
+    tmp_path, monkeypatch, write_lora_adapter
 ):
     from omlx import lora_adapter
-    from omlx.engine.batched import BatchedEngine
-    from omlx.exceptions import AdapterShapeError
+    from omlx.engine import batched
     from omlx.utils import model_loading
 
-    class PostLoadReachedError(Exception):
+    class AppliedError(Exception):
         pass
 
-    source = lora_adapter.parse_adapter(write_lora_adapter(tmp_path / "adapter"))
-    binding = lora_adapter.bind_adapter(source, lora_adapter.BaseRef("base", tmp_path))
+    adapter = write_lora_adapter(tmp_path / "adapter")
+    binding = lora_adapter.AdapterBinding(
+        lora_adapter.parse_adapter(adapter), lora_adapter.BaseRef("base", tmp_path)
+    )
     model, tokenizer = object(), object()
     calls = []
 
-    def load(*args, **kwargs):
-        calls.append("load")
-        return model, tokenizer
-
-    def attach(loaded, adapter):
-        assert loaded is model and adapter is binding
-        calls.append("attach")
-        if case == "invalid":
-            raise AdapterShapeError("invalid test adapter", source.path)
-        return 1
-
-    def post_load(loaded, settings):
+    def apply(loaded, path):
         assert loaded is model
-        calls.append("post_load")
-        raise PostLoadReachedError
+        calls.append(("apply", path))
+        raise AppliedError
 
     monkeypatch.setattr(
         model_loading, "maybe_apply_pre_load_patches", lambda *a, **kw: None
     )
-    monkeypatch.setattr(model_loading, "maybe_load_custom_quantization", load)
-    monkeypatch.setattr(lora_adapter, "attach_lora", attach)
-    monkeypatch.setattr(model_loading, "apply_post_load_transforms", post_load)
-    engine = BatchedEngine(str(tmp_path), lora=None if case == "base" else binding)
-    if case == "invalid":
-        with pytest.raises(AdapterShapeError, match="invalid test adapter"):
-            await engine.start()
-        assert calls == ["load", "attach"]
-        assert engine.tokenizer is None
-    else:
-        with pytest.raises(PostLoadReachedError):
-            await engine.start()
-        assert calls == (
-            ["load", "post_load"] if case == "base" else ["load", "attach", "post_load"]
-        )
+    monkeypatch.setattr(
+        model_loading,
+        "maybe_load_custom_quantization",
+        lambda *a, **kw: (model, tokenizer),
+    )
+    monkeypatch.setattr(
+        model_loading, "apply_post_load_transforms", lambda loaded, settings: loaded
+    )
+    monkeypatch.setattr(
+        model_loading, "materialize_lazy_state", lambda m: calls.append("materialize")
+    )
+    monkeypatch.setattr(
+        model_loading, "apply_activation_fp16", lambda m, s: calls.append("fp16")
+    )
+    monkeypatch.setattr(batched, "apply_adapter", apply)
+    engine = batched.BatchedEngine(str(tmp_path), lora=binding)
+    with pytest.raises(AppliedError):
+        await engine.start()
+    assert calls == ["materialize", "fp16", ("apply", adapter)]
 
 
 class FakeStreamingCore:

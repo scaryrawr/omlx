@@ -2492,18 +2492,6 @@ class VLMBatchedEngine(BaseEngine):
         model, processor = await loop.run_in_executor(
             get_mlx_executor(), _load_vlm_sync
         )
-        if self._lora is not None:
-            from ..lora_adapter import attach_lora
-
-            wrapped = await loop.run_in_executor(
-                get_mlx_executor(), attach_lora, model, self._lora
-            )
-            logger.info(
-                "Applied LoRA adapter %s to %s (%d modules)",
-                self._lora.source.public_id,
-                self._lora.base.model_id,
-                wrapped,
-            )
         self._vlm_model, self._processor = model, processor
         if self.model_type == "qwen4_moe":
             install_segment_chat(self._processor)
@@ -2644,8 +2632,12 @@ class VLMBatchedEngine(BaseEngine):
 
         # After the fp16 recast so the adapter takes the activation dtype, and
         # before the fusions and packers that replace the projections.
-        lora_path = getattr(self._model_settings, "lora_adapter", None)
-        if lora_path and self._lora is None:
+        lora_path = (
+            self._lora.source.path
+            if self._lora is not None
+            else getattr(self._model_settings, "lora_adapter", None)
+        )
+        if lora_path:
             wrapped = await loop.run_in_executor(
                 get_mlx_executor(), apply_adapter, self._vlm_model, lora_path
             )

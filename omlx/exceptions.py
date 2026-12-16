@@ -391,12 +391,6 @@ class UnsupportedAdapterError(AdapterError):
         self.feature = feature
 
 
-class AdapterShapeError(AdapterError):
-    """The adapter does not fit the loaded base model, or changed since discovery."""
-
-    pass
-
-
 # =============================================================================
 # API-related Exceptions
 # =============================================================================
