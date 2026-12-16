@@ -20,6 +20,7 @@ global.marked = {
     use: options => markdownOptions.push(options),
     parse: text => `<p>${text}</p>`,
 };
+global.OmlxMarkdownMath = require(path.join(web, 'static/js/markdown_math.js'));
 global.DOMPurify = { sanitize: html => html };
 const images = vm.runInThisContext(
     fs.readFileSync(path.join(web, 'static/js/chat-image-tools.js'), 'utf8') + '\nChatImageTools;'
