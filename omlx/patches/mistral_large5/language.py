@@ -282,8 +282,7 @@ class LanguageModel(nn.Module):
         """Run one sequential MTP draft step and project logits via shared lm_head."""
         if "mtp" not in self:
             raise RuntimeError("mtp_forward called without attached MTP module")
-        inputs_embeds = self.model.embed_tokens(input_ids)
-        out_h = self.mtp(inputs_embeds, h, cache=cache)
+        out_h = self.mtp(h, input_ids, self.model.embed_tokens, cache=cache)
         logits_src = (
             out_h[:, -logits_keep:, :]
             if logits_keep and out_h.shape[1] > logits_keep
@@ -291,6 +290,8 @@ class LanguageModel(nn.Module):
         )
         logits = self._project_logits(logits_src)
         return (logits, out_h) if return_hidden else logits
+
+    mtp_forward._omlx_lm_head_logits = True
 
     def rollback_speculative_cache(
         self,

@@ -3,6 +3,7 @@
 
 import json
 import tempfile
+from dataclasses import replace
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -53,6 +54,7 @@ from omlx.patches.mistral_large5.moe import (
 )
 from omlx.patches.mistral_large5.processing import parse_mistral5_tool_calls
 from omlx.patches.mistral_large5.vision import MistralLarge5PatchMerger
+from omlx.patches.mlx_lm_mtp import batch_generator as mtp_batch_generator
 from omlx.request import Request, SamplingParams
 from omlx.scheduler import Scheduler, SchedulerConfig
 from omlx.utils.model_loading import _has_mtp_heads, _is_mtp_compatible
@@ -268,8 +270,8 @@ def test_tiny_model_prefill_decode_equivalence_and_sparse_topk() -> None:
     mtp = model.language_model.mtp
     mtp_cache = mtp.make_cache()
     trunk_out = model.language_model(tokens[:, :4], return_hidden=True)
-    emb = model.language_model.model.embed_tokens(tokens[:, 1:5])
-    mtp_h = mtp(emb, trunk_out.hidden_states, cache=mtp_cache)
+    embed = model.language_model.model.embed_tokens
+    mtp_h = mtp(trunk_out.hidden_states, tokens[:, 1:5], embed, cache=mtp_cache)
     mx.eval(mtp_h)
     assert mtp_h.shape == (1, 4, cfg.text_config.hidden_size)
 
@@ -489,6 +491,25 @@ def test_mtp_verify_and_gdp_rollback_matches_clean_decode(accepted: int) -> None
     )
     assert mtp_logits.shape == (1, 1, cfg.text_config.vocab_size)
     assert mtp_h.shape == (1, 1, cfg.text_config.hidden_size)
+
+
+def test_mtp_drafts_through_the_coarse_lm_head() -> None:
+    mx.random.seed(5)
+    cfg = _tiny_config()
+    cfg.text_config = replace(cfg.text_config, hidden_size=128, vocab_size=1 << 16)
+    model = Model(cfg)
+    lm = model.language_model
+    lm.attach_mtp()
+    lm.configure_mtp(True, depth=3, depth_fixed=True)
+    nn.quantize(lm, group_size=64, bits=8, class_predicate=lambda p, _: p == "lm_head")
+    head = mtp_batch_generator._coarse_draft_head(model)
+
+    h = mx.random.normal((1, 1, 128))
+    tokens = mx.array([[7]], dtype=mx.int32)
+    logits, want = lm.mtp_forward(h, tokens, lm.make_mtp_cache(), return_hidden=True)
+    source, chain = head.hidden(h, tokens, lm.make_mtp_cache())
+    assert mx.allclose(chain, want).item()
+    assert head.greedy_token(source).item() == mx.argmax(logits[0, -1]).item()
 
 
 def test_mtp_compatibility_registration() -> None:

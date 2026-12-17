@@ -2231,7 +2231,7 @@ def _quantize_mtp_fc(mtp) -> None:
 
 
 def _coarse_draft_head(model) -> _CoarseDraftHead | None:
-    """The coarse chain head for Qwen3.5/Qwen4 MTP.
+    """The coarse chain head for MTP heads whose logits are ``lm_head(mtp(...))``.
 
     The first call per head builds the 3-bit coarse copy and stores the MTP
     ``fc`` at 4 bits.
