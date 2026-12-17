@@ -36,6 +36,7 @@ from ..utils.model_loading import (
     ensure_model_code_trusted,
     normalize_encoder_quantization_config,
 )
+from ..utils.video import _decode_video_frames
 from .base_model import (
     ENCODER_BATCH_TOKEN_BUDGET,
     last_token_pool,
@@ -140,6 +141,8 @@ class _ChatTemplateEmbeddingInputs:
                 # as-is and only loads str/Path values itself.
                 waveform = load_audio(io.BytesIO(item["audio"]), sr=self._sampling_rate)
                 media.append({"type": "audio", "audio": waveform})
+            if item.get("video"):
+                media.append({"type": "video", "video": item["video"]})
             content = media + text if family.media_before_text else text + media
             messages = [{"role": "user", "content": content}]
             if family.system_instruction:
@@ -154,6 +157,7 @@ class _ChatTemplateEmbeddingInputs:
                 )
             conversations.append(messages)
         has_audio = any(item.get("audio") for item in inputs)
+        has_video = any(item.get("video") for item in inputs)
         batch = self._processor.apply_chat_template(
             conversations,
             tokenize=True,
@@ -166,6 +170,7 @@ class _ChatTemplateEmbeddingInputs:
                 if has_audio and self._audio_kwargs
                 else {}
             ),
+            **({"videos_kwargs": {"do_sample_frames": False}} if has_video else {}),
         )
         # Truncation can cut media placeholders, so reject long inputs instead.
         length = batch["input_ids"].shape[1]
@@ -260,6 +265,7 @@ class MLXEmbeddingModel:
         self._pooling_config: dict[str, Any] | None = None
         self._media_processor = None
         self._supports_audio = False
+        self._video_processor = None
 
     # (hidden_size, num_hidden_layers) of Qwen3-Embedding-0.6B and -8B.
     _FP16_PROMOTE_SHAPES = {(1024, 28), (4096, 36)}
@@ -610,6 +616,8 @@ class MLXEmbeddingModel:
             self._media_processor = _ChatTemplateEmbeddingInputs(
                 processor, family, self.audio_max_seconds
             )
+        if model_type == "embedding_gemma2":
+            self._video_processor = processor.video_processor
         self._supports_audio = getattr(model, "audio_tower", None) is not None
         # Encoder checkpoints keep every position inside their learned table
         # (RoBERTa counts positions from pad_token_id + 1). Absolute position
@@ -1090,9 +1098,23 @@ class MLXEmbeddingModel:
                     audio_ref,
                     field="items[].audio",
                 )
+            video_ref = item.get("video")
+            if isinstance(video_ref, str):
+                if self._video_processor is None:
+                    raise ValueError(
+                        f"Embedding model '{self.model_name}' does not support "
+                        "video inputs"
+                    )
+                item["video"] = _decode_video_frames(
+                    video_ref,
+                    self._video_processor.max_frames,
+                    field="items[].video",
+                    fps=self._video_processor.fps,
+                )
         input_texts = [item["text"] for item in normalized_inputs if "text" in item]
         has_image_inputs = any("image" in item for item in normalized_inputs)
         has_audio_inputs = any("audio" in item for item in normalized_inputs)
+        has_video_inputs = any("video" in item for item in normalized_inputs)
         if has_audio_inputs and not self._supports_audio:
             hint = (
                 " (enable embedding_audio_enabled in its model settings)"
@@ -1107,7 +1129,10 @@ class MLXEmbeddingModel:
         processor = self.processor
         media_processor = self._media_processor
         if media_processor is not None and (
-            has_image_inputs or has_audio_inputs or media_processor.family.template_text
+            has_image_inputs
+            or has_audio_inputs
+            or has_video_inputs
+            or media_processor.family.template_text
         ):
             processor = media_processor
         uses_custom_embedding_inputs = self._uses_custom_embedding_inputs(processor)

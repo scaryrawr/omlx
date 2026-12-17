@@ -746,10 +746,6 @@ def test_streamed_bolt_calibration_matches_resident(
         calib_dataset=oq._OQE_CALIB_DATASET,
         num_samples=2,
         seq_length=64,
-        measure_sensitivity=True,
-        sensitivity_oq_level=4,
-        sensitivity_num_samples=2,
-        sensitivity_seq_length=64,
     )
     assert streamed.keys() == resident.keys()
     for key, expected in resident.items():
@@ -758,7 +754,11 @@ def test_streamed_bolt_calibration_matches_resident(
     reference = oq._measure_sensitivity_from_model(
         model, object(), config, 4, num_samples=2, seq_length=64
     )
-    assert metadata["sensitivity_map"] == pytest.approx(reference, abs=1e-6)
+    monkeypatch.setattr(oq, "load_mlx_lm_tokenizer", lambda *a, **kw: object())
+    measured = oq._measure_sensitivity_streaming(
+        tmp_path, config, 4, num_samples=2, seq_length=64
+    )
+    assert measured == pytest.approx(reference, abs=1e-6)
     assert metadata["requires_expert_counts"]
     plan = oq._oqe_calibration_batch_plan(config, requested_samples=32, seq_length=64)
     assert plan["top_k"] == (1 if null_overrides else 2)

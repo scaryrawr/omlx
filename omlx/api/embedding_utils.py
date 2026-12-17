@@ -202,6 +202,7 @@ def _item_from_content_parts(parts: list[Any]) -> dict[str, str]:
     texts: list[str] = []
     image: str | None = None
     audio: str | None = None
+    video: str | None = None
 
     for part in parts:
         # A string here would be a batch entry; fusing it would return one vector.
@@ -233,6 +234,12 @@ def _item_from_content_parts(parts: list[Any]) -> dict[str, str]:
                     "Embedding input supports at most one audio per item"
                 )
             audio = _input_audio_part_to_data_uri(part)
+        elif part_type in ("video", "video_url", "input_video"):
+            if video is not None:
+                raise InvalidRequestError(
+                    "Embedding input supports at most one video per item"
+                )
+            video = _content_part_url(part, part_type)
         else:
             raise InvalidRequestError(
                 f"Unsupported embedding content part type: {part_type!r}"
@@ -246,9 +253,11 @@ def _item_from_content_parts(parts: list[Any]) -> dict[str, str]:
         item["image"] = image
     if audio is not None:
         item["audio"] = audio
+    if video is not None:
+        item["video"] = video
     if not item:
         raise InvalidRequestError(
-            "Embedding content parts contain no text, image, or audio"
+            "Embedding content parts contain no text, image, audio, or video"
         )
     return item
 
@@ -278,6 +287,7 @@ def normalize_embedding_items(
         text = payload.get("text")
         image = payload.get("image")
         audio = payload.get("audio")
+        video = payload.get("video")
 
         normalized_item: dict[str, str] = {}
         if text is not None:
@@ -286,6 +296,8 @@ def normalize_embedding_items(
             normalized_item["image"] = image
         if audio is not None:
             normalized_item["audio"] = audio
+        if video is not None:
+            normalized_item["video"] = video
 
         normalized.append(normalized_item)
 
