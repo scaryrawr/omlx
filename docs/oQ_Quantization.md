@@ -170,6 +170,7 @@ Some models have their own rules:
 - **DeepSeek V4:** float16 output is not supported.
 - **Muse Spark Open:** uses mlx-lm's layout and keeps the LM head in BF16. NVFP4 experts stay as they are at oQ4 and above.
 - **Inkling 2 with a DSpark drafter:** the drafter is always kept.
+- **Mistral 5 Nano (NemoChonk):** the Mistral checkpoint has no `config.json`, so convert it first with `python -m omlx.patches.mistral_large5.convert --src <checkpoint> --dst <folder>` and quantize that folder. Its MXFP4 routed experts stay as they are at oQ4. Lower levels requantize them, and oQ5 and above are rejected.
 
 ## Benchmarks
 

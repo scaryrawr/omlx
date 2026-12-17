@@ -355,6 +355,21 @@ class _SafetensorsReader:
             return mx.array(arr, dtype=mx.uint8)
         raise ValueError(f"Unsupported safetensors dtype {dtype!r} for {key}")
 
+    def read_scale(self, weight_key: str) -> mx.array | None:
+        """Return the MXFP8 block scale stored next to a BF16 weight, if any."""
+        key = weight_key.removesuffix(".weight") + ".qscale_weight"
+        return self.read_mlx(key) if key in self.weight_map else None
+
+    def read_fused(self, keys: list[str]) -> tuple[mx.array, mx.array | None]:
+        """Concatenate projections along the output axis, with their scales."""
+        weight = mx.concatenate([self.read_mlx(k) for k in keys], axis=0)
+        scales = [self.read_scale(k) for k in keys]
+        if all(s is None for s in scales):
+            return weight, None
+        if any(s is None for s in scales):
+            raise ValueError(f"MXFP8 scales cover only part of the fused {keys}")
+        return weight, mx.concatenate(scales, axis=0)
+
 
 def _map_subname(rest: str) -> str:
     conn = _CONNECTION_RE.match(rest)
@@ -427,42 +442,62 @@ _TRUNK_QUANT_SUFFIXES = (
     ".mlp.routed_expert_down_proj.weight",
     ".mlp.routed_expert_up_proj.weight",
 )
-_TRUNK_AFFINE_GROUP = 64
+_AFFINE8_SPEC: dict[str, Any] = {"group_size": 64, "bits": 8, "mode": "affine"}
+_MXFP8_SPEC: dict[str, Any] = {"group_size": 32, "bits": 8, "mode": "mxfp8"}
+TRUNK_FORMATS = ("mxfp8", "affine8", "bf16")
+
+
+def _source_mxfp8(weight: mx.array, scale: mx.array) -> tuple[mx.array, mx.array]:
+    """Round a BF16 weight onto its checkpoint MXFP8 block scales, as vLLM loads it."""
+    bits = scale.view(mx.uint32)
+    if not mx.all((bits & 0x807FFFFF) == 0).item():
+        raise ValueError("MXFP8 block scales must be positive powers of two")
+    rows, blocks = scale.shape
+    values = weight.astype(mx.float32).reshape(rows, blocks, -1) / scale[..., None]
+    values = mx.clip(values, -448.0, 448.0).reshape(weight.shape)
+    return mx.to_fp8(values).view(mx.uint32), ((bits >> 23) & 0xFF).astype(mx.uint8)
 
 
 def _emit_tensor(
     out: dict[str, mx.array],
+    quant_specs: dict[str, dict[str, Any]],
     dst_key: str,
     arr: mx.array,
-    trunk_bits: int,
+    trunk: str,
+    scale: mx.array | None = None,
 ) -> None:
-    """Store a weight tensor, optionally quantizing large trunk projections to affine 8-bit."""
-    if (
-        trunk_bits == 8
-        and arr.ndim == 2
-        and arr.shape[-1] % _TRUNK_AFFINE_GROUP == 0
-        and dst_key.endswith(_TRUNK_QUANT_SUFFIXES)
-    ):
-        stem = dst_key.removesuffix(".weight")
-        w, s, b = mx.quantize(
-            arr, group_size=_TRUNK_AFFINE_GROUP, bits=8, mode="affine"
-        )
-        out[f"{stem}.weight"] = w
-        out[f"{stem}.scales"] = s
-        out[f"{stem}.biases"] = b
+    """Store a weight, quantizing large trunk projections in the chosen format.
+
+    ``mxfp8`` keeps the checkpoint's own MXFP8 scales where it ships them and
+    uses affine 8-bit for the large projections it leaves in BF16. Each
+    quantized module's spec lands in ``quant_specs`` for config.json.
+    """
+    if trunk == "bf16" or arr.ndim != 2 or not dst_key.endswith(_TRUNK_QUANT_SUFFIXES):
+        out[dst_key] = arr
         return
-    out[dst_key] = arr
+    stem = dst_key.removesuffix(".weight")
+    if trunk == "mxfp8" and scale is not None:
+        out[f"{stem}.weight"], out[f"{stem}.scales"] = _source_mxfp8(arr, scale)
+        quant_specs[stem] = dict(_MXFP8_SPEC)
+        return
+    w, s, b = mx.quantize(arr, **_AFFINE8_SPEC)
+    out[f"{stem}.weight"] = w
+    out[f"{stem}.scales"] = s
+    out[f"{stem}.biases"] = b
+    quant_specs[stem] = dict(_AFFINE8_SPEC)
 
 
 def convert_checkpoint(
     src: Path,
     dst: Path,
     include_mtp: bool = True,
-    trunk_bits: int = 8,
+    trunk: str = "mxfp8",
 ) -> None:
     """Stream-convert a consolidated Mistral Large 5 checkpoint into MLX format."""
-    if trunk_bits not in (8, 16):
-        raise ValueError(f"Unsupported trunk_bits={trunk_bits}; expected 8 or 16")
+    if trunk not in TRUNK_FORMATS:
+        raise ValueError(
+            f"Unsupported trunk={trunk!r}; expected one of {TRUNK_FORMATS}"
+        )
     t0 = time.time()
     dst.mkdir(parents=True, exist_ok=True)
     params = json.loads((src / "params.json").read_text(encoding="utf-8"))
@@ -473,7 +508,7 @@ def convert_checkpoint(
 
     print(
         f"Converting Mistral Large 5 ({len(specs)} blocks, {num_experts} experts, "
-        f"trunk_bits={trunk_bits}) from {src} -> {dst}"
+        f"trunk={trunk}) from {src} -> {dst}"
     )
 
     reader = _SafetensorsReader(src)
@@ -482,6 +517,7 @@ def convert_checkpoint(
     try:
         all_keys = set(reader.keys())
         consumed: set[str] = set()
+        quant_specs: dict[str, dict[str, Any]] = {}
 
         # Group keys by logical destination block so fused projections & stacked experts
         # are emitted cleanly with minimal peak RAM.
@@ -571,7 +607,9 @@ def convert_checkpoint(
             arr = reader.read_mlx(src_key)
             if dst_key.endswith("_logit"):
                 arr = arr.astype(mx.float32)
-            _emit_tensor(top_out, dst_key, arr, trunk_bits)
+            _emit_tensor(
+                top_out, quant_specs, dst_key, arr, trunk, reader.read_scale(src_key)
+            )
             consumed.add(src_key)
         writer.add(top_out)
         del top_out
@@ -642,21 +680,24 @@ def convert_checkpoint(
 
             if spec.is_linear_attention:
                 # Fuse wq, wk, wv, wo_gate -> wqkv_gate
-                wqkv_parts = []
-                for name in (
-                    "attention.wq.weight",
-                    "attention.wk.weight",
-                    "attention.wv.weight",
-                    "attention.wo_gate.weight",
-                ):
-                    src_k = bmap.pop(name)
-                    wqkv_parts.append(reader.read_mlx(src_k))
-                    consumed.add(src_k)
+                names = [
+                    bmap.pop(name)
+                    for name in (
+                        "attention.wq.weight",
+                        "attention.wk.weight",
+                        "attention.wv.weight",
+                        "attention.wo_gate.weight",
+                    )
+                ]
+                consumed.update(names)
+                weight, scale = reader.read_fused(names)
                 _emit_tensor(
                     out,
+                    quant_specs,
                     f"{prefix}.self_attn.wqkv_gate.weight",
-                    mx.concatenate(wqkv_parts, axis=0),
-                    trunk_bits,
+                    weight,
+                    trunk,
+                    scale,
                 )
 
                 # Fuse w_decay, w_beta -> w_decay_beta
@@ -684,20 +725,23 @@ def convert_checkpoint(
                 )
             else:
                 # Sparse MQA: fuse wq, wk, wv -> qkv_proj
-                qkv_parts = []
-                for name in (
-                    "attention.wq.weight",
-                    "attention.wk.weight",
-                    "attention.wv.weight",
-                ):
-                    src_k = bmap.pop(name)
-                    qkv_parts.append(reader.read_mlx(src_k))
-                    consumed.add(src_k)
+                names = [
+                    bmap.pop(name)
+                    for name in (
+                        "attention.wq.weight",
+                        "attention.wk.weight",
+                        "attention.wv.weight",
+                    )
+                ]
+                consumed.update(names)
+                weight, scale = reader.read_fused(names)
                 _emit_tensor(
                     out,
+                    quant_specs,
                     f"{prefix}.self_attn.qkv_proj.weight",
-                    mx.concatenate(qkv_parts, axis=0),
-                    trunk_bits,
+                    weight,
+                    trunk,
+                    scale,
                 )
 
             # Remaining non-expert block tensors
@@ -706,7 +750,14 @@ def convert_checkpoint(
                 arr = reader.read_mlx(src_k)
                 if mapped.endswith(("_logit", "A_log", "dt_bias", "router_biases")):
                     arr = arr.astype(mx.float32)
-                _emit_tensor(out, f"{prefix}.{mapped}", arr, trunk_bits)
+                _emit_tensor(
+                    out,
+                    quant_specs,
+                    f"{prefix}.{mapped}",
+                    arr,
+                    trunk,
+                    reader.read_scale(src_k),
+                )
                 consumed.add(src_k)
 
             writer.add(out)
@@ -741,27 +792,37 @@ def convert_checkpoint(
                 prefix = f"language_model.mtp.layers.{layer_idx}"
                 mmap = mtp_keys[layer_idx]
                 out = {}
-                qkv_parts = []
-                for name in (
-                    "attention.wq.weight",
-                    "attention.wk.weight",
-                    "attention.wv.weight",
-                ):
-                    src_k = mmap.pop(name)
-                    qkv_parts.append(reader.read_mlx(src_k))
-                    consumed.add(src_k)
+                names = [
+                    mmap.pop(name)
+                    for name in (
+                        "attention.wq.weight",
+                        "attention.wk.weight",
+                        "attention.wv.weight",
+                    )
+                ]
+                consumed.update(names)
+                weight, scale = reader.read_fused(names)
                 _emit_tensor(
                     out,
+                    quant_specs,
                     f"{prefix}.self_attn.qkv_proj.weight",
-                    mx.concatenate(qkv_parts, axis=0),
-                    trunk_bits,
+                    weight,
+                    trunk,
+                    scale,
                 )
                 for rest, src_k in sorted(mmap.items()):
                     mapped = _map_subname(rest)
                     arr = reader.read_mlx(src_k)
                     if mapped.endswith(("router_biases",)):
                         arr = arr.astype(mx.float32)
-                    _emit_tensor(out, f"{prefix}.{mapped}", arr, trunk_bits)
+                    _emit_tensor(
+                        out,
+                        quant_specs,
+                        f"{prefix}.{mapped}",
+                        arr,
+                        trunk,
+                        reader.read_scale(src_k),
+                    )
                     consumed.add(src_k)
                 writer.add(out)
                 del out
@@ -804,6 +865,7 @@ def convert_checkpoint(
         reader.close()
 
     # 5. Config, tokenizer, and processor files
+    config.quantization = {**config.quantization, **quant_specs}
     (dst / "config.json").write_text(
         json.dumps(config.to_dict(), indent=2) + "\n", encoding="utf-8"
     )
@@ -837,18 +899,21 @@ def main() -> None:
         help="Omit MTP draft head weights from converted checkpoint",
     )
     parser.add_argument(
-        "--trunk-bits",
-        type=int,
-        choices=(8, 16),
-        default=8,
-        help="Bit width for large trunk/MTP projections (8=affine8 group64, 16=bf16)",
+        "--trunk",
+        choices=TRUNK_FORMATS,
+        default="mxfp8",
+        help=(
+            "Format of the large trunk and MTP projections: mxfp8 keeps the "
+            "checkpoint's MXFP8 scales and stores the rest as affine 8-bit, "
+            "affine8 requantizes all of them, bf16 keeps the master weights"
+        ),
     )
     args = parser.parse_args()
     convert_checkpoint(
         args.src,
         args.dst,
         include_mtp=not args.no_mtp,
-        trunk_bits=args.trunk_bits,
+        trunk=args.trunk,
     )
 
 

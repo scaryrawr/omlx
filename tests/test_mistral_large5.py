@@ -1,15 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for Mistral Large 5 (NemoChonk) architecture and oMLX integration."""
 
+import json
 import tempfile
 
 import mlx.core as mx
 import mlx.nn as nn
+import numpy as np
 import pytest
 from jinja2 import Template
 from mlx.utils import tree_flatten
 from mlx_lm.models.cache import ArraysCache, CacheList, KVCache
+from tokenizers import Tokenizer, models, pre_tokenizers
+from transformers import PreTrainedTokenizerFast
 
+from omlx import oq
 from omlx.adapter.output_parser import detect_output_parser
 from omlx.api.utils import (
     cache_reasoning_output,
@@ -18,6 +23,7 @@ from omlx.api.utils import (
 )
 from omlx.model_discovery import VLM_MODEL_TYPES, VLM_NATIVE_TEXT_MODEL_TYPES
 from omlx.models.vlm import VLMModelAdapter
+from omlx.patches.mistral_large5 import loading
 from omlx.patches.mistral_large5 import sparse_mqa as mistral5_sparse_mqa
 from omlx.patches.mistral_large5.config import (
     ModelConfig,
@@ -39,10 +45,7 @@ from omlx.patches.mistral_large5.kernels import (
     wide_read_rms_norm,
     wide_write,
 )
-from omlx.patches.mistral_large5.loading import (
-    _infer_quant_specs,
-    _quantize_model_for_weights,
-)
+from omlx.patches.mistral_large5.loading import _quantize_model_for_weights
 from omlx.patches.mistral_large5.model import Model
 from omlx.patches.mistral_large5.moe import (
     WideResidualConnection,
@@ -402,16 +405,19 @@ def test_mixed_affine8_and_mxfp4_quantization_roundtrip() -> None:
     cfg = _tiny_config(with_vision=False)
     model = Model(cfg)
     raw_weights = dict(tree_flatten(model.parameters()))
+    affine8 = {"group_size": 64, "bits": 8, "mode": "affine"}
+    quantization: dict = {"group_size": 32, "bits": 4, "mode": "mxfp4"}
     quant_weights: dict[str, mx.array] = {}
     for k, v in raw_weights.items():
         if k.endswith(
             ("embed_tokens.weight", "lm_head.weight", ".self_attn.wqkv_gate.weight")
         ):
             stem = k.removesuffix(".weight")
-            w, s, b = mx.quantize(v, group_size=64, bits=8, mode="affine")
+            w, s, b = mx.quantize(v, **affine8)
             quant_weights[f"{stem}.weight"] = w
             quant_weights[f"{stem}.scales"] = s
             quant_weights[f"{stem}.biases"] = b
+            quantization[stem] = affine8
         elif ".switch_mlp." in k and k.endswith(".weight"):
             stem = k.removesuffix(".weight")
             w, s = mx.quantize(v, group_size=32, bits=4, mode="mxfp4")
@@ -419,28 +425,17 @@ def test_mixed_affine8_and_mxfp4_quantization_roundtrip() -> None:
             quant_weights[f"{stem}.scales"] = s
         else:
             quant_weights[k] = v
-
-    specs = _infer_quant_specs(quant_weights)
-    assert specs["language_model.model.embed_tokens"] == {
-        "group_size": 64,
-        "bits": 8,
-        "mode": "affine",
-    }
-    assert specs["language_model.lm_head"] == {
-        "group_size": 64,
-        "bits": 8,
-        "mode": "affine",
-    }
-    assert any(
-        ".switch_mlp." in k and v == {"group_size": 32, "bits": 4, "mode": "mxfp4"}
-        for k, v in specs.items()
-    )
+    cfg.quantization = quantization
 
     reloaded = Model(cfg)
     _quantize_model_for_weights(reloaded, quant_weights, cfg)
     reloaded.load_weights(list(quant_weights.items()), strict=True)
-    assert isinstance(reloaded.language_model.model.embed_tokens, nn.QuantizedEmbedding)
+    embed = reloaded.language_model.model.embed_tokens
+    assert isinstance(embed, nn.QuantizedEmbedding)
+    assert (embed.bits, embed.group_size, embed.mode) == (8, 64, "affine")
     assert isinstance(reloaded.language_model.lm_head, nn.QuantizedLinear)
+    experts = reloaded.language_model.layers[-1].mlp.switch_mlp.w1
+    assert (experts.bits, experts.group_size, experts.mode) == (4, 32, "mxfp4")
 
     ids = mx.array([[1, 2, 3, 4]], dtype=mx.int32)
     out = reloaded(ids)
@@ -745,3 +740,128 @@ def test_scheduler_hot_cache_only_prefix_hit_mistral_large5() -> None:
         while not r2.is_finished():
             sched.step()
         assert r2.cached_tokens == 2099
+
+
+_AFFINE8 = {"group_size": 64, "bits": 8, "mode": "affine"}
+_MXFP8 = {"group_size": 32, "bits": 8, "mode": "mxfp8"}
+_MXFP8_TRUNK = (
+    "qkv_proj.weight",
+    "shared_experts.w1.weight",
+    "shared_experts.w2.weight",
+)
+_AFFINE8_TRUNK = (
+    "embed_tokens.weight",
+    "lm_head.weight",
+    "wqkv_gate.weight",
+    "eagle_linear.weight",
+)
+
+
+def _write_conversion(path):
+    """A converter-layout checkpoint: MXFP4 experts, MXFP8 and affine 8-bit trunk."""
+    cfg = _tiny_config(with_vision=True)
+    cfg.text_config.moe_latent_size = 64
+    mx.random.seed(0)
+    model = Model(cfg)
+    model.language_model.attach_mtp()
+    quantization = {"group_size": 32, "bits": 4, "mode": "mxfp4"}
+    weights = {}
+    for key, value in tree_flatten(model.parameters()):
+        stem = key.removesuffix(".weight")
+        if ".switch_mlp." in key:
+            weights[key], weights[f"{stem}.scales"] = mx.quantize(
+                value, group_size=32, bits=4, mode="mxfp4"
+            )
+        elif key.endswith(_MXFP8_TRUNK):
+            weights[key], weights[f"{stem}.scales"] = mx.quantize(value, **_MXFP8)
+            quantization[stem] = _MXFP8
+        elif key.endswith(_AFFINE8_TRUNK):
+            weight, scales, biases = mx.quantize(value, **_AFFINE8)
+            weights.update(
+                {key: weight, f"{stem}.scales": scales, f"{stem}.biases": biases}
+            )
+            quantization[stem] = _AFFINE8
+        else:
+            weights[key] = value
+    cfg.quantization = quantization
+    path.mkdir()
+    mx.save_safetensors(str(path / "model.safetensors"), weights, {"format": "mlx"})
+    (path / "config.json").write_text(json.dumps(cfg.to_dict()))
+    vocabulary = ["<pad>", "<s>", "</s>"] + [f"t{i}" for i in range(3, 128)]
+    backend = Tokenizer(
+        models.WordLevel(dict(zip(vocabulary, range(128))), unk_token="<pad>")
+    )
+    backend.pre_tokenizer = pre_tokenizers.Whitespace()
+    PreTrainedTokenizerFast(
+        tokenizer_object=backend, bos_token="<s>", eos_token="</s>", pad_token="<pad>"
+    ).save_pretrained(path)
+    return path
+
+
+def _mean_kl(reference, built, tokens):
+    total = 0.0
+    for row in tokens:
+        p = reference(row[None]).logits[0].astype(mx.float32)
+        q = built(row[None]).logits[0].astype(mx.float32)
+        log_p = p - mx.logsumexp(p, -1, keepdims=True)
+        log_q = q - mx.logsumexp(q, -1, keepdims=True)
+        total += (mx.exp(log_p) * (log_p - log_q)).sum(-1).mean().item()
+    return total / len(tokens)
+
+
+def test_oq_builds_from_conversion_keep_experts_and_order_by_level(
+    tmp_path, monkeypatch
+) -> None:
+    source = _write_conversion(tmp_path / "source")
+    source_config = json.loads((source / "config.json").read_text())
+    assert oq.validate_quantizable(source_config)
+    tokens = mx.array(np.random.default_rng(1).integers(3, 128, (4, 48)))
+    monkeypatch.setattr(oq, "_load_calibration_data", lambda *a, **k: tokens)
+    with pytest.raises(ValueError, match="4-bit experts"):
+        oq.quantize_oq_streaming(str(source), str(tmp_path / "oq5"), 5)
+
+    reference, _ = loading.load(source, load_mtp=True)
+    source_tensors = mx.load(str(source / "model.safetensors"))
+    experts = "language_model.model.layers.2.mlp.switch_mlp.w1"
+    kl = {}
+    for level in (2, 4):
+        output = tmp_path / f"oq{level}e"
+        oq.quantize_oq_streaming(
+            str(source),
+            str(output),
+            level,
+            enhanced=True,
+            preserve_mtp=True,
+            imatrix_num_samples=len(tokens),
+            imatrix_seq_length=tokens.shape[1],
+        )
+        config = json.loads((output / "config.json").read_text())
+        assert not oq.validate_quantizable(config)
+        tensors = {}
+        for shard in output.glob("*.safetensors"):
+            tensors.update(mx.load(str(shard)))
+        estimate = oq.estimate_bpw_and_size(str(source), level, preserve_mtp=True)
+        written = sum(value.nbytes for value in tensors.values())
+        assert estimate["output_size_bytes"] == pytest.approx(written, rel=1e-3)
+        built, _ = loading.load(output, load_mtp=True)
+        assert built.language_model.get_mtp_module() is not None
+        kl[level] = _mean_kl(reference, built, tokens)
+        report = json.loads((output / "oq_imatrix_report.json").read_text())
+        assert report["missing"] == []
+        for key in ("vision_tower.ln_pre.weight", "multi_modal_projector.norm.weight"):
+            assert mx.array_equal(tensors[key], source_tensors[key]).item()
+        if level == 4:
+            assert config["quantization"][experts] == {
+                "bits": 4,
+                "group_size": 32,
+                "mode": "mxfp4",
+            }
+            for part in ("weight", "scales"):
+                key = f"{experts}.{part}"
+                assert mx.array_equal(tensors[key], source_tensors[key]).item()
+            assert report["refine"]["reason"] == "no affine routed experts"
+        else:
+            assert experts in report["applied"]
+            assert f"{experts}.biases" in tensors
+            assert report["refine"]["status"] == "done"
+    assert 0 < kl[4] < kl[2] < 1.0, kl

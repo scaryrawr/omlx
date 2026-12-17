@@ -37,6 +37,7 @@ def register_virtual_tensors(index, config) -> int:
     """
     from .inkling2.oq_virtual import register as register_inkling2_experts
     from .mimo_v2.virtual_qkv import register as register_mimo_v2_qkv
+    from .mistral_large5.oq import register as register_mistral_large5_packed
     from .mlx_vlm_minimax_m3_compat.virtual_nvfp4 import (
         register as register_minimax_nvfp4,
     )
@@ -54,5 +55,6 @@ def register_virtual_tensors(index, config) -> int:
         + register_qwen4_exp_ple(index, config)
         + register_minimax_nvfp4(index, config)
         + register_inkling2_experts(index, config)
+        + register_mistral_large5_packed(index, config)
         + register_source_tensors(index, config)
     )

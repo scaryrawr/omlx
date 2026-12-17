@@ -53,6 +53,7 @@ try:
     from omlx.patches.inkling2 import apply_inkling2_patch
     from omlx.patches.inkling2 import oq_layout as inkling2_layout
     from omlx.patches.inkling2.dspark import bundled_inkling2_dspark_path
+    from omlx.patches.mistral_large5 import oq as mistral_large5_oq
     from omlx.patches.mlx_vlm_minimax_m3_compat import virtual_nvfp4 as minimax_nvfp4
     from omlx.utils.model_loading import _nextn_weight_prefixes_from_config
 
@@ -478,6 +479,8 @@ def _calibration_model_settings(
 
 def _uses_quantized_source_sensitivity(config: dict) -> bool:
     """Return whether source sensitivity must perturb quantized modules."""
+    if mistral_large5_oq.is_conversion(config):
+        return True
     quantization_config = config.get("quantization_config") or {}
     if not isinstance(quantization_config, dict):
         return False
@@ -4505,6 +4508,8 @@ def validate_quantizable(config: dict) -> bool:
     """
     if config.get("model_type") == "deepseek_v41" and "omlx_deepseek_v41" in config:
         return False
+    if mistral_large5_oq.is_conversion(config):
+        return True
     if "quantization" in config:
         return False
     if is_nemotron_modelopt_source(config):
@@ -4632,6 +4637,7 @@ def estimate_bpw_and_size(
         raise ValueError(f"Invalid dtype {dtype!r}. Must be one of {OQ_DTYPES}")
     _validate_oq_dtype_for_model(config, dtype)
     ernie5_5_oq.check_level(config, oq_level)
+    mistral_large5_oq.check_level(config, oq_level)
     engram_plan = resolve_engram_precision(
         source, config, engram_precision, preserve_ngram_table
     )
@@ -5502,6 +5508,8 @@ def _build_model_sanitizer(
         return Model(ModelConfig.from_dict(config)).sanitize
     if config.get("model_type") == "ernie5_5_moe":
         return ernie5_5_oq.sanitizer(config)
+    if mistral_large5_oq.is_conversion(config):
+        return mistral_large5_oq.sanitizer
     architectures = config.get("architectures", [])
     # Detect VLMs by the canonical vision-subconfig predicate (used everywhere
     # else in oq.py), not just the ForConditionalGeneration arch name. OCR VLMs
@@ -8204,6 +8212,7 @@ def quantize_oq_streaming(
         text_only = True
     _validate_oq_dtype_for_model(config, dtype)
     ernie5_5_oq.check_level(config, oq_level)
+    mistral_large5_oq.check_level(config, oq_level)
     if decision_kind(source, config) == "d3":
         if text_only:
             raise ValueError(
@@ -13288,6 +13297,14 @@ def _refine_oqe_output(
             quantization,
             progress=progress,
         )
+    if mistral_large5_oq.is_conversion(config):
+        return mistral_large5_oq.refine_experts(
+            source,
+            output,
+            weight_map,
+            quantization,
+            progress=progress,
+        )
     writer = _OQRefineWriter(output, weight_map, quantization)
     stats = {
         "tensors": 0,
@@ -13587,6 +13604,16 @@ def _collect_imatrix(
         )
     if config.get("model_type") == "ernie5_5_moe":
         return ernie5_5_oq.collect_checkpoint_imatrix(
+            model_path,
+            calib_dataset=calib_dataset,
+            num_samples=num_samples,
+            seq_length=seq_length,
+            progress_callback=progress_callback,
+            progress_start=progress_start,
+            progress_end=progress_end,
+        )
+    if mistral_large5_oq.is_conversion(config):
+        return mistral_large5_oq.collect_checkpoint_imatrix(
             model_path,
             calib_dataset=calib_dataset,
             num_samples=num_samples,
@@ -14457,6 +14484,14 @@ def _measure_sensitivity_from_quantized_model(
 ):
     if config.get("model_type") == "ernie5_5_moe":
         return ernie5_5_oq.measure_sensitivity(
+            model_path,
+            bits=_base_bits_for_level(oq_level),
+            calib_dataset=calib_dataset,
+            num_samples=num_samples,
+            seq_length=seq_length,
+        )
+    if mistral_large5_oq.is_conversion(config):
+        return mistral_large5_oq.measure_sensitivity(
             model_path,
             bits=_base_bits_for_level(oq_level),
             calib_dataset=calib_dataset,
