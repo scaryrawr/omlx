@@ -55,10 +55,10 @@ _VISION_LAYER_MAP = {
 
 _CHAT_TEMPLATE = """\
 {{- bos_token -}}
-{%- if reasoning_effort is defined and reasoning_effort is not none -%}
+{%- if reasoning_effort is defined and reasoning_effort in ['low', 'high', 'max'] -%}
     {%- set effort = reasoning_effort -%}
 {%- elif enable_thinking is defined and not enable_thinking -%}
-    {%- set effort = 'none' -%}
+    {%- set effort = 'low' -%}
 {%- else -%}
     {%- set effort = 'high' -%}
 {%- endif -%}
@@ -81,9 +81,7 @@ _CHAT_TEMPLATE = """\
             {%- if tools is defined and tools -%}
                 {{- '[AVAILABLE_TOOLS]' + (tools | tojson) + '[/AVAILABLE_TOOLS]' -}}
             {%- endif -%}
-            {%- if effort != 'none' -%}
-                {{- '[MODEL_SETTINGS]{"reasoning_effort": "' + effort + '"}[/MODEL_SETTINGS]' -}}
-            {%- endif -%}
+            {{- '[MODEL_SETTINGS]{"reasoning_effort": "' + effort + '"}[/MODEL_SETTINGS]' -}}
             {%- set ns.first_user = false -%}
         {%- endif -%}
         {{- '[INST]' -}}

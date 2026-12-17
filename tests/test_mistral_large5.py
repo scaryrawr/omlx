@@ -704,9 +704,15 @@ def test_native_reasoning_and_mid_system_prefix_stability() -> None:
     assert "[THINK]plan[/THINK]" in p2
     assert "[SYSTEM_PROMPT]reminder[/SYSTEM_PROMPT]" in p2
 
-    # enable_thinking=False suppresses MODEL_SETTINGS reasoning_effort block
-    p_no_think = tok.apply_chat_template(t1, enable_thinking=False)
-    assert "[MODEL_SETTINGS]" not in p_no_think
+    # The model has no reasoning-off mode; off and unsupported efforts use its settings.
+    low = '[MODEL_SETTINGS]{"reasoning_effort": "low"}[/MODEL_SETTINGS]'
+    assert low in tok.apply_chat_template(t1, enable_thinking=False)
+    assert low in tok.apply_chat_template(
+        t1, enable_thinking=False, reasoning_effort="none"
+    )
+    assert '"reasoning_effort": "high"' in tok.apply_chat_template(
+        t1, reasoning_effort="medium"
+    )
 
 
 def test_scheduler_hot_cache_only_prefix_hit_mistral_large5() -> None:
