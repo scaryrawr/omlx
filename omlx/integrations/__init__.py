@@ -19,6 +19,7 @@ INTEGRATIONS: dict[str, Integration] = {
     "codex": CodexIntegration(),
     "codex_app": CodexAppIntegration(),
     "opencode": OpenCodeIntegration(),
+    "opencode_app": OpenCodeIntegration(desktop=True),
     "openclaw": OpenClawIntegration(),
     "hermes": HermesIntegration(),
     "pi": PiIntegration(),

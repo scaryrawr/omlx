@@ -314,15 +314,22 @@ model, the server default, or the first available chat model, in that order.
 Video models are not auto-registered because OpenCode does not have a built-in
 adapter for oMLX's `/v1/videos` job API.
 
+On macOS, `omlx launch opencode_app` configures the same catalog and default model,
+then launches OpenCode Desktop. It detects `OpenCode.app` and `OpenCode Dev.app`
+in `/Applications` or `~/Applications` and uses the app's bundled CLI for version
+checks; a separate OpenCode CLI installation is not needed. `--model <model-id>`
+and arguments after `--` work with the desktop launcher too.
+
 The launcher updates `opencode.jsonc` if it exists, otherwise `opencode.json`
 under `$XDG_CONFIG_HOME/opencode` or `~/.config/opencode`. It reads comments and
 trailing commas but rewrites the file as plain JSON with two-space indentation.
 The launcher attempts to back up the original file, including comments and
 formatting, before writing. An existing `.jsonc` filename is retained; plain JSON
-is valid JSONC. After successful discovery, the launcher removes stale entries
-that it recorded in the adjacent `opencode.json(c).omlx-models.json` file.
-It preserves other providers, manual entries, and older entries that predate
-ownership tracking. If the removed model was the default and there is no
+is valid JSONC. After successful discovery, the launcher reconciles
+`providers.omlx.models` with the server catalog, removing entries the server no
+longer advertises, including older and hand-written entries. Other providers are
+preserved. Ownership files from older launchers are no longer used.
+If the removed model was the default and there is no
 replacement, OpenCode chooses its own default. If
 discovery fails, the existing model list is preserved and an explicitly requested
 chat model is added as the default. The output limit leaves at least one quarter

@@ -321,6 +321,7 @@ class TestLaunchCommandOptions:
             "hermes",
             "Hermes Agent",
             "codex_app",
+            "opencode_app",
             "dsh",
         ],
     )
@@ -340,7 +341,9 @@ class TestLaunchCommandFunction:
         with patch("requests.post") as post:
             yield post
 
-    @pytest.mark.parametrize("tool", ["codex", "codex_app", "copilot", "opencode"])
+    @pytest.mark.parametrize(
+        "tool", ["codex", "codex_app", "copilot", "opencode", "opencode_app"]
+    )
     @pytest.mark.parametrize(
         ("requested_model", "saved_model", "default_model", "expected_model"),
         [
@@ -479,7 +482,7 @@ class TestLaunchCommandFunction:
         assert context.model == expected_model
         assert context.extra_args == ("--example-flag",)
         catalog = {model.id: model for model in context.models}
-        if tool == "opencode":
+        if tool in ("opencode", "opencode_app"):
             from omlx.integrations.opencode import opencode_provider_config
 
             models = opencode_provider_config(context)["models"]
@@ -522,6 +525,7 @@ class TestLaunchCommandFunction:
         # Auto-selected defaults are not warmed; text-model is already loaded.
         mock_model_load.assert_not_called()
 
+    @pytest.mark.parametrize("tool", ["opencode", "opencode_app"])
     @pytest.mark.parametrize(
         ("requested", "saved_model", "default_model", "discovered", "expected"),
         [
@@ -536,6 +540,7 @@ class TestLaunchCommandFunction:
     def test_opencode_launches_without_discovered_chat_models(
         self,
         capsys,
+        tool,
         requested,
         saved_model,
         default_model,
@@ -574,7 +579,7 @@ class TestLaunchCommandFunction:
             claude_code=None,
         )
         args = argparse.Namespace(
-            tool="opencode", host=None, port=None, api_key=None, model=requested
+            tool=tool, host=None, port=None, api_key=None, model=requested
         )
         listing = MagicMock()
         listing.json.return_value = {"data": []}
@@ -633,8 +638,9 @@ class TestLaunchCommandFunction:
         assert exc.value.code == 1
         integration.launch.assert_not_called()
 
+    @pytest.mark.parametrize("tool", ["opencode", "opencode_app"])
     @pytest.mark.parametrize("requested", [True, False])
-    def test_opencode_uses_served_alias_for_raw_model_id(self, requested):
+    def test_opencode_uses_served_alias_for_raw_model_id(self, requested, tool):
         from omlx.cli import launch_command
 
         integration = MagicMock()
@@ -665,7 +671,7 @@ class TestLaunchCommandFunction:
             claude_code=None,
         )
         args = argparse.Namespace(
-            tool="opencode",
+            tool=tool,
             host=None,
             port=None,
             api_key=None,

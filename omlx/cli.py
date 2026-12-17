@@ -636,6 +636,9 @@ def launch_command(args, extra_args: list[str] | None = None):
         )
 
     tool_name = args.tool
+    config_tool = {"codex_app": "codex", "opencode_app": "opencode"}.get(
+        tool_name, tool_name
+    )
 
     if tool_name == "list":
         print("Available integrations:")
@@ -733,16 +736,15 @@ def launch_command(args, extra_args: list[str] | None = None):
         pass
 
     # These integrations use their native selector with a launch-time catalog.
-    native_model_picker = tool_name in ("codex", "codex_app", "copilot", "opencode")
+    native_model_picker = config_tool in ("codex", "copilot", "opencode")
     model = args.model
     explicit_model = bool(model)
     if not model and not integration.requires_model_selection:
         # The integration registers the server's whole model catalog, so
         # there is nothing to pick here; the optional per-tool default (or
         # --model) only seeds the tool's own default model.
-        setting_tool = "codex" if tool_name == "codex_app" else tool_name
         model = (
-            _optional_str(getattr(settings.integrations, f"{setting_tool}_model", None))
+            _optional_str(getattr(settings.integrations, f"{config_tool}_model", None))
             or ""
         )
     models_info_list = []
@@ -771,9 +773,9 @@ def launch_command(args, extra_args: list[str] | None = None):
                     models_info_list.append(info)
             models_discovery_succeeded = True
         except (requests.RequestException, ValueError, KeyError, TypeError) as exc:
-            if native_model_picker and (model or tool_name == "opencode"):
+            if native_model_picker and (model or config_tool == "opencode"):
                 print(f"Warning: could not list oMLX models: {exc}")
-                if tool_name != "opencode":
+                if config_tool != "opencode":
                     print(
                         f"Only the requested model will be available in "
                         f"{integration.display_name}."
@@ -781,7 +783,7 @@ def launch_command(args, extra_args: list[str] | None = None):
             models_info_list = []
             model_inventory = {}
 
-    if tool_name == "opencode" and not model and not models_discovery_succeeded:
+    if config_tool == "opencode" and not model and not models_discovery_succeeded:
         model = (
             _optional_str(getattr(settings.integrations, "opencode_model", None))
             or default_model
@@ -795,7 +797,7 @@ def launch_command(args, extra_args: list[str] | None = None):
                 f"Cannot launch {integration.display_name} with non-chat model '{model}'."
             )
             sys.exit(1)
-        if tool_name == "opencode" and model:
+        if config_tool == "opencode" and model:
             alias = _optional_str(models_status_map.get(model, {}).get("model_alias"))
             if alias and (
                 not models_discovery_succeeded
@@ -807,9 +809,7 @@ def launch_command(args, extra_args: list[str] | None = None):
                 model = ""
                 explicit_model = False
         if not model and models_info_list:
-            settings_name = (
-                "codex_model" if tool_name == "codex_app" else f"{tool_name}_model"
-            )
+            settings_name = f"{config_tool}_model"
             saved_model = _optional_str(
                 getattr(settings.integrations, settings_name, None)
             )
@@ -818,7 +818,7 @@ def launch_command(args, extra_args: list[str] | None = None):
                 _optional_str(
                     models_status_map.get(saved_model or "", {}).get("model_alias")
                 )
-                if tool_name == "opencode"
+                if config_tool == "opencode"
                 else None
             )
             default_alias = _optional_str(
@@ -851,7 +851,7 @@ def launch_command(args, extra_args: list[str] | None = None):
             model = integration.select_model(models_info_list, integration.display_name)
 
     if not model and integration.requires_model_selection:
-        if tool_name != "opencode":
+        if config_tool != "opencode":
             print("No models available. Load a model first.")
             sys.exit(1)
         if not models_discovery_succeeded:
@@ -976,7 +976,7 @@ def launch_command(args, extra_args: list[str] | None = None):
                 )
                 for info in (
                     model_inventory.values()
-                    if tool_name == "opencode"
+                    if config_tool == "opencode"
                     else models_info_list
                 )
             )
@@ -1742,7 +1742,7 @@ Example directory structure:
         "tool",
         type=str,
         help=(
-            "Tool to launch: claude, claude_desktop, copilot, codex, codex_app, opencode, "
+            "Tool to launch: claude, claude_desktop, copilot, codex, codex_app, opencode, opencode_app, "
             "openclaw, hermes, pi, vibe, dsh, or 'list' to show available"
         ),
     )

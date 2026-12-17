@@ -3,14 +3,12 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 import os
 import re
 import stat
 import subprocess
 import sys
-import tempfile
 from pathlib import Path
 
 import json5
@@ -22,9 +20,11 @@ from omlx.integrations.base import (
     backup_then_write,
 )
 from omlx.integrations.codex import is_codex_chat_model
+from omlx.integrations.macapp import find_mac_app
 from omlx.utils.install import get_cli_command_prefix
 
 _OPENAI_COMPATIBLE = "@opencode/ai/providers/openai-compatible"
+_APP_BUNDLE_ROOTS = (Path("/Applications"), Path.home() / "Applications")
 _NON_CHAT_MODELS = {
     "decision": ("decision", ["text"], ["text"], f"{_OPENAI_COMPATIBLE}/decisions"),
     "image": ("image", ["text"], ["image"], f"{_OPENAI_COMPATIBLE}/images"),
@@ -39,15 +39,30 @@ _NON_CHAT_MODELS = {
 }
 
 
-def _major_version() -> int:
+def find_opencode_app_bundle() -> Path | None:
+    """Return an installed OpenCode release or development macOS app bundle."""
+    for name, bundle_id in (
+        ("OpenCode.app", "ai.opencode.desktop"),
+        ("OpenCode Dev.app", "ai.opencode.desktop.dev"),
+    ):
+        bundle = find_mac_app(_APP_BUNDLE_ROOTS, (name,), bundle_id)
+        if bundle is not None:
+            return bundle
+    return None
+
+
+def _major_version(binary: str = "opencode") -> int:
     try:
         result = subprocess.run(
-            ["opencode", "--version"],
+            [binary, "--version"],
             capture_output=True,
             text=True,
             timeout=5,
             check=True,
         )
+        # Current desktop development builds use a placeholder release version.
+        if re.fullmatch(r"opencode v0\.0\.0-dev-\d+\s*", result.stdout):
+            return 2
         match = re.search(r"\b(?:v)?(\d+)\.\d+", result.stdout)
         if match:
             return int(match.group(1))
@@ -174,10 +189,6 @@ def _merge_config(existing: dict, updates: dict) -> dict:
     return merged
 
 
-def _model_fingerprint(entry: object) -> str:
-    return hashlib.sha256(json.dumps(entry, sort_keys=True).encode()).hexdigest()
-
-
 def _prune_stale_models(config: dict, stale_ids: set[str]) -> None:
     models = config["providers"]["omlx"]["models"]
     for model_id in stale_ids:
@@ -213,26 +224,8 @@ def _write_config(path: Path, text: str, original: str | None) -> None:
     path.chmod(0o600)
 
 
-def _write_model_ownership(path: Path, ownership: dict[str, set[str]]) -> None:
-    path.parent.mkdir(parents=True, exist_ok=True)
-    with tempfile.NamedTemporaryFile(
-        mode="w", encoding="utf-8", dir=path.parent, delete=False
-    ) as file:
-        temporary = Path(file.name)
-        try:
-            json.dump(
-                {key: sorted(versions) for key, versions in ownership.items()},
-                file,
-                sort_keys=True,
-            )
-            file.close()
-            temporary.replace(path)
-        finally:
-            temporary.unlink(missing_ok=True)
-
-
 def _preserve_model_metadata(
-    existing: dict, provider: dict, ctx: IntegrationContext, owned_ids: set[str]
+    existing: dict, provider: dict, ctx: IntegrationContext
 ) -> None:
     old_models = existing["providers"]["omlx"]["models"]
     model_types = {
@@ -266,14 +259,10 @@ def _preserve_model_metadata(
             ):
                 provider["models"][model_id] = old
                 continue
-            if model_id in owned_ids:
-                del old_models[model_id]
-                if (
-                    update["type"] != "chat"
-                    and existing.get("model") == f"omlx/{model_id}"
-                ):
-                    del existing["model"]
-                continue
+            del old_models[model_id]
+            if update["type"] != "chat" and existing.get("model") == f"omlx/{model_id}":
+                del existing["model"]
+            continue
         if update["type"] != "chat":
             continue
         capabilities = update["capabilities"]
@@ -327,21 +316,37 @@ class OpenCodeIntegration(Integration):
 
     CONFIG_PATH: Path | None = None
 
-    def __init__(self):
+    def __init__(self, *, desktop: bool = False):
+        self.desktop = desktop
         super().__init__(
-            name="opencode",
-            display_name="OpenCode",
+            name="opencode_app" if desktop else "opencode",
+            display_name="OpenCode App" if desktop else "OpenCode",
             type="config_file",
             install_check="opencode",
-            install_hint="curl -fsSL https://opencode.ai/install | bash",
+            install_hint=(
+                "Install OpenCode Desktop for macOS from https://opencode.ai/download"
+                if desktop
+                else "curl -fsSL https://opencode.ai/install | bash"
+            ),
         )
 
+    def is_installed(self) -> bool:
+        if self.desktop:
+            return sys.platform == "darwin" and find_opencode_app_bundle() is not None
+        return super().is_installed()
+
     def get_command(self, ctx: IntegrationContext) -> str:
-        command = f"{get_cli_command_prefix()} launch opencode"
+        command = f"{get_cli_command_prefix()} launch {self.name}"
         return f"{command} --model {ctx.model}" if ctx.model else command
 
     def configure(self, ctx: IntegrationContext) -> None:
-        major = _major_version()
+        if self.desktop:
+            bundle = find_opencode_app_bundle()
+            if bundle is None:
+                raise RuntimeError("OpenCode Desktop is not installed.")
+            major = _major_version(str(bundle / "Contents/Resources/opencode-cli"))
+        else:
+            major = _major_version()
         if major != 2:
             raise ValueError(
                 f"Unsupported OpenCode major version {major}; "
@@ -349,8 +354,6 @@ class OpenCodeIntegration(Integration):
             )
         path = self.CONFIG_PATH or _config_path()
         original = _read_config(path)
-        ownership_path = path.with_name(f"{path.name}.omlx-models.json")
-        original_ownership = _read_config(ownership_path)
         try:
             existing = json5.loads(
                 original if original is not None else "{}", allow_duplicate_keys=False
@@ -358,25 +361,9 @@ class OpenCodeIntegration(Integration):
             if not isinstance(existing, dict):
                 raise ValueError("config must contain one JSON object")
             existing = _merge_config(existing, {"providers": {"omlx": {"models": {}}}})
-            old_models = existing["providers"]["omlx"]["models"]
-            tracked = json.loads(
-                original_ownership if original_ownership is not None else "{}"
-            )
-            if not isinstance(tracked, dict) or any(
-                not isinstance(versions, list)
-                or not all(isinstance(value, str) for value in versions)
-                for versions in tracked.values()
-            ):
-                raise ValueError(f"invalid model ownership in {ownership_path}")
-            owned: dict[str, set[str]] = {}
-            for model_id in old_models.keys() & tracked.keys():
-                fingerprint = _model_fingerprint(old_models[model_id])
-                if fingerprint in tracked[model_id]:
-                    owned[model_id] = {fingerprint}
             provider = opencode_provider_config(ctx)
             updates: dict[str, object] = {"providers": {"omlx": provider}}
-            new_ids = provider["models"].keys() - old_models.keys()
-            _preserve_model_metadata(existing, provider, ctx, set(owned))
+            _preserve_model_metadata(existing, provider, ctx)
             model = ctx.model
             selected = provider["models"].get(model)
             if selected and selected.get("type", "chat") != "chat":
@@ -392,7 +379,11 @@ class OpenCodeIntegration(Integration):
                 updates["model"] = f"omlx/{model}"
             merged = _merge_config(existing, updates)
             if ctx.models_discovery_succeeded:
-                _prune_stale_models(merged, owned.keys() - provider["models"].keys())
+                _prune_stale_models(
+                    merged,
+                    merged["providers"]["omlx"]["models"].keys()
+                    - provider["models"].keys(),
+                )
             updated = json.dumps(merged, indent=2, allow_nan=False) + "\n"
         except ValueError as exc:
             raise ValueError(
@@ -415,16 +406,8 @@ class OpenCodeIntegration(Integration):
             print(
                 "Warning: the running oMLX server does not report audio-input "
                 "capabilities. Restart it with the updated oMLX code, then run "
-                "'omlx launch opencode' again; updating the launcher alone is not enough."
+                f"'omlx launch {self.name}' again; updating the launcher alone is not enough."
             )
-        merged_models = merged["providers"]["omlx"]["models"]
-        for model_id in (owned.keys() | new_ids) & merged_models.keys():
-            owned.setdefault(model_id, set()).add(
-                _model_fingerprint(merged_models[model_id])
-            )
-        # A retry must recognize either version if the config write is interrupted.
-        if {key: set(versions) for key, versions in tracked.items()} != owned:
-            _write_model_ownership(ownership_path, owned)
         _write_config(path, updated, original)
         options = (
             ctx.extra_args[: ctx.extra_args.index("--")]
@@ -446,7 +429,14 @@ class OpenCodeIntegration(Integration):
     def launch(self, ctx: IntegrationContext) -> None:
         self.configure(ctx)
         env = self._scrubbed_env()
-        args = ["opencode", *ctx.extra_args]
+        if self.desktop:
+            bundle = find_opencode_app_bundle()
+            if bundle is None:
+                raise RuntimeError("OpenCode Desktop is not installed.")
+            binary = str(bundle / "Contents/MacOS" / bundle.stem)
+        else:
+            binary = "opencode"
+        args = [binary, *ctx.extra_args]
         sys.stdout.flush()
         sys.stderr.flush()
-        os.execvpe("opencode", args, env)
+        os.execvpe(binary, args, env)

@@ -53,7 +53,11 @@ from omlx.integrations.dsh import (
 )
 from omlx.integrations.hermes import HermesIntegration
 from omlx.integrations.openclaw import OpenClawIntegration
-from omlx.integrations.opencode import OpenCodeIntegration, opencode_provider_config
+from omlx.integrations.opencode import (
+    OpenCodeIntegration,
+    find_opencode_app_bundle,
+    opencode_provider_config,
+)
 from omlx.integrations.pi import PiIntegration, _get_agent_dir
 from omlx.integrations.vibe import VibeIntegration
 
@@ -102,7 +106,7 @@ launch_command(SimpleNamespace(tool="list"))
 
     def test_list_integrations(self):
         integrations = list_integrations()
-        assert len(integrations) == 11
+        assert len(integrations) == 12
         names = {i.name for i in integrations}
         assert names == {
             "claude",
@@ -111,6 +115,7 @@ launch_command(SimpleNamespace(tool="list"))
             "codex_app",
             "copilot",
             "opencode",
+            "opencode_app",
             "openclaw",
             "hermes",
             "pi",
@@ -1041,6 +1046,84 @@ class TestCodexAppIntegration:
 
 
 class TestOpenCodeIntegration:
+    @pytest.mark.parametrize(
+        ("name", "bundle_id", "version"),
+        [
+            ("OpenCode.app", "ai.opencode.desktop", "opencode v2.5.1\n"),
+            (
+                "OpenCode Dev.app",
+                "ai.opencode.desktop.dev",
+                "opencode v0.0.0-dev-1470\n",
+            ),
+        ],
+    )
+    def test_desktop_launch_shares_cli_config(
+        self, tmp_path, monkeypatch, name, bundle_id, version
+    ):
+        bundle = tmp_path / name
+        contents = bundle / "Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": bundle_id})
+        )
+        monkeypatch.setattr("omlx.integrations.opencode._APP_BUNDLE_ROOTS", (tmp_path,))
+        monkeypatch.setattr("omlx.integrations.opencode.sys.platform", "darwin")
+        monkeypatch.setenv("OPENCODE_CONFIG_DIR", str(tmp_path / "config"))
+        monkeypatch.setenv("PYTHONHOME", "bundled-python")
+        monkeypatch.setenv("PYTHONPATH", "bundled-python")
+        context = ctx(
+            model="qwen",
+            api_key="test-key",
+            models=(IntegrationModel(id="qwen", model_type="llm"),),
+        )
+        with patch(
+            "omlx.integrations.opencode.subprocess.run",
+            return_value=subprocess.CompletedProcess([], 0, stdout="opencode v2.5.1"),
+        ):
+            OpenCodeIntegration().configure(context)
+        path = tmp_path / "config/opencode.json"
+        original = path.read_bytes()
+        app = get_integration("opencode_app")
+        assert app is not None
+        assert app.is_installed() is True
+        assert app.get_command(context).endswith("launch opencode_app --model qwen")
+        with (
+            patch(
+                "omlx.integrations.opencode.subprocess.run",
+                return_value=subprocess.CompletedProcess([], 0, stdout=version),
+            ) as version_probe,
+            patch("omlx.integrations.opencode.os.execvpe") as execute,
+        ):
+            app.launch(
+                ctx(
+                    model="qwen",
+                    api_key="test-key",
+                    models=context.models,
+                    extra_args=("--live",),
+                )
+            )
+        assert path.read_bytes() == original
+        assert version_probe.call_args.args[0] == [
+            str(contents / "Resources/opencode-cli"),
+            "--version",
+        ]
+        binary, argv, env = execute.call_args.args
+        assert binary == str(contents / "MacOS" / bundle.stem)
+        assert argv == [binary, "--live"]
+        assert env["OPENCODE_CONFIG_DIR"] == str(path.parent)
+        assert "PYTHONHOME" not in env
+        assert "PYTHONPATH" not in env
+
+    def test_desktop_detection_rejects_wrong_bundle_id(self, tmp_path, monkeypatch):
+        contents = tmp_path / "OpenCode.app/Contents"
+        contents.mkdir(parents=True)
+        (contents / "Info.plist").write_bytes(
+            plistlib.dumps({"CFBundleIdentifier": "unrelated.app"})
+        )
+        monkeypatch.setattr("omlx.integrations.opencode._APP_BUNDLE_ROOTS", (tmp_path,))
+        assert find_opencode_app_bundle() is None
+        assert OpenCodeIntegration(desktop=True).is_installed() is False
+
     @pytest.fixture
     def opencode_v2(self, tmp_path, monkeypatch):
         monkeypatch.setattr(
@@ -1212,19 +1295,9 @@ class TestOpenCodeIntegration:
         assert config["providers"]["other"] == {"name": "Other"}
         assert provider["custom"] is True
         assert set(provider["models"]) == {
-            "manual",
-            "manual-direct",
-            "manual-video",
             "text",
             "vision",
             "embedding",
-        }
-        assert provider["models"]["manual-direct"]["settings"] == {
-            "baseURL": "https://example.invalid/v1"
-        }
-        assert provider["models"]["manual-video"] == {
-            "type": "video",
-            "package": "file:///video-adapter.mjs",
         }
         assert provider["models"]["embedding"]["type"] == "embedding"
         assert provider["models"]["text"]["limit"] == {"context": 32768, "output": 2048}
@@ -1260,9 +1333,7 @@ class TestOpenCodeIntegration:
             )
         )
         config = json.loads(path.read_text())
-        assert set(config["providers"]["omlx"]["models"]) == set(native_models) | {
-            "fresh"
-        }
+        assert set(config["providers"]["omlx"]["models"]) == {"fresh"}
         assert config["provider"]["omlx"]["models"] == {"legacy": {}}
 
     @pytest.mark.parametrize(
@@ -1291,6 +1362,56 @@ class TestOpenCodeIntegration:
         assert path.read_text() == original
         assert not list(tmp_path.glob("opencode.*.bak"))
 
+    @pytest.mark.parametrize("discovered", [True, False])
+    @pytest.mark.parametrize("ownership", [None, {"removed": ["old-fingerprint"]}])
+    def test_refresh_reconciles_models_without_matching_ownership(
+        self, tmp_path, opencode_v2, discovered, ownership
+    ):
+        path = tmp_path / "opencode.json"
+        removed = {"name": "removed", "capabilities": {"tools": False}}
+        other_provider = {"models": {"external": {"name": "External"}}}
+        path.write_text(
+            json.dumps(
+                {
+                    "model": "omlx/removed",
+                    "providers": {
+                        "omlx": {"models": {"removed": removed}},
+                        "other": other_provider,
+                    },
+                }
+            )
+        )
+        if ownership is not None:
+            path.with_name(path.name + ".omlx-models.json").write_text(
+                json.dumps(ownership)
+            )
+        opencode_v2.configure(
+            ctx(
+                models=(IntegrationModel(id="current", model_type="llm"),)
+                if discovered
+                else (),
+                models_discovery_succeeded=discovered,
+            )
+        )
+        config = json.loads(path.read_text())
+        assert config["providers"]["omlx"]["models"] == (
+            {
+                "current": {
+                    "name": "current",
+                    "type": "chat",
+                    "capabilities": {
+                        "input": ["text"],
+                        "output": ["text"],
+                        "tools": True,
+                    },
+                }
+            }
+            if discovered
+            else {"removed": removed}
+        )
+        assert config.get("model") == (None if discovered else "omlx/removed")
+        assert config["providers"]["other"] == other_provider
+
     @pytest.mark.parametrize(
         ("model", "discovered", "listed", "expected_models", "expected_default"),
         [
@@ -1301,7 +1422,7 @@ class TestOpenCodeIntegration:
             ("saved", True, (), set(), None),
         ],
     )
-    def test_refresh_prunes_generated_models_only_after_successful_discovery(
+    def test_refresh_prunes_models_only_after_successful_discovery(
         self,
         tmp_path,
         opencode_v2,
