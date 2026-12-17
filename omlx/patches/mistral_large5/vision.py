@@ -27,8 +27,10 @@ class MistralLarge5PatchMerger(nn.Module):
         m = self.spatial_merge_size
         grid_sizes = [
             (
-                int(sz[0].item() if hasattr(sz[0], "item") else sz[0]) // self.patch_size,
-                int(sz[1].item() if hasattr(sz[1], "item") else sz[1]) // self.patch_size,
+                int(sz[0].item() if hasattr(sz[0], "item") else sz[0])
+                // self.patch_size,
+                int(sz[1].item() if hasattr(sz[1], "item") else sz[1])
+                // self.patch_size,
             )
             for sz in image_sizes
         ]

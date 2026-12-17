@@ -49,7 +49,11 @@ def _quantize_model_for_weights(
     specs = _infer_quant_specs(weights)
     if not specs:
         return
-    default_q = config.quantization or {"group_size": _MXFP4_GROUP, "bits": 4, "mode": "mxfp4"}
+    default_q = config.quantization or {
+        "group_size": _MXFP4_GROUP,
+        "bits": 4,
+        "mode": "mxfp4",
+    }
     default_spec = {
         k: default_q[k] for k in ("group_size", "bits", "mode") if k in default_q
     }

@@ -70,7 +70,11 @@ class Model(nn.Module):
     ) -> InputEmbeddingsFeatures:
         assert input_ids is not None
         inputs_embeds = self.language_model.model.embed_tokens(input_ids)
-        if pixel_values is None or self.vision_tower is None or self.multi_modal_projector is None:
+        if (
+            pixel_values is None
+            or self.vision_tower is None
+            or self.multi_modal_projector is None
+        ):
             return InputEmbeddingsFeatures(inputs_embeds=inputs_embeds)
 
         image_sizes = kwargs.get("image_sizes")
@@ -125,7 +129,12 @@ class Model(nn.Module):
                 continue
             if k.startswith("language_model.mtp.") and "mtp" not in self.language_model:
                 continue
-            if k == "vision_tower.patch_conv.weight" and v.ndim == 4 and v.shape[1] == 3 and v.shape[-1] != 3:
+            if (
+                k == "vision_tower.patch_conv.weight"
+                and v.ndim == 4
+                and v.shape[1] == 3
+                and v.shape[-1] != 3
+            ):
                 v = v.transpose(0, 2, 3, 1)
             cleaned[k] = v
         return cleaned

@@ -230,13 +230,17 @@ class ModelConfig:
         if "text_config" in raw:
             text_cfg = TextConfig.from_dict(raw["text_config"])
             vis_raw = raw.get("vision_config")
-            vis_cfg = VisionConfig.from_dict(vis_raw) if isinstance(vis_raw, dict) else None
+            vis_cfg = (
+                VisionConfig.from_dict(vis_raw) if isinstance(vis_raw, dict) else None
+            )
             return cls(
                 text_config=text_cfg,
                 vision_config=vis_cfg,
                 model_type=raw.get("model_type", "mistral_large5"),
                 spatial_merge_size=int(raw.get("spatial_merge_size", 2)),
-                image_token_index=int(raw.get("image_token_index", raw.get("image_token_id", 10))),
+                image_token_index=int(
+                    raw.get("image_token_index", raw.get("image_token_id", 10))
+                ),
                 image_break_token_id=int(raw.get("image_break_token_id", 12)),
                 image_end_token_id=int(raw.get("image_end_token_id", 13)),
                 projector_gelu_tanh_approximate=bool(
@@ -271,10 +275,13 @@ class ModelConfig:
             if sharing_str is not None:
                 sub_sharing = _expand_pattern(sharing_str.split(","), len(pattern))
                 block_sharing = [
-                    mode for mode, ch in zip(sub_sharing, pattern, strict=True) if ch in "M*"
+                    mode
+                    for mode, ch in zip(sub_sharing, pattern, strict=True)
+                    if ch in "M*"
                 ]
                 index_topk_pattern = [
-                    {"full": "F", "shared": "S", "off": "D"}[mode] for mode in block_sharing
+                    {"full": "F", "shared": "S", "off": "D"}[mode]
+                    for mode in block_sharing
                 ]
             else:
                 index_topk_pattern = [
@@ -298,7 +305,9 @@ class ModelConfig:
             layer_types=layer_types,
             ffn_layer_types=ffn_layer_types,
             index_topk_pattern=index_topk_pattern,
-            activation_tanh_clamp_scale=float(params.get("squared_relu_tanh_clamp_scale", 16.0)),
+            activation_tanh_clamp_scale=float(
+                params.get("squared_relu_tanh_clamp_scale", 16.0)
+            ),
             num_residual_streams=int(wide_res["num_residuals"]),
             wide_residual_max_forget=float(wide_res["retention"]["max_forget"]),
             linear_num_key_heads=int(gdp["n_qk_heads"]),
@@ -341,9 +350,12 @@ class ModelConfig:
                 intermediate_size=int(vis_raw["intermediate_size"]),
                 num_hidden_layers=int(vis_raw["num_hidden_layers"]),
                 num_attention_heads=int(vis_raw["num_attention_heads"]),
-                head_dim=int(vis_raw["hidden_size"]) // int(vis_raw["num_attention_heads"]),
+                head_dim=int(vis_raw["hidden_size"])
+                // int(vis_raw["num_attention_heads"]),
                 num_channels=int(vis_raw.get("num_channels", 3)),
-                image_size=int(vis_raw.get("max_image_size", vis_raw.get("image_size", 1540))),
+                image_size=int(
+                    vis_raw.get("max_image_size", vis_raw.get("image_size", 1540))
+                ),
                 patch_size=int(vis_raw.get("patch_size", 14)),
                 rope_theta=float(vis_raw.get("rope_theta", 10000.0)),
                 hidden_act="silu",
@@ -394,8 +406,12 @@ class ModelConfig:
             out["image_token_index"] = self.image_token_index
             out["image_break_token_id"] = self.image_break_token_id
             out["image_end_token_id"] = self.image_end_token_id
-            out["projector_gelu_tanh_approximate"] = self.projector_gelu_tanh_approximate
-            out["add_pre_mm_projector_layer_norm"] = self.add_pre_mm_projector_layer_norm
+            out["projector_gelu_tanh_approximate"] = (
+                self.projector_gelu_tanh_approximate
+            )
+            out["add_pre_mm_projector_layer_norm"] = (
+                self.add_pre_mm_projector_layer_norm
+            )
             out["adapter_bias"] = self.adapter_bias
         if self.quantization is not None:
             out["quantization"] = self.quantization

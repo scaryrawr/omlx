@@ -218,7 +218,8 @@ def wide_read_rms_norm(
     if not mx.metal.is_available() or num_streams > 8 or num_rows == 0:
         factors = mx.sigmoid(read_logit.astype(mx.float32)).astype(streams.dtype)
         mix = mx.sum(
-            streams.astype(mx.float32) * factors.astype(mx.float32)[None, None, :, None],
+            streams.astype(mx.float32)
+            * factors.astype(mx.float32)[None, None, :, None],
             axis=-2,
         ).astype(streams.dtype)
         return mx.fast.rms_norm(mix, weight, eps)

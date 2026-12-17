@@ -16,7 +16,9 @@ THINK_END = "[/THINK]"
 TOOL_CALL_START = "[TOOL_CALLS]"
 ARGS_MARKER = "[ARGS]"
 
-_TOOL_CALL_RE = re.compile(r"\[TOOL_CALLS\]([^\[]+?)\[ARGS\](.*?)(?=\[TOOL_CALLS\]|$)", re.DOTALL)
+_TOOL_CALL_RE = re.compile(
+    r"\[TOOL_CALLS\]([^\[]+?)\[ARGS\](.*?)(?=\[TOOL_CALLS\]|$)", re.DOTALL
+)
 
 
 def parse_mistral5_tool_calls(text: str) -> list[dict[str, Any]]:

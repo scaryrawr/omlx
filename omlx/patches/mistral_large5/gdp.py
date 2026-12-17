@@ -267,7 +267,10 @@ def gdp_recurrence(
         ],
         grid=(32, head_v // 4, batch * n_heads),
         threadgroup=(32, 1, 1),
-        output_shapes=[(batch, seq_len, n_heads, head_v), (batch, n_heads, head_v, head_k)],
+        output_shapes=[
+            (batch, seq_len, n_heads, head_v),
+            (batch, n_heads, head_v, head_k),
+        ],
         output_dtypes=[io_dtype, mx.float32],
     )
     return y, state_out
@@ -375,9 +378,7 @@ class MistralGDPAttention(nn.Module):
             cache[0] = conv_input[:, -(self.conv_kernel_size - 1) :, :]
         mixed_qkv = nn.silu(self.conv1d(conv_input))
 
-        q, k, v = mx.split(
-            mixed_qkv, [self.q_dim, self.q_dim + self.k_dim], axis=-1
-        )
+        q, k, v = mx.split(mixed_qkv, [self.q_dim, self.q_dim + self.k_dim], axis=-1)
         q = q.reshape(batch, seq_len, self.num_k_heads, self.head_k_dim)
         k = k.reshape(
             batch, seq_len, self.num_k_heads, self.num_householder, self.head_k_dim

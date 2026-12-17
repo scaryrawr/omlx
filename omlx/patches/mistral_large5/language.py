@@ -137,9 +137,7 @@ class MistralLarge5Model(nn.Module):
         self.num_residual_streams = config.num_residual_streams
 
         self.embed_tokens = nn.Embedding(config.vocab_size, config.hidden_size)
-        self.layers = [
-            MistralLarge5DecoderLayer(config, spec) for spec in self.specs
-        ]
+        self.layers = [MistralLarge5DecoderLayer(config, spec) for spec in self.specs]
         self.wide_residual_readout = WideResidualReadout(config.num_residual_streams)
         self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 

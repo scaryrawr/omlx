@@ -114,7 +114,9 @@ class MistralLarge5Indexer(nn.Module):
             and q_chunk.dtype in (mx.bfloat16, mx.float16)
         ):
             sentinel = mx.array(-1e30, dtype=mx.float32)
-            scores = mx.where(mx.isfinite(scores), scores, sentinel).astype(q_chunk.dtype)
+            scores = mx.where(mx.isfinite(scores), scores, sentinel).astype(
+                q_chunk.dtype
+            )
         return scores
 
     def __call__(
@@ -240,9 +242,7 @@ class MistralSparseMQAAttention(nn.Module):
         k_flat = keys.squeeze(1)
         v_flat = values.squeeze(1)
         neg_inf = mx.array(-float("inf"), dtype=mx.float32)
-        b_idx = (
-            mx.arange(batch, dtype=mx.int32)[:, None, None] if batch > 1 else None
-        )
+        b_idx = mx.arange(batch, dtype=mx.int32)[:, None, None] if batch > 1 else None
         for start in range(0, q_len, _SPARSE_MQA_MICRO_CHUNK):
             end = min(start + _SPARSE_MQA_MICRO_CHUNK, q_len)
             # q_c: [B, lc, H, D] -> [B, lc, 16, 256] (NAX 16x16 aligned)
@@ -284,9 +284,9 @@ class MistralSparseMQAAttention(nn.Module):
         queries, keys, values = mx.split(
             qkv, [self.q_size, self.q_size + self.k_size], axis=-1
         )
-        queries = queries.reshape(batch, q_len, self.num_heads, self.head_dim).transpose(
-            0, 2, 1, 3
-        )
+        queries = queries.reshape(
+            batch, q_len, self.num_heads, self.head_dim
+        ).transpose(0, 2, 1, 3)
         keys = keys.reshape(batch, q_len, self.num_kv_heads, self.head_dim).transpose(
             0, 2, 1, 3
         )
@@ -294,8 +294,12 @@ class MistralSparseMQAAttention(nn.Module):
             batch, q_len, self.num_kv_heads, self.v_head_dim
         ).transpose(0, 2, 1, 3)
 
-        kv_cache = cache[0] if (cache is not None and self.indexer is not None) else cache
-        idx_cache = cache[1] if (cache is not None and self.indexer is not None) else None
+        kv_cache = (
+            cache[0] if (cache is not None and self.indexer is not None) else cache
+        )
+        idx_cache = (
+            cache[1] if (cache is not None and self.indexer is not None) else None
+        )
 
         if kv_cache is not None:
             keys, values = kv_cache.update_and_fetch(keys, values)

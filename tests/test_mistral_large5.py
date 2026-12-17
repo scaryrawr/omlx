@@ -131,23 +131,34 @@ def test_nemochonk_hybrid_layer_pattern() -> None:
     assert sub_blocks[-1] == 39
 
 
-@pytest.mark.parametrize("batch,seq_len,use_state,use_mask", [
-    (1, 1, False, False),
-    (1, 1, True, False),
-    (2, 4, True, False),
-    (2, 16, False, False),
-    (2, 8, True, True),
-])
+@pytest.mark.parametrize(
+    "batch,seq_len,use_state,use_mask",
+    [
+        (1, 1, False, False),
+        (1, 1, True, False),
+        (2, 4, True, False),
+        (2, 16, False, False),
+        (2, 8, True, True),
+    ],
+)
 def test_gdp_metal_matches_reference(
     batch: int, seq_len: int, use_state: bool, use_mask: bool
 ) -> None:
     mx.random.seed(42)
     n_heads, head_k, head_v, h_steps = 4, 128, 64, 3
     q = mx.random.normal((batch, seq_len, n_heads, head_k), dtype=mx.bfloat16) * 0.2
-    k = mx.random.normal((batch, seq_len, n_heads, h_steps, head_k), dtype=mx.bfloat16) * 0.2
-    v = mx.random.normal((batch, seq_len, n_heads, h_steps, head_v), dtype=mx.bfloat16) * 0.2
+    k = (
+        mx.random.normal((batch, seq_len, n_heads, h_steps, head_k), dtype=mx.bfloat16)
+        * 0.2
+    )
+    v = (
+        mx.random.normal((batch, seq_len, n_heads, h_steps, head_v), dtype=mx.bfloat16)
+        * 0.2
+    )
     g = mx.sigmoid(mx.random.normal((batch, seq_len, n_heads), dtype=mx.float32))
-    beta = mx.sigmoid(mx.random.normal((batch, seq_len, n_heads, h_steps), dtype=mx.float32))
+    beta = mx.sigmoid(
+        mx.random.normal((batch, seq_len, n_heads, h_steps), dtype=mx.float32)
+    )
     state = (
         mx.random.normal((batch, n_heads, head_v, head_k), dtype=mx.float32) * 0.1
         if use_state
@@ -166,7 +177,10 @@ def test_gdp_metal_matches_reference(
     y_got, s_got = gdp_recurrence(q, k, v, g, beta, state=state, mask=mask)
     mx.eval(y_ref, s_ref, y_got, s_got)
 
-    assert float(mx.max(mx.abs(y_got.astype(mx.float32) - y_ref.astype(mx.float32)))) < 5e-3
+    assert (
+        float(mx.max(mx.abs(y_got.astype(mx.float32) - y_ref.astype(mx.float32))))
+        < 5e-3
+    )
     assert float(mx.max(mx.abs(s_got - s_ref))) < 1e-4
 
 
@@ -181,7 +195,9 @@ def test_rms_norm_gated_mamba2_order() -> None:
     # Reference: rms_norm(x * silu(gate)) * weight per 64-dim group
     xf = x.astype(mx.float32) * nn.silu(gate.astype(mx.float32))
     xg = xf.reshape(2, 3, 2, 64)
-    ref = (xg * mx.rsqrt(mx.mean(xg * xg, axis=-1, keepdims=True) + 1e-5)).reshape(2, 3, 128)
+    ref = (xg * mx.rsqrt(mx.mean(xg * xg, axis=-1, keepdims=True) + 1e-5)).reshape(
+        2, 3, 128
+    )
     ref = (ref * norm.weight.astype(mx.float32)).astype(mx.bfloat16)
     mx.eval(got, ref)
     assert float(mx.max(mx.abs(got.astype(mx.float32) - ref.astype(mx.float32)))) < 1e-4
@@ -295,7 +311,9 @@ def test_output_parser_normalizes_mistral5_think_tokens() -> None:
             return {"[THINK]": [34], "[/THINK]": [35]}.get(text, [100])
 
         def decode(self, ids: list[int], skip_special_tokens: bool = False) -> str:
-            return "".join({34: "[THINK]", 35: "[/THINK]", 100: "hi"}.get(i, "") for i in ids)
+            return "".join(
+                {34: "[THINK]", 35: "[/THINK]", 100: "hi"}.get(i, "") for i in ids
+            )
 
     tok = _FakeTok()
     factory = detect_output_parser("nemochonk", tok, {"model_type": "mistral_large5"})
@@ -318,22 +336,32 @@ def test_fused_metal_kernels_match_references() -> None:
 
     # Reference wide_read + RMSNorm (exact BF16 readout -> mx.fast.rms_norm)
     def ref_read_norm(s: mx.array, logit: mx.array, weight: mx.array) -> mx.array:
-        weights = mx.sigmoid(logit).astype(s.dtype).astype(mx.float32).reshape(1, 1, 3, 1)
+        weights = (
+            mx.sigmoid(logit).astype(s.dtype).astype(mx.float32).reshape(1, 1, 3, 1)
+        )
         x = mx.sum(s.astype(mx.float32) * weights, axis=-2).astype(s.dtype)
         return mx.fast.rms_norm(x, weight, eps)
 
     got1 = wide_read_rms_norm(streams, r1, w1, eps)
     exp1 = ref_read_norm(streams, r1, w1)
-    assert mx.allclose(got1.astype(mx.float32), exp1.astype(mx.float32), rtol=2e-2, atol=2e-2).item()
+    assert mx.allclose(
+        got1.astype(mx.float32), exp1.astype(mx.float32), rtol=2e-2, atol=2e-2
+    ).item()
 
-    got1_f32 = wide_read_rms_norm(streams.astype(mx.float32), r1, w1.astype(mx.float32), eps)
+    got1_f32 = wide_read_rms_norm(
+        streams.astype(mx.float32), r1, w1.astype(mx.float32), eps
+    )
     exp1_f32 = ref_read_norm(streams.astype(mx.float32), r1, w1.astype(mx.float32))
     assert mx.max(mx.abs(got1_f32 - exp1_f32)).item() < 1e-5
 
     got_a, got_b = wide_read2_rms_norm(streams, r1, w1, r2, w2, eps)
     exp_b = ref_read_norm(streams, r2, w2)
-    assert mx.allclose(got_a.astype(mx.float32), exp1.astype(mx.float32), rtol=2e-2, atol=2e-2).item()
-    assert mx.allclose(got_b.astype(mx.float32), exp_b.astype(mx.float32), rtol=2e-2, atol=2e-2).item()
+    assert mx.allclose(
+        got_a.astype(mx.float32), exp1.astype(mx.float32), rtol=2e-2, atol=2e-2
+    ).item()
+    assert mx.allclose(
+        got_b.astype(mx.float32), exp_b.astype(mx.float32), rtol=2e-2, atol=2e-2
+    ).item()
 
     # Reference wide_write
     upd = mx.random.normal((2, 3, 128)).astype(mx.bfloat16)
@@ -343,7 +371,9 @@ def test_fused_metal_kernels_match_references() -> None:
     scale_w = (2.0 * mx.sigmoid(wl)).astype(mx.bfloat16).reshape(1, 1, 3, 1)
     scale_r = (1.0 - 0.1 * mx.sigmoid(-ret)).astype(mx.bfloat16).reshape(1, 1, 3, 1)
     exp_w = streams * scale_r + upd[:, :, None, :] * scale_w
-    assert mx.allclose(got_w.astype(mx.float32), exp_w.astype(mx.float32), rtol=2e-2, atol=2e-2).item()
+    assert mx.allclose(
+        got_w.astype(mx.float32), exp_w.astype(mx.float32), rtol=2e-2, atol=2e-2
+    ).item()
 
     # Reference rms_norm_gated_64
     x = mx.random.normal((2, 4, 256)).astype(mx.bfloat16)
@@ -355,13 +385,17 @@ def test_fused_metal_kernels_match_references() -> None:
     exp_rg = (
         mx.fast.rms_norm(gated, None, eps).reshape(2, 4, 256) * ow.astype(mx.float32)
     ).astype(mx.bfloat16)
-    assert mx.allclose(got_rg.astype(mx.float32), exp_rg.astype(mx.float32), rtol=2e-2, atol=2e-2).item()
+    assert mx.allclose(
+        got_rg.astype(mx.float32), exp_rg.astype(mx.float32), rtol=2e-2, atol=2e-2
+    ).item()
 
     # Reference clamped_relu2_fast
     z = mx.random.normal((3, 5, 128)).astype(mx.bfloat16) * 4.0
     got_act = clamped_relu2_fast(z, 16.0)
     exp_act = clamped_relu2(z, 16.0)
-    assert mx.allclose(got_act.astype(mx.float32), exp_act.astype(mx.float32), rtol=2e-2, atol=2e-2).item()
+    assert mx.allclose(
+        got_act.astype(mx.float32), exp_act.astype(mx.float32), rtol=2e-2, atol=2e-2
+    ).item()
 
 
 def test_mixed_affine8_and_mxfp4_quantization_roundtrip() -> None:
@@ -370,7 +404,9 @@ def test_mixed_affine8_and_mxfp4_quantization_roundtrip() -> None:
     raw_weights = dict(tree_flatten(model.parameters()))
     quant_weights: dict[str, mx.array] = {}
     for k, v in raw_weights.items():
-        if k.endswith(("embed_tokens.weight", "lm_head.weight", ".self_attn.wqkv_gate.weight")):
+        if k.endswith(
+            ("embed_tokens.weight", "lm_head.weight", ".self_attn.wqkv_gate.weight")
+        ):
             stem = k.removesuffix(".weight")
             w, s, b = mx.quantize(v, group_size=64, bits=8, mode="affine")
             quant_weights[f"{stem}.weight"] = w
@@ -472,7 +508,13 @@ def test_dsa_indexer_nax_dispatch_contract(monkeypatch: pytest.MonkeyPatch) -> N
     idx_mod = mistral5_sparse_mqa.MistralLarge5Indexer(
         hidden_size=128, n_heads=4, head_dim=128, topk=8, norm_eps=1e-6
     )
-    for sub in (idx_mod.q_input_norm, idx_mod.wq_b, idx_mod.wk, idx_mod.weights_proj, idx_mod.k_norm):
+    for sub in (
+        idx_mod.q_input_norm,
+        idx_mod.wq_b,
+        idx_mod.wk,
+        idx_mod.weights_proj,
+        idx_mod.k_norm,
+    ):
         for name, val in sub.parameters().items():
             setattr(sub, name, val.astype(mx.bfloat16))
 
@@ -480,9 +522,13 @@ def test_dsa_indexer_nax_dispatch_contract(monkeypatch: pytest.MonkeyPatch) -> N
     ref_topk = idx_mod(x)
     assert ref_topk is not None
 
-    calls: list[tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...], int, int, int]] = []
+    calls: list[
+        tuple[tuple[int, ...], tuple[int, ...], tuple[int, ...], int, int, int]
+    ] = []
 
-    def fake_nax(q, k, w, before, pool_len, ratio, rounded=False, out_dtype=mx.bfloat16):
+    def fake_nax(
+        q, k, w, before, pool_len, ratio, rounded=False, out_dtype=mx.bfloat16
+    ):
         del rounded
         calls.append((q.shape, k.shape, w.shape, before, pool_len, ratio))
         assert q.dtype == mx.bfloat16
@@ -562,7 +608,10 @@ def test_gdp_8lane_kernel_parity_production_dims() -> None:
         )
         y_got, s_got = gdp_recurrence(q, k, v, g, beta, state=s0, mask=mask)
         y_ref, s_ref = gdp_recurrence_ref(q, k, v, g, beta, state=s0, mask=mask)
-        assert mx.max(mx.abs(y_got.astype(mx.float32) - y_ref.astype(mx.float32))).item() < 2e-2
+        assert (
+            mx.max(mx.abs(y_got.astype(mx.float32) - y_ref.astype(mx.float32))).item()
+            < 2e-2
+        )
         assert mx.max(mx.abs(s_got - s_ref)).item() < 1e-4
 
 
@@ -576,9 +625,7 @@ def test_native_reasoning_and_mid_system_prefix_stability() -> None:
         is True
     )
     assert (
-        cache_reasoning_output(
-            None, native_reasoning=True, chat_template_kwargs=None
-        )
+        cache_reasoning_output(None, native_reasoning=True, chat_template_kwargs=None)
         is True
     )
 
@@ -610,8 +657,12 @@ def test_native_reasoning_and_mid_system_prefix_stability() -> None:
             )
 
     tok = _TemplateTok()
-    assert chat_template_preserves_mid_system(tok, preceding_role="user", placement="tail")
-    assert chat_template_preserves_mid_system(tok, preceding_role="tool", placement="tail")
+    assert chat_template_preserves_mid_system(
+        tok, preceding_role="user", placement="tail"
+    )
+    assert chat_template_preserves_mid_system(
+        tok, preceding_role="tool", placement="tail"
+    )
 
     # Multi-turn prefix stability with reasoning_content + tool call + mid-system
     t1 = [
@@ -623,7 +674,9 @@ def test_native_reasoning_and_mid_system_prefix_stability() -> None:
             "role": "assistant",
             "reasoning_content": "plan",
             "content": "",
-            "tool_calls": [{"function": {"name": "Read", "arguments": {"path": "a.py"}}}],
+            "tool_calls": [
+                {"function": {"name": "Read", "arguments": {"path": "a.py"}}}
+            ],
         },
         {"role": "tool", "content": "ok"},
         {"role": "system", "content": "reminder"},

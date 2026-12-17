@@ -383,9 +383,7 @@ def _map_subname(rest: str) -> str:
         return "mlp." + rest.removeprefix("ffn.ffn.")
     if rest.startswith("feed_forward."):
         return "mlp." + rest.removeprefix("feed_forward.")
-    if rest.startswith(
-        ("gate.", "router_biases", "routed_expert_", "shared_experts.")
-    ):
+    if rest.startswith(("gate.", "router_biases", "routed_expert_", "shared_experts.")):
         return f"mlp.{rest}"
     return rest
 
@@ -398,9 +396,7 @@ def _stack_experts(
 ) -> mx.array:
     """Stack per-expert uint8 weights or scales into one contiguous MLX array."""
     if len(expert_map) != num_experts:
-        raise ValueError(
-            f"Expected {num_experts} experts, found {len(expert_map)}"
-        )
+        raise ValueError(f"Expected {num_experts} experts, found {len(expert_map)}")
     raw0, dtype0, shape0 = reader.read_raw(expert_map[0])
     if dtype0 != "U8":
         raise ValueError(f"Expected U8 MXFP4 tensor, got {dtype0}")
@@ -511,7 +507,11 @@ def convert_checkpoint(
                 blk_idx = sublayer_blocks[sub_idx]
                 exp_m = _EXPERT_RE.match(rest)
                 if exp_m is not None:
-                    eid, proj, kind = int(exp_m.group(1)), exp_m.group(2), exp_m.group(3)
+                    eid, proj, kind = (
+                        int(exp_m.group(1)),
+                        exp_m.group(2),
+                        exp_m.group(3),
+                    )
                     block_experts[(blk_idx, proj, kind)][eid] = key
                 else:
                     block_keys[blk_idx][rest] = key
@@ -526,7 +526,11 @@ def convert_checkpoint(
                 rest = mtp_m.group(2)
                 exp_m = _EXPERT_RE.match(rest)
                 if exp_m is not None:
-                    eid, proj, kind = int(exp_m.group(1)), exp_m.group(2), exp_m.group(3)
+                    eid, proj, kind = (
+                        int(exp_m.group(1)),
+                        exp_m.group(2),
+                        exp_m.group(3),
+                    )
                     mtp_experts[(layer_idx, proj, kind)][eid] = key
                 else:
                     mtp_keys[layer_idx][rest] = key
@@ -575,8 +579,12 @@ def convert_checkpoint(
         # 2. Vision encoder & projector
         if vision_keys:
             vis_out: dict[str, mx.array] = {}
-            vis_n_heads = config.vision_config.num_attention_heads if config.vision_config else 16
-            vis_head_dim = config.vision_config.head_dim if config.vision_config else 128
+            vis_n_heads = (
+                config.vision_config.num_attention_heads if config.vision_config else 16
+            )
+            vis_head_dim = (
+                config.vision_config.head_dim if config.vision_config else 128
+            )
             for src_key in sorted(vision_keys):
                 if src_key == "vision_encoder.patch_conv.weight":
                     arr = reader.read_mlx(src_key).transpose(0, 2, 3, 1)
@@ -584,17 +592,25 @@ def convert_checkpoint(
                 elif src_key == "vision_encoder.ln_pre.weight":
                     vis_out["vision_tower.ln_pre.weight"] = reader.read_mlx(src_key)
                 elif src_key == "pre_mm_projector_norm.weight":
-                    vis_out["multi_modal_projector.norm.weight"] = reader.read_mlx(src_key)
-                elif src_key == "patch_merger.merging_layer.weight":
-                    vis_out["multi_modal_projector.patch_merger.merging_layer.weight"] = (
-                        reader.read_mlx(src_key)
+                    vis_out["multi_modal_projector.norm.weight"] = reader.read_mlx(
+                        src_key
                     )
+                elif src_key == "patch_merger.merging_layer.weight":
+                    vis_out[
+                        "multi_modal_projector.patch_merger.merging_layer.weight"
+                    ] = reader.read_mlx(src_key)
                 elif src_key == "vision_language_adapter.w_in.weight":
-                    vis_out["multi_modal_projector.linear_1.weight"] = reader.read_mlx(src_key)
+                    vis_out["multi_modal_projector.linear_1.weight"] = reader.read_mlx(
+                        src_key
+                    )
                 elif src_key == "vision_language_adapter.w_out.weight":
-                    vis_out["multi_modal_projector.linear_2.weight"] = reader.read_mlx(src_key)
+                    vis_out["multi_modal_projector.linear_2.weight"] = reader.read_mlx(
+                        src_key
+                    )
                 elif src_key.startswith("vision_encoder.transformer.layers."):
-                    prefix_rest = src_key.removeprefix("vision_encoder.transformer.layers.")
+                    prefix_rest = src_key.removeprefix(
+                        "vision_encoder.transformer.layers."
+                    )
                     vlayer, _, vsub = prefix_rest.partition(".")
                     mapped_vsub = _VISION_LAYER_MAP.get(vsub)
                     if mapped_vsub is None:
@@ -608,7 +624,9 @@ def convert_checkpoint(
                             .transpose(0, 2, 1, 3)
                             .reshape(out_dim, in_dim)
                         )
-                    vis_out[f"vision_tower.transformer.layers.{vlayer}.{mapped_vsub}"] = arr
+                    vis_out[
+                        f"vision_tower.transformer.layers.{vlayer}.{mapped_vsub}"
+                    ] = arr
                 else:
                     raise ValueError(f"Unmapped vision tensor: {src_key}")
                 consumed.add(src_key)
@@ -772,7 +790,9 @@ def convert_checkpoint(
             )
 
         weight_map = writer.finish()
-        total_size = sum((dst / fname).stat().st_size for fname in set(weight_map.values()))
+        total_size = sum(
+            (dst / fname).stat().st_size for fname in set(weight_map.values())
+        )
         index = {
             "metadata": {"total_size": total_size},
             "weight_map": weight_map,
@@ -805,8 +825,12 @@ def main() -> None:
     parser = argparse.ArgumentParser(
         description="Convert Mistral Large 5 (NemoChonk) consolidated checkpoint to MLX."
     )
-    parser.add_argument("--src", type=Path, required=True, help="Source Mistral checkpoint dir")
-    parser.add_argument("--dst", type=Path, required=True, help="Destination MLX model dir")
+    parser.add_argument(
+        "--src", type=Path, required=True, help="Source Mistral checkpoint dir"
+    )
+    parser.add_argument(
+        "--dst", type=Path, required=True, help="Destination MLX model dir"
+    )
     parser.add_argument(
         "--no-mtp",
         action="store_true",

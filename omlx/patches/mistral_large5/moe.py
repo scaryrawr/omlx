@@ -1,7 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 """Dense Clamped-ReLU2 FFN and Latent Shortcut MoE for Mistral Large 5."""
 
-
 import mlx.core as mx
 import mlx.nn as nn
 from mlx_lm.models.switch_layers import SwitchLinear, _gather_sort, _scatter_unsort
@@ -72,7 +71,8 @@ class WideResidualReadout(nn.Module):
         factors = mx.sigmoid(self.read_logit.astype(mx.float32)).astype(streams.dtype)
         # Sum over stream axis in float32 for precision matching vLLM
         return mx.sum(
-            streams.astype(mx.float32) * factors.astype(mx.float32)[None, None, :, None],
+            streams.astype(mx.float32)
+            * factors.astype(mx.float32)[None, None, :, None],
             axis=-2,
         ).astype(streams.dtype)
 
@@ -167,7 +167,11 @@ class MistralLatentMoE(nn.Module):
 
         if self.router_biases is not None:
             bias = self.router_biases.astype(mx.float32)
-            keys = (logits + bias) if self.router_bias_space == "logit" else (scores + bias)
+            keys = (
+                (logits + bias)
+                if self.router_bias_space == "logit"
+                else (scores + bias)
+            )
         else:
             keys = scores
 
