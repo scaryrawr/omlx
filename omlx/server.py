@@ -2616,7 +2616,7 @@ async def _prepare_chat_prompt_for_request(
             chat_template_kwargs,
             is_partial,
         )
-        return len(prepared[1]), prepared
+        return len(prepared[1]) + getattr(prepared, "image_tokens", 0), prepared
     processor_kwargs = (
         {"mm_processor_kwargs": mm_processor_kwargs} if mm_processor_kwargs else {}
     )
@@ -6837,7 +6837,7 @@ def _render_chat_prompt_for_thinking_detection(
 ) -> tuple[str, list[int] | None]:
     prepared = kwargs.get("_prepared_prompt")
     if prepared is not None:
-        return prepared
+        return prepared[0], prepared[1]
     tokenizer = getattr(engine, "tokenizer", None)
     if tokenizer is None:
         return "", None

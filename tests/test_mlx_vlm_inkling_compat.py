@@ -9,6 +9,7 @@ batched right-padded prefill parity that the vendored conv_mask wiring
 
 from __future__ import annotations
 
+import importlib
 import json
 import subprocess
 import sys
@@ -143,6 +144,19 @@ def test_route_kernel_accepts_constant_address_space(applied, monkeypatch, token
     expected = selected / mx.sum(selected)
     assert mx.allclose(weights, mx.broadcast_to(expected[:2], (tokens, 2))).item()
     assert mx.allclose(shared, mx.full((tokens, 16), expected[2])).item()
+
+
+def test_masked_scatter_past_int32_elements(applied):
+    inkling = importlib.import_module("mlx_vlm.models.inkling.inkling")
+    length, hidden = 349_526, 6_144
+    embeds = mx.zeros((1, length, hidden), dtype=mx.bfloat16)
+    last_token = (mx.arange(length) == length - 1)[None, :, None]
+    merged = inkling.masked_scatter(
+        embeds,
+        mx.broadcast_to(last_token, embeds.shape),
+        mx.ones((1, hidden), dtype=mx.bfloat16),
+    )
+    assert merged.shape == embeds.shape
 
 
 def _get_model_and_args(vlm_utils, model_type):
