@@ -796,6 +796,30 @@ def test_gdp_decode_compile_preserves_verify_mode_and_rollback(
         assert mx.array_equal(a.view(mx.uint8), b.view(mx.uint8)).item()
 
 
+def test_sparse_mqa_verify_does_not_copy_the_full_kv_cache() -> None:
+    cfg = TextConfig(
+        hidden_size=128,
+        num_attention_heads=16,
+        num_key_value_heads=1,
+        head_dim=256,
+        intermediate_size=256,
+        hybrid_layer_pattern="*",
+        index_topk=2048,
+    )
+    attn = mistral5_sparse_mqa.MistralSparseMQAAttention(cfg, has_indexer=False)
+    q = mx.ones((1, 16, 3, 256), dtype=mx.bfloat16)
+    keys = mx.zeros((1, 1, 65536, 256), dtype=mx.bfloat16)
+    values = mx.ones_like(keys)
+    idx = mx.broadcast_to(mx.arange(2048), (1, 3, 2048))
+    mx.eval(q, keys, values, idx)
+    mx.synchronize()
+    mx.reset_peak_memory()
+    before = mx.get_active_memory()
+    out = attn._sparse_mqa(q, keys[:, :, :-1], values[:, :, :-1], idx, None)
+    mx.eval(out)
+    assert mx.get_peak_memory() - before < keys.nbytes
+
+
 @pytest.mark.parametrize(
     ("head_dim", "q_len", "kv_len", "topk"), [(64, 20, 40, 16), (256, 64, 96, 64)]
 )
