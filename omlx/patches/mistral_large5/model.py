@@ -62,6 +62,17 @@ class Model(nn.Module):
             outputs.append(emb_b)
         return mx.stack(outputs, axis=0)
 
+    def project_image_features(
+        self, pixel_values: mx.array, image_sizes: mx.array
+    ) -> mx.array:
+        assert self.vision_tower is not None and self.multi_modal_projector is not None
+        if pixel_values.ndim == 3:
+            pixel_values = pixel_values[None, ...]
+        hidden, _ = self.vision_tower(
+            pixel_values.transpose(0, 2, 3, 1), image_sizes=image_sizes
+        )
+        return self.multi_modal_projector(hidden.squeeze(0), image_sizes)
+
     def get_input_embeddings(
         self,
         input_ids: mx.array | None = None,
@@ -73,39 +84,23 @@ class Model(nn.Module):
         if pixel_values is None or self.vision_tower is None or self.multi_modal_projector is None:
             return InputEmbeddingsFeatures(inputs_embeds=inputs_embeds)
 
-        image_sizes = kwargs.get("image_sizes")
         cached = kwargs.get("cached_image_features")
         if cached is not None:
             image_features = cached
         elif isinstance(pixel_values, list):
-            feats_list: list[mx.array] = []
-            for idx_img, pv in enumerate(pixel_values):
-                pv_arr = mx.array(pv)
-                if pv_arr.ndim == 3:
-                    pv_arr = pv_arr[None, ...]
-                sz = [image_sizes[idx_img]] if image_sizes is not None else None
-                *_, hidden_states = self.vision_tower(
-                    pv_arr.transpose(0, 2, 3, 1),
-                    output_hidden_states=True,
-                    image_sizes=sz,
-                )
-                selected = hidden_states[-1]
-                if selected.ndim == 3 and selected.shape[0] == 1:
-                    selected = selected.squeeze(0)
-                feats_list.append(self.multi_modal_projector(selected, sz))
-            image_features = mx.concatenate(feats_list, axis=0)
-        else:
-            if pixel_values.ndim == 3:
-                pixel_values = pixel_values[None, ...]
-            *_, hidden_states = self.vision_tower(
-                pixel_values.transpose(0, 2, 3, 1),
-                output_hidden_states=True,
-                image_sizes=image_sizes,
+            image_features = mx.concatenate(
+                [
+                    self.project_image_features(mx.array(pv), mx.array([size]))
+                    for pv, size in zip(
+                        pixel_values, kwargs["image_sizes"], strict=True
+                    )
+                ],
+                axis=0,
             )
-            selected = hidden_states[-1]
-            if selected.ndim == 3 and selected.shape[0] == 1:
-                selected = selected.squeeze(0)
-            image_features = self.multi_modal_projector(selected, image_sizes)
+        else:
+            image_features = self.project_image_features(
+                pixel_values, kwargs["image_sizes"]
+            )
 
         merged = self._merge_image_features(
             self.config.image_token_index,

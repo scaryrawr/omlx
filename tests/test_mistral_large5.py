@@ -11,10 +11,12 @@ import pytest
 from jinja2 import Template
 from mlx.utils import tree_flatten
 from mlx_lm.generate import BatchGenerator
+from PIL import Image
 
 from omlx import oq
 from omlx.adapter.output_parser import detect_output_parser
 from omlx.api.utils import chat_template_preserves_mid_system
+from omlx.cache.vision_feature_cache import VisionFeatureSSDCache
 from omlx.custom_kernels.nax import is_nax_available
 from omlx.engine.vlm import VLMBatchedEngine, _apply_template_thinking_mode
 from omlx.models.vlm import VLMModelAdapter
@@ -660,6 +662,42 @@ def test_patch_merger_matches_unfold_order() -> None:
     assert out[0, 1].item() == x[1, 0].item()
     assert out[0, 2].item() == x[4, 0].item()
     assert out[0, 3].item() == x[5, 0].item()
+
+
+def test_vision_cache_reuses_images_in_growing_tool_history(monkeypatch) -> None:
+    engine = VLMBatchedEngine("mistral_large5")
+    model = Model(_tiny_config(with_vision=True))
+    engine._vlm_model = model
+    engine._processor = SimpleNamespace(tokenizer=_TemplateTok())
+    engine._tokenizer = engine._processor.tokenizer
+    images = [Image.new("RGB", (28, 28), "red"), Image.new("RGB", (56, 28), "blue")]
+    pixels = mx.random.normal((2, 3, 28, 56), key=mx.random.key(12))
+    sizes = mx.array([[28, 28], [28, 56]])
+    ids = mx.array([[1, 10, 3, 10, 10, 4]])
+    expected = model.get_input_embeddings(ids, pixels, image_sizes=sizes).inputs_embeds
+    mx.eval(expected)
+
+    def prepare(processor, *, images, **kwargs):
+        n = len(images)
+        return {
+            "input_ids": ids[:, : 3 * n],
+            "pixel_values": pixels[:n],
+            "image_sizes": sizes[:n],
+        }
+
+    monkeypatch.setattr("mlx_vlm.utils.prepare_inputs", prepare)
+    engine._vision_cache = VisionFeatureSSDCache()
+    try:
+        for n in (1, 2, 2):
+            content = [{"type": "image"} for _ in range(n)]
+            _, embeds, *_ = engine._prepare_vision_inputs(
+                [{"role": "tool", "content": content}], images[:n]
+            )
+            assert mx.allclose(embeds, expected[:, : 3 * n], atol=1e-5).item()
+        assert engine._vision_cache.stats["saves"] == 2
+        assert engine._vision_cache.stats["hits"] == 3
+    finally:
+        engine._vision_cache.close()
 
 
 def test_output_parser_normalizes_mistral5_think_tokens() -> None:

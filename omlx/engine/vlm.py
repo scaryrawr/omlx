@@ -74,6 +74,7 @@ from ..patches.inkling2 import vlm as inkling2_vlm
 from ..patches.inkling2.loopcd import apply_loopcd
 from ..patches.inkling2.processing import Inkling2LiteralImageTokenGuard
 from ..patches.mistral_large5 import loading as mistral_large5_loading
+from ..patches.mistral_large5.model import Model as MistralLarge5Model
 from ..patches.mlx_lm_mtp import drafter_target
 from ..patches.mlx_vlm_minimax_m3_compat import a8 as minimax_a8
 from ..patches.mlx_vlm_pixtral_torch_free import apply_pixtral_torch_free_patch
@@ -4890,9 +4891,21 @@ class VLMBatchedEngine(BaseEngine):
                 and fast_cached_features is None
             ):
                 per_hashes = compute_per_image_hashes(images)
-                cached_per_image = [
-                    self._vision_cache.get(h, self._model_name) for h in per_hashes
-                ]
+                cached_per_image = []
+                for i, h in enumerate(per_hashes):
+                    feature = self._vision_cache.get(h, self._model_name)
+                    if feature is None and isinstance(
+                        self._vlm_model, MistralLarge5Model
+                    ):
+                        # Pixtral masks attention between images. Projecting each
+                        # miss separately avoids a quadratic mask over the history.
+                        feature = self._vlm_model.project_image_features(
+                            pixel_values[i],
+                            extra_model_inputs["image_sizes"][i : i + 1],
+                        )
+                        mx.eval(feature)
+                        self._vision_cache.put(h, self._model_name, feature)
+                    cached_per_image.append(feature)
 
                 # Per-image entries are keyed by the image alone, but the
                 # number of soft tokens an image encodes to depends on the
