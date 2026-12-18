@@ -79,7 +79,10 @@ from ..patches.inkling2 import vlm as inkling2_vlm
 from ..patches.inkling2.loopcd import apply_loopcd
 from ..patches.inkling2.processing import Inkling2LiteralImageTokenGuard
 from ..patches.mistral_large5 import loading as mistral_large5_loading
-from ..patches.mistral_large5.processing import MistralEffortHistory
+from ..patches.mistral_large5.processing import (
+    MistralEffortHistory,
+    mistral_reasoning_effort,
+)
 from ..patches.mlx_lm_mtp import drafter_target
 from ..patches.mlx_vlm_minimax_m3_compat import a8 as minimax_a8
 from ..patches.mlx_vlm_pixtral_torch_free import apply_pixtral_torch_free_patch
@@ -518,6 +521,10 @@ def _apply_template_thinking_mode(
     _apply_inkling2_reasoning_mode(model_type, template_kwargs)
     _apply_ernie5_5_reasoning_mode(model_type, template_kwargs)
     _apply_qwen4_moe_reasoning_mode(model_type, template_kwargs)
+    if model_type == "mistral_large5":
+        effort = mistral_reasoning_effort(template_kwargs.get("reasoning_effort"))
+        if effort is not None:
+            template_kwargs["reasoning_effort"] = effort
 
 
 def _iter_token_ids(value: Any):

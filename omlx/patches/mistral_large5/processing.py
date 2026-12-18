@@ -140,6 +140,27 @@ CHAT_TEMPLATE = """\
 """
 
 
+_EFFORT_ALIASES = {
+    "off": "low",
+    "none": "low",
+    "minimal": "low",
+    "moderate": "high",
+    "medium": "high",
+    "xhigh": "max",
+    "maximum": "max",
+    "ultra": "max",
+}
+
+
+def mistral_reasoning_effort(value: object) -> str | None:
+    if not isinstance(value, str):
+        return None
+    effort = value.strip().lower()
+    if effort in ("low", "high", "max"):
+        return effort
+    return _EFFORT_ALIASES.get(effort)
+
+
 _MESSAGE_LOOP = "{%- for message in messages -%}"
 _TURN_SETTINGS = """
     {%- if loop.index0 in effort_changes -%}
@@ -157,7 +178,6 @@ class MistralEffortHistory(EffortHistory):
             # Earlier conversions have the same message loop but different effort aliases.
             if loop and body == CHAT_TEMPLATE.strip().partition(_MESSAGE_LOOP)[2]:
                 self._template = header + loop + _TURN_SETTINGS + body
-                self._low_aliases = "'none', 'minimal'" in header
 
     def template_kwargs(self, plan: EffortPlan, kwargs: dict | None) -> dict | None:
         if len(plan.changes) == 1:
@@ -172,17 +192,14 @@ class MistralEffortHistory(EffortHistory):
     def _effort(self, options: dict) -> str | None:
         if not self._template:
             return None
-        effort = str(options.get("reasoning_effort", "")).strip().lower()
-        if effort in ("none", "minimal") and self._low_aliases:
-            effort = "low"
-        elif effort not in ("low", "high", "max"):
-            effort = (
-                "low"
-                if options.get("enable_thinking", self._enable_thinking) is False
-                else "high"
-            )
-
-        return effort
+        effort = mistral_reasoning_effort(options.get("reasoning_effort"))
+        if effort is not None:
+            return effort
+        return (
+            "low"
+            if options.get("enable_thinking", self._enable_thinking) is False
+            else "high"
+        )
 
 
 def _bytes_to_unicode() -> dict[int, str]:

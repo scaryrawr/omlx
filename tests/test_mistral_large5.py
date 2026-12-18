@@ -27,7 +27,7 @@ from omlx.api.utils import (
 )
 from omlx.custom_kernels.nax import is_nax_available
 from omlx.engine.base import GenerationOutput
-from omlx.engine.vlm import VLMBatchedEngine
+from omlx.engine.vlm import VLMBatchedEngine, _apply_template_thinking_mode
 from omlx.model_discovery import VLM_MODEL_TYPES, VLM_NATIVE_TEXT_MODEL_TYPES
 from omlx.models.vlm import VLMModelAdapter
 from omlx.patches.mistral_large5 import loading
@@ -1503,6 +1503,22 @@ def test_oq3_5_keeps_the_oq3_plan_and_the_release_routed_up(
     assert plans[3.5] == plans[3]
 
 
+def test_gdp_prefill_conv_state_does_not_hold_the_chunk() -> None:
+    lm = Model(_tiny_config()).language_model
+    attn = lm.model.layers[0].self_attn
+    cache = lm.make_cache()[0]
+    x = mx.random.normal((1, 4096, attn.hidden_size), key=mx.random.key(3))
+    mx.eval(lm.parameters(), x)
+    mx.eval(attn(x, cache=cache), cache[0], cache[1])
+    del x
+    mx.synchronize()
+    state_bytes = cache[0].nbytes
+    before = mx.get_active_memory()
+    cache[0] = None
+    mx.synchronize()
+    assert before - mx.get_active_memory() < 2 * state_bytes
+
+
 @needs_nax
 def test_gdp_decode_compile_preserves_verify_mode_and_rollback(
     monkeypatch: pytest.MonkeyPatch,
@@ -1642,20 +1658,24 @@ def test_sparse_mqa_gathered_matches_dense_masked_sdpa(
 
 
 @pytest.mark.parametrize(
-    "kwargs",
+    ("kwargs", "effort"),
     [
-        {"enable_thinking": False},
-        {"reasoning_effort": "none"},
-        {"reasoning_effort": "minimal"},
+        ({"enable_thinking": False}, "low"),
+        ({"reasoning_effort": "none"}, "low"),
+        ({"reasoning_effort": "minimal"}, "low"),
+        ({"enable_thinking": False, "reasoning_effort": "off"}, "low"),
+        ({"reasoning_effort": "medium"}, "high"),
+        ({"reasoning_effort": "xhigh"}, "max"),
     ],
 )
-def test_thinking_off_requests_low_reasoning_effort(kwargs) -> None:
+def test_reasoning_effort_renders_a_trained_level(kwargs, effort) -> None:
+    _apply_template_thinking_mode("mistral_large5", kwargs)
     prompt = _TemplateTok().apply_chat_template(
         [{"role": "user", "content": "hi"}], **kwargs
     )
     assert (
         prompt
-        == '<s>[MODEL_SETTINGS]{"reasoning_effort": "low"}[/MODEL_SETTINGS][INST]hi[/INST]'
+        == f'<s>[MODEL_SETTINGS]{{"reasoning_effort": "{effort}"}}[/MODEL_SETTINGS][INST]hi[/INST]'
     )
 
 
@@ -1725,6 +1745,13 @@ async def test_effort_switch_preserves_completed_turns_and_tool_results(monkeypa
         follow, chat_template_kwargs=low
     ).prompt == tok.apply_chat_template(follow, tokenize=False, **low)
     await engine.chat(first, _prepared_prompt=initial)
+    assert (
+        engine.prepare_chat_prompt(
+            follow, chat_template_kwargs={"reasoning_effort": "xhigh"}
+        ).prompt
+        == initial.prompt
+        + 'ok</s>[MODEL_SETTINGS]{"reasoning_effort": "max"}[/MODEL_SETTINGS][INST]next[/INST]'
+    )
     switched = engine.prepare_chat_prompt(follow, chat_template_kwargs=low)
     assert (
         switched.prompt
