@@ -2461,6 +2461,9 @@ class VLMBatchedEngine(BaseEngine):
                         lazy=getattr(
                             self._model_settings, "moe_expert_offload_enabled", False
                         ),
+                        load_vision=not bool(
+                            getattr(self._model_settings, "skip_vision_encoder", False)
+                        ),
                         trust_remote_code=self._trust_remote_code,
                     )
                 if model_type in INKLING2_MODEL_TYPES:
@@ -4924,13 +4927,13 @@ class VLMBatchedEngine(BaseEngine):
                 field="messages",
             )
         if (
-            is_qwen4_exp_model_type(model_type)
+            (is_qwen4_exp_model_type(model_type) or model_type == "mistral_large5")
             and (num_images or num_videos)
             and "vision_tower" not in self._vlm_model
         ):
             raise InvalidRequestError(
-                "This checkpoint is a text-only conversion and does not support "
-                "image or video input.",
+                "This model is loaded without a vision encoder and does not "
+                "support image or video input.",
                 field="messages",
             )
 

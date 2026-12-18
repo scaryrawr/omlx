@@ -4639,6 +4639,7 @@ def estimate_bpw_and_size(
     engram_plan = resolve_engram_precision(
         source, config, engram_precision, preserve_ngram_table
     )
+    oq_level, keep_routed_up = mistral_large5_oq.plan_level(config, oq_level)
     if text_only and decision_kind(source, config) == "d3":
         raise ValueError("Decision 3.0 requires its vision encoder")
     if text_only and config.get("model_type") == LING_VL_MODEL_TYPE:
@@ -4886,6 +4887,10 @@ def estimate_bpw_and_size(
         config["_oq_boost_map"] = plan.boost_map
     else:
         config["_oq_boost_map"] = {}
+    if keep_routed_up:
+        config["_oq_boost_map"].update(
+            mistral_large5_oq.routed_up_formats(named_shapes)
+        )
 
     total_params = 0
     total_weighted_bits = 0
@@ -8237,6 +8242,7 @@ def quantize_oq_streaming(
     _validate_oq_dtype_for_model(config, dtype)
     ernie5_5_oq.check_level(config, oq_level)
     mistral_large5_oq.check_level(config, oq_level)
+    oq_level, keep_routed_up = mistral_large5_oq.plan_level(config, oq_level)
     if decision_kind(source, config) == "d3":
         if text_only:
             raise ValueError(
@@ -8790,6 +8796,13 @@ def quantize_oq_streaming(
         )
     else:
         config["_oq_boost_map"] = {}
+    if keep_routed_up:
+        routed_up = mistral_large5_oq.routed_up_formats(named_shapes)
+        config["_oq_boost_map"].update(routed_up)
+        logger.info(
+            f"oQ3.5: {len(routed_up)} routed up projections keep the release "
+            "MXFP4 over the oQ3 plan"
+        )
 
     # oQh widths of the decoder linears, from the bytes the affine plan gives them.
     oqh_plan: dict[str, int] = {}
