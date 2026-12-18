@@ -276,8 +276,10 @@ class MistralSparseMQAAttention(nn.Module):
             )
 
         outs: list[mx.array] = []
-        k_flat = keys.squeeze(1)
-        v_flat = values.squeeze(1)
+        # Integer indexing the singleton batch in MLX copies the entire KV prefix.
+        axes = (0, 1) if batch == 1 else (1,)
+        k_flat = keys.squeeze(axes)
+        v_flat = values.squeeze(axes)
         topk = topk_idx.shape[-1]
         b_idx = mx.arange(batch, dtype=mx.int32)[:, None, None] if batch > 1 else None
         for start in range(0, q_len, _SPARSE_MQA_MICRO_CHUNK):
@@ -287,8 +289,8 @@ class MistralSparseMQAAttention(nn.Module):
             idx_c = topk_idx[:, start:end, :]
             val_c = valid[:, start:end, :]
             if b_idx is None:
-                k_sel = k_flat[0][idx_c]
-                v_sel = v_flat[0][idx_c]
+                k_sel = k_flat[idx_c]
+                v_sel = v_flat[idx_c]
             else:
                 k_sel = k_flat[b_idx, idx_c]
                 v_sel = v_flat[b_idx, idx_c]

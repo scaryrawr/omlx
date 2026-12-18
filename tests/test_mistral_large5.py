@@ -15,6 +15,7 @@ from jinja2 import Template
 from mlx.utils import tree_flatten
 from mlx_lm.generate import BatchGenerator
 from mlx_lm.models.cache import ArraysCache, CacheList, KVCache
+from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
 
@@ -25,6 +26,7 @@ from omlx.api.utils import (
     chat_template_preserves_mid_system,
     uses_native_reasoning_content,
 )
+from omlx.cache.vision_feature_cache import VisionFeatureSSDCache
 from omlx.custom_kernels.nax import is_nax_available
 from omlx.engine.base import GenerationOutput
 from omlx.engine.vlm import VLMBatchedEngine, _apply_template_thinking_mode
@@ -315,6 +317,42 @@ def test_patch_merger_matches_unfold_order() -> None:
     assert out[0, 1].item() == x[1, 0].item()
     assert out[0, 2].item() == x[4, 0].item()
     assert out[0, 3].item() == x[5, 0].item()
+
+
+def test_vision_cache_reuses_images_in_growing_tool_history(monkeypatch) -> None:
+    engine = VLMBatchedEngine("mistral_large5")
+    model = Model(_tiny_config(with_vision=True))
+    engine._vlm_model = model
+    engine._processor = SimpleNamespace(tokenizer=_TemplateTok())
+    engine._tokenizer = engine._processor.tokenizer
+    images = [Image.new("RGB", (28, 28), "red"), Image.new("RGB", (56, 28), "blue")]
+    pixels = mx.random.normal((2, 3, 28, 56), key=mx.random.key(12))
+    sizes = mx.array([[28, 28], [28, 56]])
+    ids = mx.array([[1, 10, 3, 10, 10, 4]])
+    expected = model.get_input_embeddings(ids, pixels, image_sizes=sizes).inputs_embeds
+    mx.eval(expected)
+
+    def prepare(processor, *, images, **kwargs):
+        n = len(images)
+        return {
+            "input_ids": ids[:, : 3 * n],
+            "pixel_values": pixels[:n],
+            "image_sizes": sizes[:n],
+        }
+
+    monkeypatch.setattr("mlx_vlm.utils.prepare_inputs", prepare)
+    engine._vision_cache = VisionFeatureSSDCache()
+    try:
+        for n in (1, 2, 2):
+            content = [{"type": "image"} for _ in range(n)]
+            _, embeds, *_ = engine._prepare_vision_inputs(
+                [{"role": "tool", "content": content}], images[:n]
+            )
+            assert mx.allclose(embeds, expected[:, : 3 * n], atol=1e-5).item()
+        assert engine._vision_cache.stats["saves"] == 2
+        assert engine._vision_cache.stats["hits"] == 3
+    finally:
+        engine._vision_cache.close()
 
 
 def test_tool_parser_and_discovery_registration() -> None:
@@ -1593,6 +1631,30 @@ def test_gdp_decode_compile_preserves_verify_mode_and_rollback(
     lm.eval()
     for a, b in zip(replay(True), updated):
         assert mx.array_equal(a.view(mx.uint8), b.view(mx.uint8)).item()
+
+
+def test_sparse_mqa_verify_does_not_copy_the_full_kv_cache() -> None:
+    cfg = TextConfig(
+        hidden_size=128,
+        num_attention_heads=16,
+        num_key_value_heads=1,
+        head_dim=256,
+        intermediate_size=256,
+        hybrid_layer_pattern="*",
+        index_topk=2048,
+    )
+    attn = mistral5_sparse_mqa.MistralSparseMQAAttention(cfg, has_indexer=False)
+    q = mx.ones((1, 16, 3, 256), dtype=mx.bfloat16)
+    keys = mx.zeros((1, 1, 65536, 256), dtype=mx.bfloat16)
+    values = mx.ones_like(keys)
+    idx = mx.broadcast_to(mx.arange(2048), (1, 3, 2048))
+    mx.eval(q, keys, values, idx)
+    mx.synchronize()
+    mx.reset_peak_memory()
+    before = mx.get_active_memory()
+    out = attn._sparse_mqa(q, keys[:, :, :-1], values[:, :, :-1], idx, None)
+    mx.eval(out)
+    assert mx.get_peak_memory() - before < keys.nbytes
 
 
 @pytest.mark.parametrize(
