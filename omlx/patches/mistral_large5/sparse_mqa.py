@@ -296,7 +296,7 @@ class MistralSparseMQAAttention(nn.Module):
             bias = None
             if isinstance(mask, mx.array) and mask.ndim == 4 and mask.dtype != mx.bool_:
                 bias = mx.take_along_axis(mask[:, 0, start:end, :], idx_c, axis=-1)
-            if q_len >= _SPARSE_MQA_BATCHED_ROWS:
+            if q_len >= _SPARSE_MQA_BATCHED_ROWS or bias is not None:
                 scores = (
                     mx.matmul(q_c, k_sel.swapaxes(-1, -2)).astype(mx.float32)
                     * self.scale
@@ -309,15 +309,12 @@ class MistralSparseMQAAttention(nn.Module):
                 continue
 
             eff_b = batch * chunk_len
-            selected_mask = val_c
-            if bias is not None:
-                selected_mask = mx.where(val_c, bias, -mx.inf)
             out_c = mx.fast.scaled_dot_product_attention(
                 q_c.reshape(eff_b, self.num_heads, 1, self.head_dim),
                 k_sel.reshape(eff_b, 1, topk, self.head_dim),
                 v_sel.reshape(eff_b, 1, topk, self.v_head_dim),
                 scale=self.scale,
-                mask=selected_mask.reshape(eff_b, 1, 1, topk),
+                mask=val_c.reshape(eff_b, 1, 1, topk),
             )
             out_c = out_c.reshape(
                 batch, chunk_len, self.num_heads, self.v_head_dim

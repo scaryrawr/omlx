@@ -1625,9 +1625,9 @@ def test_sparse_mqa_gathered_matches_dense_masked_sdpa(
         )
         biased = attn._sparse_mqa(q, k, v, idx, bias)
         expected = mx.fast.scaled_dot_product_attention(
-            q,
-            k,
-            v,
+            q.astype(mx.float32),
+            k.astype(mx.float32),
+            v.astype(mx.float32),
             scale=attn.scale,
             mask=mx.where(sel_mask[:, None], bias, -mx.inf),
         )
