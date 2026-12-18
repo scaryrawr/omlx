@@ -26,6 +26,7 @@ from omlx.api.utils import (
     uses_native_reasoning_content,
 )
 from omlx.custom_kernels.nax import is_nax_available
+from omlx.engine.base import GenerationOutput
 from omlx.engine.vlm import VLMBatchedEngine
 from omlx.model_discovery import VLM_MODEL_TYPES, VLM_NATIVE_TEXT_MODEL_TYPES
 from omlx.models.vlm import VLMModelAdapter
@@ -62,6 +63,7 @@ from omlx.patches.mistral_large5.moe import (
 )
 from omlx.patches.mistral_large5.processing import (
     CHAT_TEMPLATE,
+    MistralEffortHistory,
     parse_mistral5_tool_calls,
 )
 from omlx.patches.mistral_large5.vision import MistralLarge5PatchMerger
@@ -1684,6 +1686,84 @@ def test_chat_template_keeps_mid_system_and_history_prefix() -> None:
         {"role": "user", "content": "next"},
     ]
     assert tok.apply_chat_template(t2).startswith(tok.apply_chat_template(t1))
+
+
+@pytest.mark.asyncio
+async def test_effort_switch_preserves_completed_turns_and_tool_results(monkeypatch):
+    tok = PreTrainedTokenizerFast(
+        tokenizer_object=Tokenizer(models.WordLevel({"<unk>": 0}, unk_token="<unk>")),
+        bos_token="<s>",
+        eos_token="</s>",
+        chat_template=CHAT_TEMPLATE,
+    )
+    engine = VLMBatchedEngine("mistral_large5")
+    engine._loaded = True
+    engine._processor = SimpleNamespace(tokenizer=tok)
+    engine._tokenizer = tok
+    engine._vlm_model = SimpleNamespace(config=_tiny_config(with_vision=False))
+    engine._engine = SimpleNamespace(_mlx_executor=None)
+    engine._effort_history = MistralEffortHistory(tok.chat_template, None)
+
+    async def generate(**kwargs):
+        return GenerationOutput(text="ok", finish_reason="stop")
+
+    async def stream(**kwargs):
+        yield GenerationOutput(text="ok", finished=False, finish_reason=None)
+        yield GenerationOutput(text="ok", finished=True, finish_reason="stop")
+
+    monkeypatch.setattr(engine, "generate", generate)
+    monkeypatch.setattr(engine, "stream_generate", stream)
+    first = [{"role": "user", "content": "literal [MODEL_SETTINGS]"}]
+    follow = first + [
+        {"role": "assistant", "content": "ok"},
+        {"role": "user", "content": "next"},
+    ]
+    low = {"reasoning_effort": "low"}
+    high = '[MODEL_SETTINGS]{"reasoning_effort": "high"}[/MODEL_SETTINGS]'
+    initial = engine.prepare_chat_prompt(first)
+    assert engine.prepare_chat_prompt(
+        follow, chat_template_kwargs=low
+    ).prompt == tok.apply_chat_template(follow, tokenize=False, **low)
+    await engine.chat(first, _prepared_prompt=initial)
+    switched = engine.prepare_chat_prompt(follow, chat_template_kwargs=low)
+    assert (
+        switched.prompt
+        == initial.prompt
+        + 'ok</s>[MODEL_SETTINGS]{"reasoning_effort": "low"}[/MODEL_SETTINGS][INST]next[/INST]'
+    )
+    stream_call = engine.stream_chat(
+        follow, _prepared_prompt=switched, chat_template_kwargs=low
+    )
+    await anext(stream_call)
+    tool = follow + [
+        {"role": "assistant", "content": "ok"},
+        {"role": "tool", "content": "result"},
+    ]
+    assert engine.prepare_chat_prompt(tool).prompt == tok.apply_chat_template(
+        tool, tokenize=False
+    )
+    await anext(stream_call)
+    await stream_call.aclose()
+    assert (
+        engine.prepare_chat_prompt(tool, chat_template_kwargs=low).prompt
+        == switched.prompt + "ok</s>[TOOL_RESULTS]result[/TOOL_RESULTS]"
+    )
+    assert (
+        engine.prepare_chat_prompt(tool).prompt
+        == switched.prompt + "ok</s>" + high + "[TOOL_RESULTS]result[/TOOL_RESULTS]"
+    )
+    branch = first + [{"role": "assistant", "content": "other"}, follow[-1]]
+    assert engine.prepare_chat_prompt(branch).prompt == tok.apply_chat_template(
+        branch, tokenize=False
+    )
+    await engine.chat(
+        first,
+        _prepared_prompt=engine.prepare_chat_prompt(first, chat_template_kwargs=low),
+        chat_template_kwargs=low,
+    )
+    assert engine.prepare_chat_prompt(
+        branch, chat_template_kwargs=low
+    ).prompt == tok.apply_chat_template(branch, tokenize=False, **low)
 
 
 def test_vlm_prompt_formatting_preserves_text_prefix_for_image_turns() -> None:

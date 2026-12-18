@@ -34,7 +34,10 @@ from omlx.lora_adapters import LoRALinear
 from omlx.patches import mlx_vlm_qwen4_exp_compat as compat
 from omlx.patches import qwen35_yarn, row_exact_qmv
 from omlx.patches.ernie5_5.processing import TokenizedPrompt
-from omlx.patches.mlx_vlm_qwen4_exp_compat.chat import install_segment_chat
+from omlx.patches.mlx_vlm_qwen4_exp_compat.chat import (
+    Qwen4EffortHistory,
+    install_segment_chat,
+)
 from omlx.patches.mlx_vlm_qwen4_exp_compat.residency import (
     qwen4_exp_residency_estimate,
 )
@@ -164,6 +167,61 @@ def test_segment_chat_keeps_encoder_ids_and_rejects_partial():
     assert tokenizer.tool_parser is qwen3_coder.parse_tool_call
     with pytest.raises(InvalidRequestError, match="partial"):
         processor.apply_chat_template(messages, continue_final_message=True)
+
+
+def test_qwen4_effort_switch_preserves_segments_and_resumes_thinking():
+    class TokenizerWithThinking(_SegmentTokenizer):
+        def apply_chat_template(self, messages, tokenize=False, **kwargs):
+            self.messages = messages
+            ids = super().apply_chat_template(messages, tokenize=True, **kwargs)
+            return ids if tokenize else "assistant\n<think>"
+
+        def tokenize_segment(self, text, *, allow_special):
+            assert (text, allow_special) == ("</think>", True)
+            return [9]
+
+    tokenizer = TokenizerWithThinking()
+    processor = SimpleNamespace(tokenizer=tokenizer)
+    install_segment_chat(processor)
+    history = Qwen4EffortHistory(None)
+    first = [{"role": "user", "content": "lookup"}]
+    history.remember(history.plan(first, None, {"reasoning_effort": "high"}))
+    tools = first + [
+        {"role": "assistant", "content": "ok"},
+        {"role": "tool", "content": "a"},
+        {"role": "tool", "content": "b"},
+    ]
+    off = history.plan(tools, None, {"reasoning_effort": "none"})
+    prompt = processor.apply_chat_template(tools, **history.template_kwargs(off, {}))
+    assert (str(prompt), prompt.token_ids) == (
+        "assistant\n<think></think>",
+        (7, 1000, 9),
+    )
+    assert tokenizer.kwargs["reasoning_effort"] == "high"
+    off_message = {"role": "system", "content": "Reasoning effort is set to off."}
+    assert tokenizer.messages == tools[:2] + [off_message] + tools[2:]
+    history.remember(off)
+    follow = tools + [
+        {"role": "assistant", "content": "done"},
+        {"role": "user", "content": "next"},
+    ]
+    resume = history.plan(follow, None, {"reasoning_effort": "max"})
+    prompt = processor.apply_chat_template(
+        follow, **history.template_kwargs(resume, {})
+    )
+    assert (str(prompt), prompt.token_ids) == ("assistant\n<think>", (7, 1000))
+    assert tokenizer.messages == follow[:2] + [off_message] + follow[2:-1] + [
+        {"role": "system", "content": "Reasoning effort is set to xhigh."},
+        follow[-1],
+    ]
+
+    initially_off = Qwen4EffortHistory(False)
+    initially_off.remember(initially_off.plan(first, None, {}))
+    high = {"reasoning_effort": "high"}
+    assert (
+        initially_off.template_kwargs(initially_off.plan(follow, None, high), high)
+        == high
+    )
 
 
 def test_segment_chat_takes_ids_from_a_compat_tokenizer():

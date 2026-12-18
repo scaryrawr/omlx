@@ -22,6 +22,7 @@ from tokenizers.models import BPE
 from tokenizers.pre_tokenizers import ByteLevel, Split
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
 
+from ..effort_history import EffortHistory, EffortPlan
 from .config import ModelConfig
 
 THINK_START = "[THINK]"
@@ -137,6 +138,51 @@ CHAT_TEMPLATE = """\
     {%- endif -%}
 {%- endfor -%}
 """
+
+
+_MESSAGE_LOOP = "{%- for message in messages -%}"
+_TURN_SETTINGS = """
+    {%- if loop.index0 in effort_changes -%}
+        {{- '[MODEL_SETTINGS]{"reasoning_effort": "' + effort_changes[loop.index0] + '"}[/MODEL_SETTINGS]' -}}
+    {%- endif -%}
+"""
+
+
+class MistralEffortHistory(EffortHistory):
+    def __init__(self, template: str, enable_thinking: bool | None):
+        super().__init__(enable_thinking)
+        self._template = None
+        if isinstance(template, str):
+            header, loop, body = template.strip().partition(_MESSAGE_LOOP)
+            # Earlier conversions have the same message loop but different effort aliases.
+            if loop and body == CHAT_TEMPLATE.strip().partition(_MESSAGE_LOOP)[2]:
+                self._template = header + loop + _TURN_SETTINGS + body
+                self._low_aliases = "'none', 'minimal'" in header
+
+    def template_kwargs(self, plan: EffortPlan, kwargs: dict | None) -> dict | None:
+        if len(plan.changes) == 1:
+            return kwargs
+        return {
+            **(kwargs or {}),
+            "chat_template": self._template,
+            "reasoning_effort": plan.changes[0][1],
+            "effort_changes": dict(plan.changes[1:]),
+        }
+
+    def _effort(self, options: dict) -> str | None:
+        if not self._template:
+            return None
+        effort = str(options.get("reasoning_effort", "")).strip().lower()
+        if effort in ("none", "minimal") and self._low_aliases:
+            effort = "low"
+        elif effort not in ("low", "high", "max"):
+            effort = (
+                "low"
+                if options.get("enable_thinking", self._enable_thinking) is False
+                else "high"
+            )
+
+        return effort
 
 
 def _bytes_to_unicode() -> dict[int, str]:

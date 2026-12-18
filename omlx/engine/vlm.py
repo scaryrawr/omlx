@@ -69,6 +69,7 @@ from ..model_settings import (
 from ..models.vlm import VLMModelAdapter
 from ..oqh.format import is_oqh_checkpoint
 from ..patches import qwen35_packed_linear
+from ..patches.effort_history import EffortHistory, EffortPlan
 from ..patches.ernie5_5 import loading as ernie5_5_loading
 from ..patches.ernie5_5.processing import TokenizedPrompt
 from ..patches.gemma3_prefill_linear import apply_gemma3_prefill_linear_patch
@@ -78,10 +79,15 @@ from ..patches.inkling2 import vlm as inkling2_vlm
 from ..patches.inkling2.loopcd import apply_loopcd
 from ..patches.inkling2.processing import Inkling2LiteralImageTokenGuard
 from ..patches.mistral_large5 import loading as mistral_large5_loading
+from ..patches.mistral_large5.processing import MistralEffortHistory
 from ..patches.mlx_lm_mtp import drafter_target
 from ..patches.mlx_vlm_minimax_m3_compat import a8 as minimax_a8
 from ..patches.mlx_vlm_pixtral_torch_free import apply_pixtral_torch_free_patch
-from ..patches.mlx_vlm_qwen4_exp_compat.chat import install_segment_chat
+from ..patches.mlx_vlm_qwen4_exp_compat.chat import (
+    QWEN4_MOE_EFFORT_ALIASES,
+    Qwen4EffortHistory,
+    install_segment_chat,
+)
 from ..patches.muse_spark import model as muse_spark_model
 from ..prefill_helper.adapters import adapter_for_model as stage_adapter_for
 from ..prefill_helper.manager import PrefillHelperManager
@@ -351,6 +357,14 @@ class _VLMMediaPrompt(NamedTuple):
     image_tokens: int
 
 
+class _EffortPreparedPrompt(NamedTuple):
+    prompt: str
+    token_ids: list[int]
+    image_tokens: int
+    for_generation: bool
+    plan: EffortPlan
+
+
 def _is_missing_chat_template_error(exc: ValueError) -> bool:
     """True when apply_chat_template failed because no chat template is set.
 
@@ -474,22 +488,6 @@ def _apply_ernie5_5_reasoning_mode(
         )
 
 
-_QWEN4_MOE_EFFORT_ALIASES: dict[str, str] = {
-    "off": "off",
-    "none": "off",
-    "no_think": "off",
-    "minimal": "low",
-    "low": "low",
-    "moderate": "high",
-    "medium": "high",
-    "high": "high",
-    "xhigh": "xhigh",
-    "max": "xhigh",
-    "maximum": "xhigh",
-    "ultra": "xhigh",
-}
-
-
 def _apply_qwen4_moe_reasoning_mode(
     model_type: str | None,
     template_kwargs: dict[str, Any],
@@ -503,7 +501,7 @@ def _apply_qwen4_moe_reasoning_mode(
     if not normalized:
         template_kwargs.pop("reasoning_effort", None)
         return
-    mapped = _QWEN4_MOE_EFFORT_ALIASES.get(normalized)
+    mapped = QWEN4_MOE_EFFORT_ALIASES.get(normalized)
     if mapped is not None:
         # Qwen4ChatEncoder rejects enable_thinking alongside a differing reasoning_effort.
         template_kwargs.pop("enable_thinking", None)
@@ -2047,6 +2045,8 @@ class VLMBatchedEngine(BaseEngine):
     during prefill while maintaining full BatchGenerator compatibility.
     """
 
+    _effort_history: EffortHistory | None = None
+
     def __init__(
         self,
         model_name: str,
@@ -2917,6 +2917,14 @@ class VLMBatchedEngine(BaseEngine):
                 f"VLM processor for {self._model_name} did not provide a usable tokenizer"
             )
         self._prefix_tokens = prefix_token_cache_for(self._tokenizer)
+        if self.model_type == "mistral_large5":
+            self._effort_history = MistralEffortHistory(
+                self._tokenizer.chat_template, self._enable_thinking
+            )
+        elif self.model_type == "qwen4_moe" and callable(
+            getattr(self._tokenizer, "tokenize_segment", None)
+        ):
+            self._effort_history = Qwen4EffortHistory(self._enable_thinking)
         self._literal_media_pattern = _literal_media_token_pattern(
             self._processor, self._tokenizer, self.model_type
         )
@@ -3481,6 +3489,7 @@ class VLMBatchedEngine(BaseEngine):
                 "_adapter",
                 "_tokenizer",
                 "_prefix_tokens",
+                "_effort_history",
                 "_grammar_compiler",
                 "_vlm_mtp_drafter",
                 "_dflash_drafter",
@@ -5613,7 +5622,9 @@ class VLMBatchedEngine(BaseEngine):
 
             try:
                 return apply_chat_template_with_reasoning_effort_fallback(
-                    self._tokenizer,
+                    self._processor
+                    if isinstance(template_kwargs.get("_effort_plan"), EffortPlan)
+                    else self._tokenizer,
                     messages,
                     template_kwargs,
                     is_harmony=self.model_type == "gpt_oss",
@@ -6023,6 +6034,14 @@ class VLMBatchedEngine(BaseEngine):
                 logger.info(f"[vlm_stream_generate] Aborting request {request_id}")
                 await engine.abort_request(request_id)
 
+    def _record_effort(self, plan: EffortPlan, output: GenerationOutput) -> None:
+        if self._effort_history and output.finish_reason in (
+            "stop",
+            "length",
+            "tool_calls",
+        ):
+            self._effort_history.remember(plan)
+
     async def chat(
         self,
         messages: list[dict[str, Any]],
@@ -6098,7 +6117,8 @@ class VLMBatchedEngine(BaseEngine):
         if system_prefix:
             kwargs["system_prefix_ids"] = system_prefix
 
-        return await self.generate(
+        plan = kwargs.pop("_effort_plan", None)
+        output = await self.generate(
             prompt=prompt,
             max_tokens=max_tokens,
             temperature=temperature,
@@ -6115,6 +6135,9 @@ class VLMBatchedEngine(BaseEngine):
             tools=tools,
             **kwargs,
         )
+        if plan:
+            self._record_effort(plan, output)
+        return output
 
     async def preflight_chat(
         self,
@@ -6397,6 +6420,7 @@ class VLMBatchedEngine(BaseEngine):
         if system_prefix:
             kwargs["system_prefix_ids"] = system_prefix
 
+        plan = kwargs.pop("_effort_plan", None)
         async for output in self.stream_generate(
             prompt=prompt,
             max_tokens=max_tokens,
@@ -6414,6 +6438,8 @@ class VLMBatchedEngine(BaseEngine):
             tools=tools,
             **kwargs,
         ):
+            if plan and output.finished:
+                self._record_effort(plan, output)
             yield output
 
     def _is_unlimited_ocr_2(self) -> bool:
@@ -6567,6 +6593,23 @@ class VLMBatchedEngine(BaseEngine):
         prepared = kwargs.pop("_prepared_prompt", None)
         if isinstance(prepared, _VLMPreparedPrompt):
             return prepared.token_ids, None, None, None, 0, []
+        if self._effort_history:
+            plan = (
+                prepared.plan
+                if isinstance(prepared, _EffortPreparedPrompt)
+                else self._effort_history.plan(messages, tools, ct_kwargs)
+            )
+            if plan:
+                if not kwargs.get("skip_cache_store") and not kwargs.get(
+                    "bypass_prefix_cache"
+                ):
+                    kwargs["_effort_plan"] = plan
+                if (
+                    isinstance(prepared, _EffortPreparedPrompt)
+                    and prepared.for_generation
+                ):
+                    return prepared.token_ids, None, None, None, 0, []
+                ct_kwargs = self._effort_history.template_kwargs(plan, ct_kwargs)
 
         media_messages, text_messages, images, audio, videos = (
             self._extract_request_media(messages)
@@ -7114,7 +7157,7 @@ class VLMBatchedEngine(BaseEngine):
         tools: list[dict] | None = None,
         chat_template_kwargs: dict[str, Any] | None = None,
         is_partial: bool | None = None,
-    ) -> _VLMPreparedPrompt | _VLMMediaPrompt:
+    ) -> _VLMPreparedPrompt | _VLMMediaPrompt | _EffortPreparedPrompt:
         """Render and tokenize the prompt for reuse within one request.
 
         A text-only request is rendered and encoded the way
@@ -7128,6 +7171,13 @@ class VLMBatchedEngine(BaseEngine):
         # before they reach the multimodal path.
         _, text_messages, images, audio, videos = self._extract_request_media(messages)
 
+        plan = None
+        if self._effort_history:
+            plan = self._effort_history.plan(messages, tools, chat_template_kwargs)
+            if plan:
+                chat_template_kwargs = self._effort_history.template_kwargs(
+                    plan, chat_template_kwargs
+                )
         template_tools = convert_tools_for_template(tools) if tools else None
         text_messages, template_tools = self._escape_request_media_tokens(
             text_messages, template_tools
@@ -7169,11 +7219,19 @@ class VLMBatchedEngine(BaseEngine):
         if guard is not None:
             token_ids = guard.restore_ids(token_ids)
             prompt = guard.restore_prompt(prompt)
+        image_tokens = (
+            0
+            if for_generation
+            else _count_image_tokens_real(
+                messages, self._processor, images=images, upper_bound=0
+            )
+        )
+        if plan:
+            return _EffortPreparedPrompt(
+                prompt, token_ids, image_tokens, for_generation, plan
+            )
         if for_generation:
             return _VLMPreparedPrompt(prompt, token_ids)
-        image_tokens = _count_image_tokens_real(
-            messages, self._processor, images=images, upper_bound=0
-        )
         return _VLMMediaPrompt(prompt, token_ids, image_tokens)
 
     async def tokenize_chat(
