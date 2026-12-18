@@ -192,10 +192,225 @@ _CLAMPED_RELU2_SOURCE = """
     out[idx] = T_IO(r * r);
 """
 
+_ROUTE_TOPK_SOURCE = """
+    // Grid: (TG, M, 1), threadgroup: (TG, 1, 1). logits: [M, E] -> inds, weights: [M, K]
+    constexpr uint PER = (E + TG - 1) / TG;
+    constexpr uint NSG = TG / 32;
+    const uint tid = thread_position_in_threadgroup.x;
+    const uint row = threadgroup_position_in_grid.y;
+    const uint lane = thread_index_in_simdgroup;
+    const uint sg = simdgroup_index_in_threadgroup;
+    threadgroup float red_v[NSG];
+    threadgroup uint red_i[NSG];
+    threadgroup uint winner[1];
+    threadgroup float sel_score[K];
+    threadgroup uint sel_idx[K];
+
+    float logit[PER];
+    float score[PER];
+    float key[PER];
+    bool taken[PER];
+    float local_max = -INFINITY;
+    for (uint j = 0; j < PER; ++j) {
+        const uint e = tid + j * TG;
+        logit[j] = e < E ? float(logits[row * E + e]) : -INFINITY;
+        taken[j] = e >= E;
+        local_max = max(local_max, logit[j]);
+    }
+    if (SOFTMAX) {
+        float m = simd_max(local_max);
+        if (lane == 0) red_v[sg] = m;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        m = red_v[0];
+        for (uint s = 1; s < NSG; ++s) m = max(m, red_v[s]);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float local_sum = 0.0f;
+        for (uint j = 0; j < PER; ++j) {
+            score[j] = taken[j] ? 0.0f : exp(logit[j] - m);
+            local_sum += score[j];
+        }
+        const float s_sum = simd_sum(local_sum);
+        if (lane == 0) red_v[sg] = s_sum;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        float total = 0.0f;
+        for (uint s = 0; s < NSG; ++s) total += red_v[s];
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        for (uint j = 0; j < PER; ++j) score[j] = score[j] / total;
+    } else {
+        for (uint j = 0; j < PER; ++j) score[j] = 1.0f / (1.0f + exp(-logit[j]));
+    }
+    for (uint j = 0; j < PER; ++j) {
+        const uint e = tid + j * TG;
+        if (taken[j]) {
+            key[j] = -INFINITY;
+        } else if (BIAS_MODE == 1) {
+            key[j] = logit[j] + bias[e];
+        } else if (BIAS_MODE == 2) {
+            key[j] = score[j] + bias[e];
+        } else {
+            key[j] = score[j];
+        }
+        if (isnan(key[j])) key[j] = -INFINITY;
+    }
+
+    // K rounds of threadgroup argmax; equal keys resolve to the lowest expert index.
+    // Any untaken expert stays a candidate so every round selects a valid index.
+    for (uint k = 0; k < K; ++k) {
+        float best = -INFINITY;
+        uint best_i = 0xFFFFFFFFu;
+        for (uint j = 0; j < PER; ++j) {
+            if (!taken[j] && (key[j] > best || best_i == 0xFFFFFFFFu)) {
+                best = key[j];
+                best_i = tid + j * TG;
+            }
+        }
+        const float m = simd_max(best);
+        const uint mi = simd_min(best == m ? best_i : 0xFFFFFFFFu);
+        if (lane == 0) {
+            red_v[sg] = m;
+            red_i[sg] = mi;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        if (sg == 0) {
+            const float v = lane < NSG ? red_v[lane] : -INFINITY;
+            const uint vi = lane < NSG ? red_i[lane] : 0xFFFFFFFFu;
+            const float m2 = simd_max(v);
+            const uint w = simd_min(v == m2 ? vi : 0xFFFFFFFFu);
+            if (lane == 0) winner[0] = w;
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+        const uint w = winner[0];
+        if (w % TG == tid) {
+            taken[w / TG] = true;
+            sel_score[k] = score[w / TG];
+            sel_idx[k] = w;
+        }
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid < K) {
+        float wv = sel_score[tid];
+        if (NORM) {
+            float s = 0.0f;
+            for (uint i = 0; i < K; ++i) s += sel_score[i];
+            wv = wv / max(s, 1e-20f);
+        }
+        inds[row * K + tid] = sel_idx[tid];
+        weights[row * K + tid] = wv * scale[0];
+    }
+"""
+
+_MXFP4_HEADER = """
+constant float ML5_FP4[16] = {0.0f, 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 4.0f, 6.0f,
+                              -0.0f, -0.5f, -1.0f, -1.5f, -2.0f, -3.0f, -4.0f, -6.0f};
+
+// Dot of 8 E2M1 values (low nibble first) with x[0..7]. A table lookup beats
+// bit-decoding the nibbles here.
+inline float ml5_fp4_dot8(uint32_t packed, thread const float* x) {
+    float acc = 0.0f;
+    for (uint j = 0; j < 8; ++j) {
+        acc = fma(ML5_FP4[(packed >> (4 * j)) & 0xF], x[j], acc);
+    }
+    return acc;
+}
+
+inline float ml5_e8m0(uint8_t s) {
+    return as_type<float>(uint(s) << 23);
+}
+"""
+
+_MXFP4_EXPERT_UP_ACT_SOURCE = """
+    // Grid: (32, N / R, P), threadgroup: (32, SG, 1).
+    // x: [M, IN], inds: [P = M * K] -> h: [P, N] = clamped_relu2(W1[inds[p]] @ x[p / K])
+    constexpr uint WROW = IN / 8;
+    constexpr uint SROW = IN / 32;
+    constexpr uint PACKS = (WROW + 31) / 32;
+    const uint lane = thread_index_in_simdgroup;
+    const uint pair = threadgroup_position_in_grid.z;
+    const uint row0 = (threadgroup_position_in_grid.y * SG + simdgroup_index_in_threadgroup) * R;
+    const uint e = inds[pair];
+    const device T_IO* xr = x + size_t(pair / K) * IN;
+
+    float xv[PACKS * 8];
+    for (uint i = 0; i < PACKS; ++i) {
+        const uint u = lane + i * 32;
+        for (uint j = 0; j < 8; ++j) {
+            xv[i * 8 + j] = u < WROW ? float(xr[u * 8 + j]) : 0.0f;
+        }
+    }
+    float acc[R];
+    for (uint r = 0; r < R; ++r) acc[r] = 0.0f;
+    for (uint i = 0; i < PACKS; ++i) {
+        const uint u = lane + i * 32;
+        if (u >= WROW) continue;
+        for (uint r = 0; r < R; ++r) {
+            const size_t row = size_t(e) * N + row0 + r;
+            const float part = ml5_fp4_dot8(w[row * WROW + u], xv + i * 8);
+            acc[r] = fma(part, ml5_e8m0(s[row * SROW + u / 4]), acc[r]);
+        }
+    }
+    const float cs = clamp_scale[0];
+    for (uint r = 0; r < R; ++r) {
+        const float d = simd_sum(acc[r]);
+        if (lane == 0) {
+            const float c = float(T_IO(cs * tanh(float(T_IO(d)) / cs)));
+            const float relu = c > 0.0f ? c : 0.0f;
+            h[size_t(pair) * N + row0 + r] = T_IO(relu * relu);
+        }
+    }
+"""
+
+_MXFP4_EXPERT_DOWN_COMBINE_SOURCE = """
+    // Grid: (32, K * L / R, M), threadgroup: (32, K, 1).
+    // h: [M * K, IN], inds/weights: [M * K] -> y: [M, L] = sum_k weights[k] * (W2[inds[k]] @ h[k])
+    constexpr uint WROW = IN / 8;
+    constexpr uint SROW = IN / 32;
+    constexpr uint GROUPS = (SROW + 31) / 32;
+    const uint lane = thread_index_in_simdgroup;
+    const uint k = simdgroup_index_in_threadgroup;
+    const uint m = threadgroup_position_in_grid.z;
+    const uint row0 = threadgroup_position_in_grid.y * R;
+    const uint pair = m * K + k;
+    const uint e = inds[pair];
+    const device T_IO* hr = h + size_t(pair) * IN;
+    threadgroup float partial[K * R];
+
+    float acc[R];
+    for (uint r = 0; r < R; ++r) acc[r] = 0.0f;
+    for (uint i = 0; i < GROUPS; ++i) {
+        const uint g = lane + i * 32;
+        if (g >= SROW) continue;
+        float xv[32];
+        for (uint j = 0; j < 32; ++j) xv[j] = float(hr[g * 32 + j]);
+        for (uint r = 0; r < R; ++r) {
+            const size_t row = size_t(e) * L + row0 + r;
+            const uint4 wv = ((const device uint4*)(w + row * WROW))[g];
+            const float part = ml5_fp4_dot8(wv.x, xv) + ml5_fp4_dot8(wv.y, xv + 8)
+                + ml5_fp4_dot8(wv.z, xv + 16) + ml5_fp4_dot8(wv.w, xv + 24);
+            acc[r] = fma(part, ml5_e8m0(s[row * SROW + g]), acc[r]);
+        }
+    }
+    for (uint r = 0; r < R; ++r) {
+        const float t = simd_sum(acc[r]);
+        if (lane == 0) partial[k * R + r] = t;
+    }
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    // Round like gather_qmm output * bf16 weight, then sum the K experts in float.
+    if (k == 0 && lane < R) {
+        float total = 0.0f;
+        for (uint kk = 0; kk < K; ++kk) {
+            const float wk = float(T_IO(weights[m * K + kk]));
+            total += float(T_IO(wk * float(T_IO(partial[kk * R + lane]))));
+        }
+        y[size_t(m) * L + row0 + lane] = T_IO(total);
+    }
+"""
+
 _KERNELS: dict[str, Any] = {}
 
 
-def _get_kernel(name: str, inputs: list[str], outputs: list[str], source: str) -> Any:
+def _get_kernel(
+    name: str, inputs: list[str], outputs: list[str], source: str, header: str = ""
+) -> Any:
     k = _KERNELS.get(name)
     if k is None:
         k = mx.fast.metal_kernel(
@@ -203,6 +418,7 @@ def _get_kernel(name: str, inputs: list[str], outputs: list[str], source: str) -
             input_names=inputs,
             output_names=outputs,
             source=source,
+            header=header,
         )
         _KERNELS[name] = k
     return k
@@ -411,3 +627,133 @@ def clamped_relu2_fast(x: mx.array, clamp_scale: float) -> mx.array:
         output_dtypes=[x.dtype],
     )
     return out.reshape(x.shape)
+
+
+def route_topk(
+    logits: mx.array,
+    bias: mx.array | None,
+    *,
+    top_k: int,
+    softmax: bool,
+    bias_in_logits: bool,
+    normalize: bool,
+    scale: float,
+) -> tuple[mx.array, mx.array]:
+    """Fused router scoring, biased top-k selection and weight normalization.
+
+    Returns uint32 expert indices and float32 weights, both ``(..., top_k)``,
+    in descending selection-key order.
+    """
+    num_experts = logits.shape[-1]
+    rows = logits.size // num_experts
+    if bias is None:
+        bias_mode = 0
+        bias = mx.zeros((1,), dtype=mx.float32)
+    else:
+        bias_mode = 1 if bias_in_logits else 2
+    kernel = _get_kernel(
+        "ml5_route_topk",
+        ["logits", "bias", "scale"],
+        ["inds", "weights"],
+        _ROUTE_TOPK_SOURCE,
+    )
+    tg = 256
+    inds, weights = kernel(
+        inputs=[
+            logits.reshape(rows, num_experts),
+            bias.astype(mx.float32),
+            mx.array([scale], dtype=mx.float32),
+        ],
+        template=[
+            ("E", num_experts),
+            ("K", top_k),
+            ("TG", tg),
+            ("SOFTMAX", softmax),
+            ("BIAS_MODE", bias_mode),
+            ("NORM", normalize),
+        ],
+        grid=(tg, rows, 1),
+        threadgroup=(tg, 1, 1),
+        output_shapes=[(rows, top_k), (rows, top_k)],
+        output_dtypes=[mx.uint32, mx.float32],
+    )
+    lead = logits.shape[:-1]
+    return inds.reshape(*lead, top_k), weights.reshape(*lead, top_k)
+
+
+def mxfp4_switch_mlp(
+    x: mx.array,
+    indices: mx.array,
+    weights: mx.array,
+    w1: mx.array,
+    s1: mx.array,
+    w2: mx.array,
+    s2: mx.array,
+    clamp_scale: float,
+) -> mx.array:
+    """Router-weighted sum of MXFP4 clamped-ReLU2 experts, for a few tokens.
+
+    ``x`` is ``(..., D)``, ``indices`` and ``weights`` are ``(..., K)`` with
+    ``K <= 32``. ``w1``/``s1`` hold the packed ``(E, N, D)`` up projection and
+    ``w2``/``s2`` the ``(E, D, N)`` down projection. Returns ``(..., D)``.
+    """
+    dim = x.shape[-1]
+    top_k = indices.shape[-1]
+    rows = x.size // dim
+    pairs = rows * top_k
+    hidden = w1.shape[1]
+    flat_inds = indices.reshape(pairs).astype(mx.uint32)
+
+    up = _get_kernel(
+        "ml5_mxfp4_expert_up_act",
+        ["x", "inds", "w", "s", "clamp_scale"],
+        ["h"],
+        _MXFP4_EXPERT_UP_ACT_SOURCE,
+        _MXFP4_HEADER,
+    )
+    up_rows, up_simdgroups = 2, 8
+    (h,) = up(
+        inputs=[
+            x.reshape(rows, dim),
+            flat_inds,
+            w1,
+            s1,
+            mx.array([clamp_scale], dtype=mx.float32),
+        ],
+        template=[
+            ("T_IO", x.dtype),
+            ("IN", dim),
+            ("N", hidden),
+            ("K", top_k),
+            ("R", up_rows),
+            ("SG", up_simdgroups),
+        ],
+        grid=(32, hidden // up_rows, pairs),
+        threadgroup=(32, up_simdgroups, 1),
+        output_shapes=[(pairs, hidden)],
+        output_dtypes=[x.dtype],
+    )
+
+    down = _get_kernel(
+        "ml5_mxfp4_expert_down_combine",
+        ["h", "inds", "weights", "w", "s"],
+        ["y"],
+        _MXFP4_EXPERT_DOWN_COMBINE_SOURCE,
+        _MXFP4_HEADER,
+    )
+    down_rows = 4
+    combined: list[mx.array] = down(
+        inputs=[h, flat_inds, weights.reshape(pairs), w2, s2],
+        template=[
+            ("T_IO", x.dtype),
+            ("IN", hidden),
+            ("L", dim),
+            ("K", top_k),
+            ("R", down_rows),
+        ],
+        grid=(32, top_k * dim // down_rows, rows),
+        threadgroup=(32, top_k, 1),
+        output_shapes=[(rows, dim)],
+        output_dtypes=[x.dtype],
+    )
+    return combined[0].reshape(x.shape)

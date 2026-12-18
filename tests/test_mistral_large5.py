@@ -41,7 +41,9 @@ from omlx.patches.mistral_large5.gdp import (
 )
 from omlx.patches.mistral_large5.kernels import (
     clamped_relu2_fast,
+    mxfp4_switch_mlp,
     rms_norm_gated_64,
+    route_topk,
     wide_read2_rms_norm,
     wide_read_rms_norm,
     wide_write,
@@ -49,6 +51,7 @@ from omlx.patches.mistral_large5.kernels import (
 from omlx.patches.mistral_large5.loading import _quantize_model_for_weights
 from omlx.patches.mistral_large5.model import Model
 from omlx.patches.mistral_large5.moe import (
+    SwitchClampedReLU2MLP,
     WideResidualConnection,
     clamped_relu2,
 )
@@ -401,6 +404,111 @@ def test_fused_metal_kernels_match_references() -> None:
     assert mx.allclose(
         got_act.astype(mx.float32), exp_act.astype(mx.float32), rtol=2e-2, atol=2e-2
     ).item()
+
+
+@pytest.mark.parametrize(
+    ("softmax", "bias_space", "normalize"),
+    [
+        (False, "score", True),
+        (False, "logit", True),
+        (True, None, False),
+        (True, "score", True),
+    ],
+)
+def test_route_topk_matches_reference_router(
+    softmax: bool, bias_space: str | None, normalize: bool
+) -> None:
+    mx.random.seed(7)
+    num_experts, top_k, scale = 300, 6, 2.5
+    logits = mx.random.normal((5, num_experts))
+    bias = None if bias_space is None else mx.random.normal((num_experts,)) * 0.1
+
+    scores = mx.softmax(logits, axis=-1) if softmax else mx.sigmoid(logits)
+    keys = scores
+    if bias is not None:
+        keys = (logits if bias_space == "logit" else scores) + bias
+    want_inds = mx.argpartition(-keys, kth=top_k - 1, axis=-1)[..., :top_k]
+    want_weights = mx.take_along_axis(scores, want_inds, axis=-1)
+    if normalize:
+        want_weights = want_weights / mx.sum(want_weights, axis=-1, keepdims=True)
+    want_weights = want_weights * scale
+
+    inds, weights = route_topk(
+        logits,
+        bias,
+        top_k=top_k,
+        softmax=softmax,
+        bias_in_logits=bias_space == "logit",
+        normalize=normalize,
+        scale=scale,
+    )
+    got_order = mx.argsort(inds, axis=-1)
+    want_order = mx.argsort(want_inds, axis=-1)
+    got_inds = mx.take_along_axis(inds, got_order, axis=-1)
+    assert mx.array_equal(
+        got_inds, mx.take_along_axis(want_inds, want_order, axis=-1).astype(mx.uint32)
+    ).item()
+    assert mx.allclose(
+        mx.take_along_axis(weights, got_order, axis=-1),
+        mx.take_along_axis(want_weights, want_order, axis=-1),
+        rtol=1e-5,
+        atol=1e-6,
+    ).item()
+    got_keys = mx.take_along_axis(keys, inds.astype(mx.int32), axis=-1)
+    assert mx.all(got_keys[:, :-1] >= got_keys[:, 1:]).item()
+
+
+def test_route_topk_selects_distinct_valid_experts_for_nan_logits() -> None:
+    logits = mx.full((2, 300), float("nan"))
+    logits[1, 7] = 5.0
+    inds, _ = route_topk(
+        logits,
+        mx.zeros((300,)),
+        top_k=6,
+        softmax=False,
+        bias_in_logits=False,
+        normalize=True,
+        scale=1.0,
+    )
+    assert inds.tolist() == [[0, 1, 2, 3, 4, 5], [7, 0, 1, 2, 3, 4]]
+
+
+def test_mxfp4_switch_mlp_matches_gather_path() -> None:
+    mx.random.seed(11)
+    # 288 and 1056 leave the last 32-lane pack and scale-group step partly filled.
+    num_experts, dim, hidden, top_k = 16, 288, 1056, 4
+    mlp = SwitchClampedReLU2MLP(dim, hidden, num_experts, clamp_scale=16.0)
+    # Exact E2M1 values times a power-of-two scale per group, so every code occurs.
+    e2m1 = mx.array([0, 0.5, 1, 1.5, 2, 3, 4, 6, 0, -0.5, -1, -1.5, -2, -3, -4, -6])
+    for layer in (mlp.w1, mlp.w2):
+        shape = layer.weight.shape
+        codes = mx.random.randint(0, 16, shape)
+        exps = mx.random.randint(-6, -2, (*shape[:-1], shape[-1] // 32, 1))
+        layer.weight = (
+            e2m1[codes].reshape(*shape[:-1], -1, 32) * mx.power(2.0, exps)
+        ).reshape(shape)
+    nn.quantize(mlp, group_size=32, bits=4, mode="mxfp4")
+    x = mx.random.normal((1, 16, dim)).astype(mx.bfloat16)
+    inds = mx.stack(
+        [mx.random.permutation(num_experts)[:top_k] for _ in range(16)]
+    ).reshape(1, 16, top_k)
+    weights = mx.random.uniform(shape=(1, 16, top_k))
+
+    want = mlp(x, inds, weights)[:, :3]
+    got = mxfp4_switch_mlp(
+        x[:, :3],
+        inds[:, :3],
+        weights[:, :3],
+        mlp.w1.weight,
+        mlp.w1.scales,
+        mlp.w2.weight,
+        mlp.w2.scales,
+        mlp.clamp_scale,
+    )
+    assert got.shape == (1, 3, dim) and got.dtype == mx.bfloat16
+    diff = mx.linalg.norm((got - want).astype(mx.float32))
+    assert (diff / mx.linalg.norm(want.astype(mx.float32))).item() < 1e-2
+    assert mlp(x[:, :0], inds[:, :0], weights[:, :0]).shape == (1, 0, dim)
 
 
 def test_mixed_affine8_and_mxfp4_quantization_roundtrip() -> None:

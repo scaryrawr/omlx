@@ -3,10 +3,21 @@
 
 import mlx.core as mx
 import mlx.nn as nn
-from mlx_lm.models.switch_layers import SwitchLinear, _gather_sort, _scatter_unsort
+from mlx_lm.models.switch_layers import (
+    QuantizedSwitchLinear,
+    SwitchLinear,
+    _gather_sort,
+    _scatter_unsort,
+)
 
 from .config import TextConfig
-from .kernels import clamped_relu2_fast, wide_read_rms_norm, wide_write
+from .kernels import (
+    clamped_relu2_fast,
+    mxfp4_switch_mlp,
+    route_topk,
+    wide_read_rms_norm,
+    wide_write,
+)
 
 
 def clamped_relu2(x: mx.array, clamp_scale: float) -> mx.array:
@@ -44,9 +55,26 @@ class SwitchClampedReLU2MLP(nn.Module):
         self.w1 = SwitchLinear(input_dims, hidden_dims, num_experts, bias=False)
         self.w2 = SwitchLinear(hidden_dims, input_dims, num_experts, bias=False)
 
-    def __call__(self, x: mx.array, indices: mx.array) -> mx.array:
-        x = mx.expand_dims(x, (-2, -3))
+    def __call__(self, x: mx.array, indices: mx.array, weights: mx.array) -> mx.array:
+        """Router-weighted sum of the selected experts' outputs."""
         do_sort = indices.size >= 64
+        if (
+            0 < indices.size < 64
+            and indices.shape[-1] <= 32
+            and _is_mxfp4(self.w1)
+            and _is_mxfp4(self.w2)
+        ):
+            return mxfp4_switch_mlp(
+                x,
+                indices,
+                weights,
+                self.w1.weight,
+                self.w1.scales,
+                self.w2.weight,
+                self.w2.scales,
+                self.clamp_scale,
+            )
+        x = mx.expand_dims(x, (-2, -3))
         idx = indices
         inv_order = None
         if do_sort:
@@ -55,7 +83,12 @@ class SwitchClampedReLU2MLP(nn.Module):
         y = self.w2(h, idx, sorted_indices=do_sort)
         if do_sort:
             y = _scatter_unsort(y, inv_order, indices.shape)
-        return y.squeeze(-2)
+        y = y.squeeze(-2)
+        return mx.sum(y * weights[..., None].astype(y.dtype), axis=-2)
+
+
+def _is_mxfp4(layer: nn.Module) -> bool:
+    return isinstance(layer, QuantizedSwitchLinear) and layer.mode == "mxfp4"
 
 
 class WideResidualReadout(nn.Module):
@@ -159,37 +192,20 @@ class MistralLatentMoE(nn.Module):
         )
 
     def _route(self, router_input: mx.array) -> tuple[mx.array, mx.array]:
-        logits = self.gate(router_input).astype(mx.float32)
-        if self.scoring_func == "sigmoid":
-            scores = mx.sigmoid(logits)
-        else:
-            scores = mx.softmax(logits, axis=-1)
-
-        if self.router_biases is not None:
-            bias = self.router_biases.astype(mx.float32)
-            keys = (
-                (logits + bias)
-                if self.router_bias_space == "logit"
-                else (scores + bias)
-            )
-        else:
-            keys = scores
-
-        inds = mx.argpartition(-keys, kth=self.top_k - 1, axis=-1)[..., : self.top_k]
-        weights = mx.take_along_axis(scores, inds, axis=-1)
-        if self.norm_topk_prob:
-            denom = mx.sum(weights, axis=-1, keepdims=True)
-            weights = weights / mx.maximum(denom, 1e-20)
-        weights = weights * self.routed_scaling_factor
-        return inds, weights
+        return route_topk(
+            self.gate(router_input),
+            self.router_biases,
+            top_k=self.top_k,
+            softmax=self.scoring_func != "sigmoid",
+            bias_in_logits=self.router_bias_space == "logit",
+            normalize=self.norm_topk_prob,
+            scale=self.routed_scaling_factor,
+        )
 
     def __call__(self, ffn_input: mx.array, shortcut_input: mx.array) -> mx.array:
         inds, weights = self._route(shortcut_input)
         routed_in = self.routed_expert_down_proj(shortcut_input)
-        expert_outs = self.switch_mlp(routed_in, inds)
-        routed_out = mx.sum(
-            expert_outs * weights[..., None].astype(expert_outs.dtype), axis=-2
-        )
+        routed_out = self.switch_mlp(routed_in, inds, weights)
         routed_out = self.routed_expert_up_proj(self.routed_expert_norm(routed_out))
         shared_out = self.shared_experts(ffn_input)
         return routed_out + shared_out
