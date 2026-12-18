@@ -1,55 +1,128 @@
 # SPDX-License-Identifier: Apache-2.0
-"""oQ export of converted Mistral Large 5 (NemoChonk) checkpoints.
+"""oQ export of a Mistral Large 5 (NemoChonk) release directory.
 
-The source is the converter's output: routed experts in the release's MXFP4 and
-the trunk in MXFP8, affine 8-bit or BF16. Packed tensors reach oQ as logical
-BF16 weights, and MXFP4/MXFP8 ones pass through when the plan keeps their
-width. Calibration runs the model's own decoder layers one at a time.
+oQ reads params.json, consolidated-*.safetensors and tekken.json as released.
+The routed experts are native MXFP4 and pass through at oQ4, the BF16 trunk
+follows the oQ plan, and the vision tower keeps its release precision.
+Calibration runs the runtime decoder blocks one at a time on the release
+weights, each block on a single-shot prefill of every sample.
 """
 
+import json
 import re
+from collections import Counter
 from pathlib import Path
 
 import mlx.core as mx
-from mlx_lm.models.base import create_attention_mask, create_ssm_mask
+import mlx.nn as nn
+from mlx_lm.models.base import create_attention_mask
 from transformers import PreTrainedTokenizerFast
 
 from ... import oq
-from . import MODEL_TYPE
-from .loading import load
+from .config import ModelConfig, TextConfig, blocks_of_sublayers
+from .language import LanguageModel
+from .mtp import MistralLarge5MTP
+from .processing import tekken_tokenizer, write_processor_configs, write_tokenizer_files
 
-_PREFIX = "language_model.model.layers."
-_MTP_PREFIX = "language_model.mtp."
-_HEAD = "language_model.lm_head"
-_AFFINE_EXPERT = re.compile(
-    rf"({re.escape(_PREFIX)}\d+\.mlp\.switch_mlp\.w[12])\.biases"
+MODEL_TYPE = "mistral_large5"
+_PREFIX = "language_model."
+_DRAFT_PREFIX = _PREFIX + "mtp."
+_BLOCKS = _PREFIX + "model.layers."
+_SUBLAYER = re.compile(r"layers\.(\d+)\.(.+)")
+_MTP_LAYER = re.compile(r"mtp_layers\.(\d+)\.(.+)")
+_EXPERT = re.compile(r"experts\.(\d+)\.(w[12])\.weight")
+_FUSED_PART = re.compile(
+    r"attention\.(wq|wk|wv|wo_gate|w_decay|w_beta|[qkv]_conv1d)\.weight"
 )
-_PASSTHROUGH_MODES = ("mxfp4", "mxfp8")
-_PERTURB_GROUP_SIZE = 64
+_CONNECTION = re.compile(
+    r"(attention|ffn|shortcut_moe)"
+    r"(?:_connection\.(?:reader|writer|writer\.discount)|_reader)\."
+    r"(read|write|retention)_logit"
+)
+_AFFINE_EXPERT = re.compile(
+    r"(language_model\.model\.layers\.\d+\.mlp\.switch_mlp\.w[12])\.biases"
+)
+_WIDE_RESIDUALS = {
+    "attention": "attention_wide_residual",
+    "ffn": "ffn_wide_residual",
+    "shortcut_moe": "mlp.shortcut_wide_residual",
+}
+_RENAMES = (
+    ("attention_norm.", "input_layernorm."),
+    ("ffn_norm.", "post_attention_layernorm."),
+    ("shortcut_moe_pre_norm.", "mlp.shortcut_norm."),
+    ("attention.decay.", "self_attn."),
+    ("attention.wo.", "self_attn.o_proj."),
+    ("attention.", "self_attn."),
+    ("ffn.ffn.", "mlp."),
+    ("gate.", "mlp.gate."),
+    ("routed_expert_", "mlp.routed_expert_"),
+    ("shared_experts.", "mlp.shared_experts."),
+    ("router_biases", "mlp.router_biases"),
+)
+_GDP_FUSIONS = (
+    ("wqkv_gate", ("wq", "wk", "wv", "wo_gate")),
+    ("w_decay_beta", ("w_decay", "w_beta")),
+    ("conv1d", ("q_conv1d", "k_conv1d", "v_conv1d")),
+)
+_MQA_FUSIONS = (("qkv_proj", ("wq", "wk", "wv")),)
+_TOP = {
+    "tok_embeddings.weight": "model.embed_tokens.weight",
+    "norm.weight": "model.norm.weight",
+    "wide_residual_readout.read_logit": "model.wide_residual_readout.read_logit",
+    "output.weight": "lm_head.weight",
+    "mtp_norm.weight": "mtp.norm.weight",
+    "mtp_norm_e.weight": "mtp.norm_e.weight",
+    "mtp_norm_h.weight": "mtp.norm_h.weight",
+    "mtp_linear.weight": "mtp.eagle_linear.weight",
+}
+_VISION_PREFIXES = (
+    "vision_encoder.",
+    "patch_merger.",
+    "pre_mm_projector_norm.",
+    "vision_language_adapter.",
+)
+_VISION_TOP = {
+    "vision_encoder.ln_pre.weight": "vision_tower.ln_pre.weight",
+    "pre_mm_projector_norm.weight": "multi_modal_projector.norm.weight",
+    "patch_merger.merging_layer.weight": (
+        "multi_modal_projector.patch_merger.merging_layer.weight"
+    ),
+    "vision_language_adapter.w_in.weight": "multi_modal_projector.linear_1.weight",
+    "vision_language_adapter.w_out.weight": "multi_modal_projector.linear_2.weight",
+}
+_VISION_BLOCKS = "vision_encoder.transformer.layers."
+_VISION_BLOCK = {
+    "attention.wq.weight": "attention.q_proj.weight",
+    "attention.wk.weight": "attention.k_proj.weight",
+    "attention.wv.weight": "attention.v_proj.weight",
+    "attention.wo.weight": "attention.o_proj.weight",
+    "attention_norm.weight": "attention_norm.weight",
+    "feed_forward.w1.weight": "feed_forward.gate_proj.weight",
+    "feed_forward.w2.weight": "feed_forward.down_proj.weight",
+    "feed_forward.w3.weight": "feed_forward.up_proj.weight",
+    "ffn_norm.weight": "ffn_norm.weight",
+}
+_VISION_ROPE = ("attention.wq.weight", "attention.wk.weight")
+_FLOAT32 = ("_logit", ".A_log", ".dt_bias", ".router_biases")
+_FLOAT_MODULES = (
+    ".self_attn.w_decay_beta",
+    ".self_attn.conv1d",
+    ".indexer.wk",
+    ".indexer.weights_proj",
+)
 
 
 def is_conversion(config):
-    """Whether ``config`` is the converter's output rather than an oQ build.
-
-    The converter keeps the release's MXFP4 experts as the default spec; oQ
-    writes an affine default.
-    """
+    """Whether the source is a converted release with native MXFP4 experts."""
     return (
         config.get("model_type") == MODEL_TYPE
         and (config.get("quantization") or {}).get("mode") == "mxfp4"
     )
 
 
-def check_level(config, oq_level):
-    if is_conversion(config) and oq_level > 4:
-        raise ValueError(
-            f"oQ{oq_level:g} needs more than the 4-bit experts of Mistral Large "
-            "5. oQ4 keeps those experts as they are."
-        )
-
-
 def register(index, config):
-    """Expose the converter's packed weights as logical BF16 ``.weight`` tensors."""
+    """Expose converted packed weights as logical BF16 tensors for oQ."""
     if not is_conversion(config):
         return 0
     quantization = config["quantization"]
@@ -97,7 +170,7 @@ def _register_packed(index, stem, spec):
         mx.eval(result)
         return result
 
-    passthrough = mode in _PASSTHROUGH_MODES
+    passthrough = mode in ("mxfp4", "mxfp8")
     index.register_virtual(
         weight_key,
         (*shape[:-1], cols),
@@ -106,92 +179,262 @@ def _register_packed(index, stem, spec):
         hides=(weight_key, scales_key, biases_key)
         if affine
         else (weight_key, scales_key),
-        quant_info=(
-            {"kind": mode, "bits": bits, "group_size": group_size, "mode": mode}
-            if passthrough
-            else None
-        ),
+        quant_info={"kind": mode, "bits": bits, "group_size": group_size, "mode": mode}
+        if passthrough
+        else None,
         load_packed=load_packed if passthrough else None,
     )
 
 
-def sanitizer(weights):
-    """The converter already writes the runtime layout and dtypes."""
-    return weights
+def release_config(path):
+    """The config.json a Mistral Large 5 release directory implies, or None."""
+    params_path = Path(path) / "params.json"
+    if not params_path.is_file():
+        return None
+    params = json.loads(params_path.read_text())
+    if "hybrid_layer_pattern" not in params:
+        return None
+    return ModelConfig.from_mistral_params(params).to_dict()
 
 
-sanitizer._omlx_cast_predicate = lambda name: False
+def check_level(config, oq_level):
+    if config.get("model_type") == MODEL_TYPE and oq_level > 4:
+        raise ValueError(
+            f"oQ{oq_level:g} needs more than the 4-bit experts of the MXFP4 "
+            "Mistral Large 5 release. oQ4 keeps those experts as they are; "
+            "choose oQ4 or a lower level."
+        )
 
 
-def _calibration(model_path, dataset, num_samples, seq_length, *, load_mtp=False):
-    model, _ = load(model_path, load_mtp=load_mtp)
-    tokenizer = PreTrainedTokenizerFast(
-        tokenizer_file=str(Path(model_path) / "tokenizer.json")
+def quant_override(path, config):
+    """oQ's fixed format for ``path``: False keeps it in floating point."""
+    if config.get("model_type") != MODEL_TYPE:
+        return None
+    if path.endswith(_FLOAT_MODULES):
+        return False
+    if path.endswith(".indexer.wq_b"):
+        return dict(oq._GLM_INDEXER_Q8)
+    return None
+
+
+def _rename(rest):
+    match = _CONNECTION.fullmatch(rest)
+    if match:
+        return f"{_WIDE_RESIDUALS[match[1]]}.{match[2]}_logit"
+    for old, new in _RENAMES:
+        if rest.startswith(old):
+            return new + rest[len(old) :]
+    raise ValueError(f"Unmapped Mistral Large 5 tensor: {rest}")
+
+
+def _vision(key, value, heads, head_dim):
+    if key == "vision_encoder.patch_conv.weight":
+        return "vision_tower.patch_conv.weight", value.transpose(0, 2, 3, 1)
+    if key in _VISION_TOP:
+        return _VISION_TOP[key], value
+    layer, _, part = key.removeprefix(_VISION_BLOCKS).partition(".")
+    if part in _VISION_ROPE:
+        rows, cols = value.shape
+        value = (
+            value.reshape(heads, head_dim // 2, 2, cols)
+            .transpose(0, 2, 1, 3)
+            .reshape(rows, cols)
+        )
+    return f"vision_tower.transformer.layers.{layer}.{_VISION_BLOCK[part]}", value
+
+
+def sanitizer(config, *, text_only):
+    """oQ's replayable sanitize: release keys to the runtime model's parameters."""
+    text = config["text_config"]
+    blocks = blocks_of_sublayers(text["hybrid_layer_pattern"])
+    linear = {
+        f"{_PREFIX}model.layers.{index}"
+        for index, kind in enumerate(text["layer_types"])
+        if kind == "linear_attention"
+    }
+    vision = config.get("vision_config") or {}
+
+    def sanitize(weights):
+        if is_conversion(config):
+            return {
+                key: value
+                for key, value in weights.items()
+                if not text_only
+                or not key.startswith(("vision_tower.", "multi_modal_projector."))
+            }
+        out, parts, experts = {}, {}, {}
+        for key, value in weights.items():
+            if key.endswith(".qscale_weight"):
+                continue
+            if key.startswith(_VISION_PREFIXES):
+                if not text_only:
+                    name, value = _vision(
+                        key, value, vision["num_attention_heads"], vision["head_dim"]
+                    )
+                    out[name] = value
+                continue
+            if match := _SUBLAYER.fullmatch(key):
+                stem = f"{_PREFIX}model.layers.{blocks[int(match[1])]}"
+            elif match := _MTP_LAYER.fullmatch(key):
+                stem = f"{_DRAFT_PREFIX}layers.{match[1]}"
+            else:
+                out[_PREFIX + _TOP[key]] = value
+                continue
+            rest = match[2]
+            if expert := _EXPERT.fullmatch(rest):
+                experts.setdefault((stem, expert[2]), {})[int(expert[1])] = value
+            elif part := _FUSED_PART.fullmatch(rest):
+                parts.setdefault(stem, {})[part[1]] = value
+            else:
+                out[f"{stem}.{_rename(rest)}"] = value
+        for stem, found in parts.items():
+            for fused, names in _GDP_FUSIONS if stem in linear else _MQA_FUSIONS:
+                tensors = [found.pop(name) for name in names]
+                if fused == "conv1d":
+                    tensors = [mx.expand_dims(tensor, -1) for tensor in tensors]
+                out[f"{stem}.self_attn.{fused}.weight"] = mx.concatenate(tensors)
+            if found:
+                raise ValueError(f"Unmapped Mistral Large 5 tensors in {stem}: {found}")
+        for (stem, projection), members in experts.items():
+            out[f"{stem}.mlp.switch_mlp.{projection}.weight"] = mx.stack(
+                [members[index] for index in range(text["n_routed_experts"])]
+            )
+        for name, value in out.items():
+            if name.endswith(_FLOAT32):
+                out[name] = value.astype(mx.float32)
+        return out
+
+    sanitize._omlx_cast_predicate = lambda name: (
+        not is_conversion(config) and not name.endswith(_FLOAT32)
     )
+    return sanitize
+
+
+def write_sidecars(source, output, config):
+    """Tokenizer, chat template and, with a vision tower, image processor files."""
+    output = Path(output)
+    if (Path(source) / "config.json").exists():
+        oq._copy_model_sidecars(Path(source), output)
+        return
+    write_tokenizer_files(
+        tekken_tokenizer(Path(source) / "tekken.json"), output, config
+    )
+    write_processor_configs(ModelConfig.from_dict(config), output)
+
+
+def calibration_bytes(index, config):
+    """Release bytes resident while calibration runs the largest decoder block."""
+    blocks = blocks_of_sublayers(config["text_config"]["hybrid_layer_pattern"])
+    per_block, trunk = Counter(), 0
+    for key, (_, _, start, end, _, _) in index._index.items():
+        if key.startswith(_BLOCKS):
+            per_block[int(key.removeprefix(_BLOCKS).split(".", 1)[0])] += end - start
+        elif match := _SUBLAYER.fullmatch(key):
+            per_block[blocks[int(match[1])]] += end - start
+        elif (key in _TOP and not _TOP[key].startswith("mtp.")) or (
+            key.startswith(_PREFIX) and not key.startswith((_DRAFT_PREFIX, _BLOCKS))
+        ):
+            trunk += end - start
+    return trunk + max(per_block.values())
+
+
+def _load(module, plan, prefix, keys):
+    weights, specs = {}, {}
+    for key in keys:
+        name = key.removeprefix(prefix)
+        info = plan.source_quant_info(key)
+        if info is None:
+            weights[name] = plan.pop(key)
+            continue
+        stem = name.removesuffix(".weight")
+        weights[f"{stem}.weight"], weights[f"{stem}.scales"] = plan.pop_packed(key)
+        specs[stem] = {k: info[k] for k in ("group_size", "bits", "mode")}
+    nn.quantize(module, class_predicate=lambda path, _: specs.get(path, False))
+    module.load_weights(list(weights.items()), strict=True)
+
+
+def _blocks(language, plan):
+    for index, layer in enumerate(language.layers):
+        prefix = _layer_prefix(index)
+        _load(layer, plan, prefix, [k for k in plan if k.startswith(prefix)])
+        yield index, layer
+        oq._release_weights(layer)
+        mx.clear_cache()
+
+
+def _load_language(source, config, *, load_mtp=False):
+    language = LanguageModel(TextConfig.from_dict(config["text_config"]))
+    index = oq._LazyTensorIndex(oq._source_weight_files(source), config=config)
+    plan = oq._DiscoveredPlan(
+        oq._discover_sanitize_plan(sanitizer(config, text_only=True), index), index
+    )
+    blocks, language.model.layers = language.model.layers, []
+    trunk = [k for k in plan if not k.startswith((_DRAFT_PREFIX, _BLOCKS))]
+    _load(language, plan, _PREFIX, trunk)
+    language.model.layers = blocks
+    if load_mtp and language.config.mtp_config:
+        language.mtp = MistralLarge5MTP(language.config, language.config.mtp_config)
+        _load(
+            language.mtp,
+            plan,
+            _DRAFT_PREFIX,
+            [k for k in plan if k.startswith(_DRAFT_PREFIX)],
+        )
+    return language, _blocks(language, plan)
+
+
+def _calibration(source, config, dataset, num_samples, seq_length, *, load_mtp=False):
+    if (Path(source) / "config.json").exists():
+        tokenizer = PreTrainedTokenizerFast(
+            tokenizer_file=str(Path(source) / "tokenizer.json")
+        )
+    else:
+        tokenizer = PreTrainedTokenizerFast(
+            tokenizer_object=tekken_tokenizer(Path(source) / "tekken.json")
+        )
     tokens = oq._load_calibration_data(tokenizer, dataset, num_samples, seq_length)
     if tokens is None or len(tokens) == 0:
         raise ValueError(
             "Mistral Large 5 calibration requires nonempty calibration data"
         )
-    return model, tokens
+    return *_load_language(source, config, load_mtp=load_mtp), tokens
+
+
+def _layer_prefix(index):
+    return f"{_BLOCKS}{index}."
 
 
 def _embedded(language, tokens):
-    width = language.model.num_residual_streams
+    width = language.config.num_residual_streams
     states = []
     for row in tokens:
         h = language.model.embed_tokens(row[None])
-        streams = mx.broadcast_to(h[:, :, None], (*h.shape[:2], width, h.shape[-1]))
-        states.append((streams, None))
+        states.append(
+            (mx.broadcast_to(h[:, :, None], (*h.shape[:2], width, h.shape[-1])), None)
+        )
     return states
 
 
 def _forward(language, index, states, before_row=None):
-    """One decoder layer over every sample, as a single-shot prefill runs it."""
     layer = language.layers[index]
     outputs = []
     for streams, topk in states:
         if before_row is not None:
             before_row()
         mask = (
-            create_ssm_mask(streams, None)
+            None
             if layer.is_linear_attention
-            else create_attention_mask(streams, None)
+            else create_attention_mask(streams[:, :, 0])
         )
-        out, topk = layer(streams, mask=mask, shared_topk_idx=topk)
-        mx.eval(out if topk is None else (out, topk))
-        outputs.append((out, topk))
+        out = layer(streams, mask=mask, shared_topk_idx=topk)
+        mx.eval(out[0])
+        outputs.append(out)
     return outputs
-
-
-def collect_imatrix(model, tokens, progress=None):
-    """Input statistics of every decoder and MTP linear from the layer walk."""
-    language = model.language_model
-    collector = oq.OQImatrixCollector()
-    states = _embedded(language, tokens)
-    for index, layer in enumerate(language.layers):
-        collector.install(layer, name_prefix=f"{_PREFIX}{index}.")
-        states = _forward(language, index, states)
-        collector.restore(layer)
-        if progress is not None:
-            progress(index + 1, len(language.layers))
-    has_mtp = "mtp" in language
-    if has_mtp:
-        collector.install(language.mtp, name_prefix=_MTP_PREFIX)
-    for (streams, _), row in zip(states, tokens):
-        hidden = language.model.wide_residual_readout.read_normed(
-            streams, language.model.norm
-        )
-        collector.collect_dense(_HEAD, language.lm_head, hidden)
-        if has_mtp:
-            mx.eval(language.mtp_forward(hidden[:, :-1], row[None, 1:]))
-    if has_mtp:
-        collector.restore(language.mtp)
-    return collector.entries
 
 
 def collect_checkpoint_imatrix(
     model_path,
+    config,
     *,
     calib_dataset,
     num_samples,
@@ -200,64 +443,86 @@ def collect_checkpoint_imatrix(
     progress_start,
     progress_end,
 ):
-    """oQe imatrix of a converted checkpoint, as oQ's collector returns it."""
-    model, tokens = _calibration(
-        model_path, calib_dataset, num_samples, seq_length, load_mtp=True
+    """oQe imatrix of every decoder linear and the output head of a release."""
+    language, blocks, tokens = _calibration(
+        model_path, config, calib_dataset, num_samples, seq_length, load_mtp=True
     )
-
-    def progress(done, total):
+    collector = oq.OQImatrixCollector()
+    states = _embedded(language, tokens)
+    total = len(language.layers)
+    for index, layer in blocks:
+        collector.install(layer, name_prefix=_layer_prefix(index))
+        states = _forward(language, index, states)
+        collector.restore(layer)
         oq._emit_progress(
             progress_callback,
             "imatrix",
-            progress_start + (progress_end - progress_start) * done / total,
-            f"Mistral Large 5 calibration layer {done}/{total}",
+            progress_start + (progress_end - progress_start) * (index + 1) / total,
+            f"Mistral Large 5 calibration layer {index + 1}/{total}",
         )
-
-    entries = collect_imatrix(model, tokens, progress)
+    readout, norm = language.model.wide_residual_readout, language.model.norm
+    has_mtp = "mtp" in language
+    if has_mtp:
+        collector.install(language.mtp, name_prefix=_DRAFT_PREFIX)
+    for (streams, _), row in zip(states, tokens):
+        head_input = readout.read_normed(streams, norm)
+        collector.collect_dense(f"{_PREFIX}lm_head", language.lm_head, head_input)
+        if has_mtp:
+            mx.eval(language.mtp_forward(head_input[:, :-1], row[None, 1:]))
+    if has_mtp:
+        collector.restore(language.mtp)
+    entries = collector.entries
     return entries, {
         "forward": "layerwise_forward",
         "processed_samples": len(tokens),
         "coverage": oq._imatrix_expert_coverage_stats(entries),
         "requires_expert_counts": True,
+        "uncalibrated_policy": "preserve_source_precision",
     }
 
 
-def _requantize(layer, bits):
-    for _, module in layer.named_modules():
-        if "scales" not in module:
+def _perturb(layer, prefix, config, oq_level):
+    for name, module in layer.named_modules():
+        packed = "scales" in module
+        if not (packed or isinstance(module, nn.Linear)):
             continue
-        weight = mx.dequantize(
-            module.weight,
-            module.scales,
-            module.get("biases"),
-            group_size=module.group_size,
-            bits=module.bits,
-            mode=module.mode,
+        bits, group_size, _ = oq._get_predicate_bits(
+            f"{prefix}{name}.weight", config, oq_level, oq._OQ_DEFAULT_GROUP_SIZE
         )
-        module.weight, module.scales, module.biases = mx.quantize(
-            weight, group_size=_PERTURB_GROUP_SIZE, bits=bits, mode="affine"
-        )
-        module.bits, module.mode = bits, "affine"
-        module.group_size = _PERTURB_GROUP_SIZE
-        mx.eval(module.weight, module.scales, module.biases)
+        if bits is None or (packed and bits >= module.bits):
+            continue
+        weight = module.weight
+        if packed:
+            weight = mx.dequantize(
+                weight,
+                module.scales,
+                module.get("biases"),
+                group_size=module.group_size,
+                bits=module.bits,
+                mode=module.mode,
+            )
+        if weight.shape[-1] % group_size:
+            continue
+        quantized = mx.quantize(weight, group_size=group_size, bits=bits)
+        if packed:
+            module.weight, module.scales, module.biases = quantized
+            module.bits, module.group_size, module.mode = bits, group_size, "affine"
+        else:
+            module.weight = mx.dequantize(*quantized, group_size=group_size, bits=bits)
 
 
 def measure_sensitivity(
-    model_path,
-    *,
-    bits,
-    calib_dataset,
-    num_samples,
-    seq_length,
+    model_path, config, oq_level, *, calib_dataset, num_samples, seq_length
 ):
-    """Relative layer output error with the layer's quantized linears at ``bits``."""
-    model, tokens = _calibration(model_path, calib_dataset, num_samples, seq_length)
-    language = model.language_model
+    """Relative output error of each decoder block quantized as ``oq_level`` plans."""
+    language, blocks, tokens = _calibration(
+        model_path, config, calib_dataset, num_samples, seq_length
+    )
     states = _embedded(language, tokens)
     scores = {}
-    for index, layer in enumerate(language.layers):
+    for index, layer in blocks:
         outputs = _forward(language, index, states)
-        _requantize(layer, bits)
+        _perturb(layer, _layer_prefix(index), config, oq_level)
         perturbed = _forward(language, index, states)
         error = power = 0.0
         for (reference, _), (actual, _) in zip(outputs, perturbed):
@@ -269,21 +534,21 @@ def measure_sensitivity(
     return scores
 
 
-def _layer_grams(source, names):
-    model, tokens = _calibration(
+def _layer_grams(source, config, names):
+    language, blocks, tokens = _calibration(
         source,
+        config,
         oq._OQE_REFINE_CALIB_DATASET,
         oq._OQE_REFINE_SAMPLES,
         oq._OQE_REFINE_SEQ_LENGTH,
     )
-    language = model.language_model
     states = _embedded(language, tokens)
     layers = {oq._extract_layer_index(name) for name in names}
-    for index, layer in enumerate(language.layers):
+    for index, layer in blocks:
         if index not in layers:
             states = _forward(language, index, states)
             continue
-        prefix = f"{_PREFIX}{index}."
+        prefix = _layer_prefix(index)
         children = dict(layer.named_modules())
         collector = oq._OQGramCollector(
             frozenset(prefix + n for n in children if prefix + n not in names)
@@ -294,11 +559,20 @@ def _layer_grams(source, names):
         modules = {n: children[n[len(prefix) :]] for n in names if n.startswith(prefix)}
         yield index, modules, collector
         collector.switch_rows.clear()
-        mx.clear_cache()
 
 
-def refine_experts(source, output, weight_map, quantization, *, progress):
-    """oQe code refinement of the affine routed experts, against source Grams."""
+def write_oqh(source, config, writer, stats, progress):
+    """oQh pass over the planned modules, against release Grams."""
+    layers = {oq._extract_layer_index(name) for name in writer.specs}
+    grams = _layer_grams(source, config, set(writer.specs))
+    for done, (index, modules, collector) in enumerate(grams, start=1):
+        writer.process(collector, modules, stats)
+        writer.layer_done(index)
+        progress(done, len(layers))
+
+
+def refine_experts(source, config, output, weight_map, quantization, *, progress):
+    """oQe code refinement of the affine routed experts, against release Grams."""
     names = {match[1] for key in weight_map if (match := _AFFINE_EXPERT.fullmatch(key))}
     if not names:
         return {"status": "skipped", "reason": "no affine routed experts"}
@@ -307,6 +581,6 @@ def refine_experts(source, output, weight_map, quantization, *, progress):
         weight_map,
         quantization,
         names,
-        _layer_grams(source, names),
+        _layer_grams(source, config, names),
         progress,
     )

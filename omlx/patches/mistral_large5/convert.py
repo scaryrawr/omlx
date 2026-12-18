@@ -6,7 +6,6 @@ Usage:
 """
 
 import argparse
-import base64
 import json
 import re
 import shutil
@@ -18,19 +17,10 @@ from typing import Any
 
 import mlx.core as mx
 import numpy as np
-from tokenizers import (
-    AddedToken,
-    Regex,
-    Tokenizer,
-    decoders,
-    pre_tokenizers,
-    processors,
-)
-from tokenizers.models import BPE
-from tokenizers.pre_tokenizers import ByteLevel, Split
 
 from ..deepseek_v41.sharding import ShardWriter
 from .config import ModelConfig, blocks_of_sublayers
+from .processing import tekken_tokenizer, write_processor_configs, write_tokenizer_files
 
 _SUBLAYER_RE = re.compile(r"^layers\.(\d+)\.(.+)$")
 _MTP_LAYER_RE = re.compile(r"^mtp_layers\.(\d+)\.(.+)$")
@@ -52,246 +42,6 @@ _VISION_LAYER_MAP = {
     "feed_forward.w3.weight": "feed_forward.up_proj.weight",
     "ffn_norm.weight": "ffn_norm.weight",
 }
-
-_CHAT_TEMPLATE = """\
-{{- bos_token -}}
-{%- if reasoning_effort is defined and reasoning_effort in ['low', 'high', 'max'] -%}
-    {%- set effort = reasoning_effort -%}
-{%- elif enable_thinking is defined and not enable_thinking -%}
-    {%- set effort = 'low' -%}
-{%- else -%}
-    {%- set effort = 'high' -%}
-{%- endif -%}
-{%- set ns = namespace(first_user=true) -%}
-{%- for message in messages -%}
-    {%- if message['role'] == 'system' -%}
-        {{- '[SYSTEM_PROMPT]' -}}
-        {%- if message['content'] is string -%}
-            {{- message['content'] -}}
-        {%- elif message['content'] is iterable -%}
-            {%- for chunk in message['content'] -%}
-                {%- if chunk['type'] == 'text' -%}
-                    {{- chunk['text'] -}}
-                {%- endif -%}
-            {%- endfor -%}
-        {%- endif -%}
-        {{- '[/SYSTEM_PROMPT]' -}}
-    {%- elif message['role'] == 'user' -%}
-        {%- if ns.first_user -%}
-            {%- if tools is defined and tools -%}
-                {{- '[AVAILABLE_TOOLS]' + (tools | tojson) + '[/AVAILABLE_TOOLS]' -}}
-            {%- endif -%}
-            {{- '[MODEL_SETTINGS]{"reasoning_effort": "' + effort + '"}[/MODEL_SETTINGS]' -}}
-            {%- set ns.first_user = false -%}
-        {%- endif -%}
-        {{- '[INST]' -}}
-        {%- if message['content'] is string -%}
-            {{- message['content'] -}}
-        {%- elif message['content'] is iterable -%}
-            {%- for chunk in message['content'] -%}
-                {%- if chunk['type'] == 'image' or chunk['type'] == 'image_url' -%}
-                    {{- '[IMG]' -}}
-                {%- elif chunk['type'] == 'text' -%}
-                    {{- chunk['text'] -}}
-                {%- endif -%}
-            {%- endfor -%}
-        {%- endif -%}
-        {{- '[/INST]' -}}
-    {%- elif message['role'] == 'assistant' -%}
-        {%- if message.get('reasoning_content') -%}
-            {{- '[THINK]' + message['reasoning_content'] + '[/THINK]' -}}
-        {%- endif -%}
-        {%- if message.get('content') is string and message['content'] -%}
-            {{- message['content'] -}}
-        {%- elif message.get('content') is iterable -%}
-            {%- for chunk in message['content'] -%}
-                {%- if chunk['type'] == 'thinking' -%}
-                    {{- '[THINK]' + chunk['thinking'] + '[/THINK]' -}}
-                {%- elif chunk['type'] == 'text' -%}
-                    {{- chunk['text'] -}}
-                {%- endif -%}
-            {%- endfor -%}
-        {%- endif -%}
-        {%- if message.get('tool_calls') -%}
-            {%- for tool_call in message['tool_calls'] -%}
-                {%- set fn = tool_call['function'] if 'function' in tool_call else tool_call -%}
-                {%- set args = fn['arguments'] if fn['arguments'] is string else (fn['arguments'] | tojson) -%}
-                {{- '[TOOL_CALLS]' + fn['name'] + '[ARGS]' + args -}}
-            {%- endfor -%}
-        {%- endif -%}
-        {%- if not (loop.last and continue_final_message is defined and continue_final_message) -%}
-            {{- eos_token -}}
-        {%- endif -%}
-    {%- elif message['role'] == 'tool' -%}
-        {{- '[TOOL_RESULTS]' -}}
-        {%- if message['content'] is string -%}
-            {{- message['content'] -}}
-        {%- elif message['content'] is iterable -%}
-            {%- for chunk in message['content'] -%}
-                {%- if chunk['type'] == 'image' or chunk['type'] == 'image_url' -%}
-                    {{- '[IMG]' -}}
-                {%- elif chunk['type'] == 'text' -%}
-                    {{- chunk['text'] -}}
-                {%- endif -%}
-            {%- endfor -%}
-        {%- endif -%}
-        {{- '[/TOOL_RESULTS]' -}}
-    {%- endif -%}
-{%- endfor -%}
-"""
-
-
-def _bytes_to_unicode() -> dict[int, str]:
-    bs = (
-        list(range(ord("!"), ord("~") + 1))
-        + list(range(ord("¡"), ord("¬") + 1))
-        + list(range(ord("®"), ord("ÿ") + 1))
-    )
-    cs = bs[:]
-    n = 0
-    for b in range(256):
-        if b not in bs:
-            bs.append(b)
-            cs.append(256 + n)
-            n += 1
-    return dict(zip(bs, [chr(c) for c in cs]))
-
-
-def convert_tekken_to_hf(tekken_path: Path, dst: Path) -> None:
-    """Convert Mistral Tekken v15 json to bit-exact HuggingFace tokenizer files."""
-    data = json.loads(tekken_path.read_text(encoding="utf-8"))
-    cfg = data["config"]
-    num_special = int(cfg["default_num_special_tokens"])
-    vocab_size = int(cfg["default_vocab_size"])
-    inner_vocab_size = vocab_size - num_special
-    pattern = cfg["pattern"]
-
-    bpe_ranks: dict[bytes, int] = {}
-    for item in data["vocab"][:inner_vocab_size]:
-        bpe_ranks[base64.b64decode(item["token_bytes"])] = int(item["rank"])
-
-    byte_encoder = _bytes_to_unicode()
-
-    def b2s(b: bytes) -> str:
-        return "".join(byte_encoder[x] for x in b)
-
-    vocab: dict[str, int] = {}
-    special_tokens = list(data["special_tokens"])
-    for idx in range(len(special_tokens), num_special):
-        special_tokens.append(
-            {"rank": idx, "token_str": f"<SPECIAL_{idx}>", "is_control": True}
-        )
-    for sp in special_tokens:
-        vocab[sp["token_str"]] = int(sp["rank"])
-
-    merges: list[tuple[bytes, bytes, int]] = []
-    for tok_bytes, rank in bpe_ranks.items():
-        vocab[b2s(tok_bytes)] = num_special + rank
-        if len(tok_bytes) == 1:
-            continue
-        local = []
-        for split_idx in range(1, len(tok_bytes)):
-            left, right = tok_bytes[:split_idx], tok_bytes[split_idx:]
-            if left in bpe_ranks and right in bpe_ranks:
-                local.append((left, right, rank))
-        local.sort(key=lambda item: (bpe_ranks[item[0]], bpe_ranks[item[1]]))
-        merges.extend(local)
-    merges.sort(key=lambda item: item[2])
-    merges_str = [(b2s(left), b2s(right)) for left, right, _ in merges]
-
-    tok = Tokenizer(BPE(vocab, merges_str, fuse_unk=False))
-    tok.model.ignore_merges = True
-    tok.pre_tokenizer = pre_tokenizers.Sequence(
-        [
-            Split(Regex(pattern), behavior="isolated", invert=False),
-            ByteLevel(add_prefix_space=False, use_regex=False),
-        ]
-    )
-    tok.decoder = decoders.ByteLevel()
-    tok.post_processor = processors.ByteLevel(trim_offsets=False)
-    tok.add_tokens(
-        [
-            AddedToken(
-                sp["token_str"], normalized=False, special=bool(sp["is_control"])
-            )
-            for sp in special_tokens
-        ]
-    )
-    tok.save(str(dst / "tokenizer.json"))
-
-    added_tokens_decoder = {
-        str(sp["rank"]): {
-            "content": sp["token_str"],
-            "lstrip": False,
-            "normalized": False,
-            "rstrip": False,
-            "single_word": False,
-            "special": bool(sp["is_control"]),
-        }
-        for sp in special_tokens
-    }
-    tokenizer_config = {
-        "add_bos_token": False,
-        "add_eos_token": False,
-        "added_tokens_decoder": added_tokens_decoder,
-        "bos_token": "<s>",
-        "clean_up_tokenization_spaces": False,
-        "eos_token": "</s>",
-        "pad_token": "<pad>",
-        "unk_token": "<unk>",
-        "model_max_length": 1048576,
-        "tokenizer_class": "PreTrainedTokenizerFast",
-        "chat_template": _CHAT_TEMPLATE,
-    }
-    (dst / "tokenizer_config.json").write_text(
-        json.dumps(tokenizer_config, indent=2, ensure_ascii=False) + "\n",
-        encoding="utf-8",
-    )
-    (dst / "chat_template.jinja").write_text(_CHAT_TEMPLATE, encoding="utf-8")
-    special_tokens_map = {
-        "bos_token": "<s>",
-        "eos_token": "</s>",
-        "pad_token": "<pad>",
-        "unk_token": "<unk>",
-    }
-    (dst / "special_tokens_map.json").write_text(
-        json.dumps(special_tokens_map, indent=2) + "\n",
-        encoding="utf-8",
-    )
-
-
-def write_processor_configs(config: ModelConfig, dst: Path) -> None:
-    """Write Pixtral / Mistral3 processor configs for vision preprocessing."""
-    if config.vision_config is None:
-        return
-    vc = config.vision_config
-    preprocessor_config = {
-        "do_convert_rgb": True,
-        "do_normalize": True,
-        "do_rescale": True,
-        "do_resize": True,
-        "image_mean": [0.48145466, 0.4578275, 0.40821073],
-        "image_processor_type": "PixtralImageProcessor",
-        "image_std": [0.26862954, 0.26130258, 0.27577711],
-        "patch_size": {"height": vc.patch_size, "width": vc.patch_size},
-        "resample": 3,
-        "rescale_factor": 0.00392156862745098,
-        "size": {"longest_edge": vc.image_size},
-    }
-    processor_config = {
-        "image_break_token": "[IMG_BREAK]",
-        "image_end_token": "[IMG_END]",
-        "image_token": "[IMG]",
-        "patch_size": vc.patch_size,
-        "processor_class": "Mistral3Processor",
-        "spatial_merge_size": config.spatial_merge_size,
-    }
-    (dst / "preprocessor_config.json").write_text(
-        json.dumps(preprocessor_config, indent=2) + "\n", encoding="utf-8"
-    )
-    (dst / "processor_config.json").write_text(
-        json.dumps(processor_config, indent=2) + "\n", encoding="utf-8"
-    )
 
 
 class _SafetensorsReader:
@@ -863,7 +613,7 @@ def convert_checkpoint(
         reader.close()
 
     # 5. Config, tokenizer, and processor files
-    config.quantization = {**config.quantization, **quant_specs}
+    config.quantization = {"group_size": 32, "bits": 4, "mode": "mxfp4", **quant_specs}
     (dst / "config.json").write_text(
         json.dumps(config.to_dict(), indent=2) + "\n", encoding="utf-8"
     )
@@ -871,7 +621,7 @@ def convert_checkpoint(
     tekken_path = src / "tekken.json"
     if tekken_path.exists():
         print(f"  Converting tekken.json -> tokenizer.json ({time.time() - t0:.1f}s)")
-        convert_tekken_to_hf(tekken_path, dst)
+        write_tokenizer_files(tekken_tokenizer(tekken_path), dst, config.to_dict())
         shutil.copy2(tekken_path, dst / "tekken.json")
     write_processor_configs(config, dst)
 

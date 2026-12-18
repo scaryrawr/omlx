@@ -21,27 +21,19 @@ logger = logging.getLogger(__name__)
 def _quantize_model_for_weights(
     model: nn.Module, weights: dict[str, mx.array], config: ModelConfig
 ) -> None:
-    """Quantize every module that ships ``.scales``, as mlx-lm reads the config.
-
-    A module path key in ``config.quantization`` holds that module's spec; the
-    top-level ``group_size``/``bits``/``mode`` apply to the rest.
-    """
     quantization = config.quantization
-    if not quantization:
+    if quantization is None:
         return
+    default_spec = {
+        k: quantization[k] for k in ("group_size", "bits", "mode") if k in quantization
+    }
 
     def predicate(path: str, _module: nn.Module) -> bool | dict[str, Any]:
         if f"{path}.scales" not in weights:
             return False
-        return quantization.get(path, True)
+        return quantization.get(path, default_spec)
 
-    nn.quantize(
-        model,
-        group_size=quantization["group_size"],
-        bits=quantization["bits"],
-        mode=quantization["mode"],
-        class_predicate=predicate,
-    )
+    nn.quantize(model, class_predicate=predicate)
 
 
 def load(

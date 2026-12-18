@@ -1705,7 +1705,11 @@ def _checkpoint_has_mtp_weights(model_path: str | Path) -> bool:
             return native_mtp_sidecar(model_path, config) is not None
     if _checkpoint_qwen4_mtp_weight_prefix(model_path) is not None:
         return True
-    prefixes = _MTP_WEIGHT_PREFIXES + _nextn_weight_prefixes(model_path)
+    prefixes = (
+        *_MTP_WEIGHT_PREFIXES,
+        "mtp_layers.",
+        *_nextn_weight_prefixes(model_path),
+    )
     if _checkpoint_weight_prefix(model_path, prefixes) is not None:
         return True
     return _checkpoint_weight_prefix(Path(model_path) / "mtp", prefixes) is not None

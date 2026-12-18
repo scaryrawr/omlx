@@ -1,9 +1,11 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unit tests for Mistral Large 5 (NemoChonk) architecture and oMLX integration."""
 
+import base64
 import json
 import tempfile
 from dataclasses import replace
+from types import SimpleNamespace
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -11,6 +13,7 @@ import numpy as np
 import pytest
 from jinja2 import Template
 from mlx.utils import tree_flatten
+from mlx_lm.generate import BatchGenerator
 from mlx_lm.models.cache import ArraysCache, CacheList, KVCache
 from tokenizers import Tokenizer, models, pre_tokenizers
 from transformers import PreTrainedTokenizerFast
@@ -22,6 +25,7 @@ from omlx.api.utils import (
     chat_template_preserves_mid_system,
     uses_native_reasoning_content,
 )
+from omlx.engine.vlm import VLMBatchedEngine
 from omlx.model_discovery import VLM_MODEL_TYPES, VLM_NATIVE_TEXT_MODEL_TYPES
 from omlx.models.vlm import VLMModelAdapter
 from omlx.patches.mistral_large5 import loading
@@ -33,7 +37,7 @@ from omlx.patches.mistral_large5.config import (
     blocks_of_sublayers,
     parse_hybrid_layer_pattern,
 )
-from omlx.patches.mistral_large5.convert import _CHAT_TEMPLATE
+from omlx.patches.mistral_large5.convert import convert_checkpoint
 from omlx.patches.mistral_large5.gdp import (
     RMSNormGated,
     gdp_recurrence,
@@ -55,7 +59,10 @@ from omlx.patches.mistral_large5.moe import (
     WideResidualConnection,
     clamped_relu2,
 )
-from omlx.patches.mistral_large5.processing import parse_mistral5_tool_calls
+from omlx.patches.mistral_large5.processing import (
+    CHAT_TEMPLATE,
+    parse_mistral5_tool_calls,
+)
 from omlx.patches.mistral_large5.vision import MistralLarge5PatchMerger
 from omlx.patches.mlx_lm_mtp import batch_generator as mtp_batch_generator
 from omlx.request import Request, SamplingParams
@@ -67,7 +74,9 @@ NEMOCHONK_PATTERN = (
 )
 
 
-def _tiny_config(*, with_vision: bool = False, index_topk: int = 8) -> ModelConfig:
+def _tiny_config(
+    *, with_vision: bool = False, index_topk: int = 8, pattern: str = "M-M*E"
+) -> ModelConfig:
     text = TextConfig(
         vocab_size=128,
         hidden_size=64,
@@ -76,7 +85,7 @@ def _tiny_config(*, with_vision: bool = False, index_topk: int = 8) -> ModelConf
         head_dim=32,
         intermediate_size=128,
         rms_norm_eps=1e-5,
-        hybrid_layer_pattern="M-M*E",
+        hybrid_layer_pattern=pattern,
         num_residual_streams=3,
         wide_residual_max_forget=0.1,
         activation_tanh_clamp_scale=16.0,
@@ -494,7 +503,7 @@ def test_mxfp4_switch_mlp_matches_gather_path() -> None:
     ).reshape(1, 16, top_k)
     weights = mx.random.uniform(shape=(1, 16, top_k))
 
-    want = mlp(x, inds, weights)[:, :3]
+    want = mlp(x, inds, scores=weights, weighted_sum=True)[:, :3]
     got = mxfp4_switch_mlp(
         x[:, :3],
         inds[:, :3],
@@ -508,7 +517,9 @@ def test_mxfp4_switch_mlp_matches_gather_path() -> None:
     assert got.shape == (1, 3, dim) and got.dtype == mx.bfloat16
     diff = mx.linalg.norm((got - want).astype(mx.float32))
     assert (diff / mx.linalg.norm(want.astype(mx.float32))).item() < 1e-2
-    assert mlp(x[:, :0], inds[:, :0], weights[:, :0]).shape == (1, 0, dim)
+    assert mlp(
+        x[:, :0], inds[:, :0], scores=weights[:, :0], weighted_sum=True
+    ).shape == (1, 0, dim)
 
 
 def test_mixed_affine8_and_mxfp4_quantization_roundtrip() -> None:
@@ -753,10 +764,10 @@ def test_native_reasoning_and_mid_system_prefix_stability() -> None:
         is True
     )
 
-    tpl = Template(_CHAT_TEMPLATE)
+    tpl = Template(CHAT_TEMPLATE)
 
     class _TemplateTok:
-        chat_template = _CHAT_TEMPLATE
+        chat_template = CHAT_TEMPLATE
         bos_token = "<s>"
         eos_token = "</s>"
 
@@ -1000,3 +1011,505 @@ def test_oq_builds_from_conversion_keep_experts_and_order_by_level(
             assert f"{experts}.biases" in tensors
             assert report["refine"]["status"] == "done"
     assert 0 < kl[4] < kl[2] < 1.0, kl
+
+
+_RELEASE_SPECIALS = [
+    "<unk>",
+    "<s>",
+    "</s>",
+    "[INST]",
+    "[/INST]",
+    "[AVAILABLE_TOOLS]",
+    "[/AVAILABLE_TOOLS]",
+    "[TOOL_RESULTS]",
+    "[/TOOL_RESULTS]",
+    "[TOOL_CALLS]",
+    "[IMG]",
+    "<pad>",
+    "[IMG_BREAK]",
+    "[IMG_END]",
+]
+
+
+_RELEASE_VOCAB = 128
+
+
+class _TemplateTok:
+    chat_template = CHAT_TEMPLATE
+    bos_token = "<s>"
+    eos_token = "</s>"
+
+    def apply_chat_template(
+        self, messages, *, tokenize=False, add_generation_prompt=False, **kwargs
+    ):
+        del tokenize, add_generation_prompt
+        return Template(CHAT_TEMPLATE).render(
+            messages=messages,
+            bos_token=self.bos_token,
+            eos_token=self.eos_token,
+            **kwargs,
+        )
+
+
+def _greedy_logprobs(model: Model, prompts: list[list[int]], steps: int = 8):
+    gen = BatchGenerator(
+        VLMModelAdapter(model),
+        max_tokens=steps,
+        prefill_step_size=64,
+        prefill_batch_size=len(prompts),
+        completion_batch_size=len(prompts),
+        sampler=lambda logprobs: mx.argmax(logprobs, -1),
+    )
+    try:
+        uids = gen.insert(prompts)
+        rows: dict[int, list[mx.array]] = {uid: [] for uid in uids}
+        while any(len(row) < steps for row in rows.values()):
+            for response in gen.next()[1]:
+                rows[response.uid].append(response.logprobs)
+    finally:
+        gen.close()
+    return [mx.stack(rows[uid]) for uid in uids]
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_fused_kernels_match_pure_mlx_path() -> None:
+    mx.random.seed(99)
+    streams = mx.random.normal((2, 3, 3, 128)).astype(mx.bfloat16)
+    logits = [mx.random.normal((3,)) for _ in range(4)]
+    w1, w2 = (mx.random.normal((128,)).astype(mx.bfloat16) for _ in range(2))
+    x, gate = (mx.random.normal((2, 4, 256)).astype(mx.bfloat16) for _ in range(2))
+    q = mx.random.normal((1, 24, 4, 128)).astype(mx.bfloat16)
+    k = mx.random.normal((1, 24, 4, 3, 128)).astype(mx.bfloat16)
+    v = mx.random.normal((1, 24, 4, 3, 64)).astype(mx.bfloat16)
+    g = mx.exp(-mx.abs(mx.random.normal((1, 24, 4))) * 0.1)
+    beta = mx.sigmoid(mx.random.normal((1, 24, 4, 3)))
+    state = mx.random.normal((1, 4, 64, 128)) * 0.1
+    mask = mx.arange(24)[None] % 3 != 0
+    cases = [
+        (wide_read_rms_norm, (streams, logits[0], w1, 1e-5)),
+        (wide_read2_rms_norm, (streams, logits[0], w1, logits[1], w2, 1e-5)),
+        (wide_write, (streams, streams[:, :, 0], logits[2], logits[3], 0.1)),
+        (rms_norm_gated_64, (x, gate, mx.concatenate([w1, w2]), 1e-5)),
+        (clamped_relu2_fast, (x * 4.0, 16.0)),
+        (gdp_recurrence, (q, k, v, g, beta, state, mask)),
+    ]
+    for fn, args in cases:
+        got = fn(*args)
+        with mx.stream(mx.cpu):
+            ref = fn(*args)
+        if not isinstance(got, tuple):
+            got, ref = (got,), (ref,)
+        for a, b in zip(got, ref):
+            assert mx.allclose(
+                a.astype(mx.float32), b.astype(mx.float32), rtol=2e-2, atol=2e-2
+            ).item(), fn.__name__
+
+    indexer = mistral5_sparse_mqa.MistralLarge5Indexer(
+        hidden_size=128, n_heads=4, head_dim=128, topk=512
+    )
+    q_idx = mx.random.normal((1, 64, 4, 128)).astype(mx.bfloat16)
+    k_idx = mx.random.normal((1, 1, 600, 128)).astype(mx.bfloat16)
+    w_idx = mx.random.normal((1, 64, 4))
+    got = indexer._score_chunk(q_idx, k_idx, w_idx, 536, None).astype(mx.float32)
+    with mx.stream(mx.cpu):
+        ref = indexer._score_chunk(q_idx, k_idx, w_idx, 536, None)
+    visible = ref > -1e29
+    assert mx.array_equal(got > -1e29, visible).item()
+    scale = mx.max(mx.abs(mx.where(visible, ref, 0))).item()
+    assert mx.max(mx.abs(mx.where(visible, got - ref, 0))).item() <= 2e-2 * scale
+
+    scores = mx.stack([mx.random.permutation(1000) for _ in range(2)])[None]
+    picked = mistral5_sparse_mqa._select_topk(scores.astype(mx.float16), 512)
+    with mx.stream(mx.cpu):
+        expected = mistral5_sparse_mqa._select_topk(scores.astype(mx.float16), 512)
+    for row in range(2):
+        assert sorted(picked[0, row].tolist()) == sorted(expected[0, row].tolist())
+
+
+def test_logits_are_projected_in_float32() -> None:
+    mx.random.seed(5)
+    lm = Model(_tiny_config()).language_model
+    vocab, hidden = lm.lm_head.weight.shape
+    head = nn.Linear(hidden, vocab, bias=False)
+    head.weight = head.weight.astype(mx.bfloat16)
+    lm.lm_head = nn.QuantizedLinear.from_linear(head, group_size=32, bits=8)
+    h = (mx.random.normal((1, 1, hidden)) * 4).astype(mx.bfloat16)
+    q = lm.lm_head
+    w = mx.dequantize(
+        q.weight, q.scales.astype(mx.float32), q.biases.astype(mx.float32), 32, 8
+    )
+    expected = h.astype(mx.float32) @ w.T
+    assert mx.max(mx.abs(lm._project_logits(h) - expected)).item() < 1e-4
+
+
+@pytest.mark.parametrize("pattern", ["*-*-", "M-M-"])
+def test_short_row_batched_with_long_row_matches_alone(pattern: str) -> None:
+    mx.random.seed(7)
+    model = Model(_tiny_config(pattern=pattern))
+    mx.eval(model.parameters())
+    long_prompt = mx.random.randint(3, 128, (40,), key=mx.random.key(1)).tolist()
+    short_prompt = mx.random.randint(3, 128, (5,), key=mx.random.key(2)).tolist()
+    (alone,) = _greedy_logprobs(model, [short_prompt])
+    _, batched = _greedy_logprobs(model, [long_prompt, short_prompt])
+    assert mx.max(mx.abs(batched - alone)).item() < 1e-4
+
+
+def test_load_reads_per_path_quantization(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cfg = _tiny_config()
+    model = Model(cfg)
+    mxfp4 = {"group_size": 32, "bits": 4, "mode": "mxfp4"}
+    quantization = {
+        "group_size": 32,
+        "bits": 4,
+        "mode": "affine",
+        "language_model.lm_head": {"group_size": 64, "bits": 8, "mode": "affine"},
+        "language_model.model.layers.2.mlp.switch_mlp.w1": mxfp4,
+        "language_model.model.layers.2.mlp.switch_mlp.w2": mxfp4,
+    }
+    nn.quantize(
+        model,
+        group_size=32,
+        bits=4,
+        class_predicate=lambda path, module: (
+            hasattr(module, "to_quantized") and quantization.get(path, True)
+        ),
+    )
+    mx.save_safetensors(
+        str(tmp_path / "model.safetensors"), dict(tree_flatten(model.parameters()))
+    )
+    (tmp_path / "config.json").write_text(
+        json.dumps({**cfg.to_dict(), "quantization": quantization})
+    )
+    monkeypatch.setattr(loading, "load_processor", lambda *a, **k: None)
+
+    loaded, _ = loading.load(tmp_path)
+
+    ids = mx.array([[1, 2, 3, 4]], dtype=mx.int32)
+    assert mx.array_equal(loaded(ids).logits, model(ids).logits).item()
+
+
+def _release_params() -> dict:
+    dsa = {"topk": 8, "n_heads": 2, "head_dim": 32, "norm_eps": 1e-6}
+    return {
+        "dim": 64,
+        "n_layers": 4,
+        "head_dim": 32,
+        "hidden_dim": 128,
+        "n_heads": 2,
+        "n_kv_heads": 1,
+        "vocab_size": _RELEASE_VOCAB,
+        "hybrid_layer_pattern": "M-*E",
+        "dsa": {**dsa, "sharing": "off,off,full,off"},
+        "moe": {
+            "num_experts": 4,
+            "num_experts_per_tok": 2,
+            "expert_hidden_dim": 64,
+            "expert_latent_dim": 64,
+            "routed_scale": 3.16,
+        },
+        "mtp": {
+            "n_layers": 1,
+            "depth": 3,
+            "is_moe": True,
+            "shortcut_moe": True,
+            "dsa": dsa,
+        },
+        "gdp": {
+            "n_qk_heads": 2,
+            "n_v_heads": 2,
+            "qk_head_dim": 32,
+            "v_head_dim": 32,
+            "conv_kernel_size": 4,
+            "num_householder": 3,
+        },
+        "residual": {
+            "wide_residual": {"num_residuals": 3, "retention": {"max_forget": 0.1}}
+        },
+        "vision_encoder": {
+            "hidden_size": 64,
+            "intermediate_size": 128,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 4,
+            "image_size": 56,
+        },
+    }
+
+
+def _release_shapes() -> dict[str, tuple[int, ...]]:
+    shapes = {
+        "tok_embeddings.weight": (_RELEASE_VOCAB, 64),
+        "output.weight": (_RELEASE_VOCAB, 64),
+        "norm.weight": (64,),
+        "wide_residual_readout.read_logit": (3,),
+        "mtp_linear.weight": (64, 128),
+        "mtp_norm.weight": (64,),
+        "mtp_norm_e.weight": (64,),
+        "mtp_norm_h.weight": (64,),
+        "layers.0.attention.decay.A_log": (2,),
+        "layers.0.attention.decay.dt_bias": (2,),
+        "layers.0.attention.o_norm.weight": (64,),
+        "layers.1.ffn.ffn.w1.weight": (128, 64),
+        "layers.1.ffn.ffn.w2.weight": (64, 128),
+        "layers.3.shortcut_moe_reader.read_logit": (3,),
+        "vision_encoder.patch_conv.weight": (64, 3, 14, 14),
+        "vision_encoder.ln_pre.weight": (64,),
+        "patch_merger.merging_layer.weight": (64, 256),
+        "pre_mm_projector_norm.weight": (64,),
+        "vision_language_adapter.w_in.weight": (64, 64),
+        "vision_language_adapter.w_out.weight": (64, 64),
+    }
+    gdp = {"wq": 64, "wk": 192, "wv": 192, "wo_gate": 64, "w_decay": 2, "w_beta": 6}
+    for name, rows in gdp.items():
+        shapes[f"layers.0.attention.{name}.weight"] = (rows, 64)
+    for name in ("q", "k", "v"):
+        shapes[f"layers.0.attention.{name}_conv1d.weight"] = (gdp[f"w{name}"], 4)
+    shapes["layers.0.attention.wo.weight"] = (64, 64)
+    mqa = {"wq": (64, 64), "wk": (32, 64), "wv": (32, 64), "wo": (64, 64)}
+    indexer = {"wq_b": (64, 64), "wk": (32, 64), "weights_proj": (2, 64)}
+    moe = {
+        "gate.weight": (4, 64),
+        "routed_expert_down_proj.weight": (64, 64),
+        "routed_expert_norm.weight": (64,),
+        "routed_expert_up_proj.weight": (64, 64),
+        "shared_experts.w1.weight": (64, 64),
+        "shared_experts.w2.weight": (64, 64),
+        "shortcut_moe_pre_norm.weight": (64,),
+        "ffn_norm.weight": (64,),
+    }
+    for attention, ffn in (("layers.2", "layers.3"), ("mtp_layers.0", "mtp_layers.0")):
+        for name, shape in mqa.items():
+            shapes[f"{attention}.attention.{name}.weight"] = shape
+        for name, shape in indexer.items():
+            shapes[f"{attention}.attention.indexer.{name}.weight"] = shape
+        for norm, width in (("k_norm", 32), ("q_input_norm", 64)):
+            for part in ("weight", "bias"):
+                shapes[f"{attention}.attention.indexer.{norm}.{part}"] = (width,)
+        shapes[f"{attention}.attention_norm.weight"] = (64,)
+        for name, shape in moe.items():
+            shapes[f"{ffn}.{name}"] = shape
+    for layer, kind in (
+        ("0", "attention"),
+        ("1", "ffn"),
+        ("2", "attention"),
+        ("3", "ffn"),
+    ):
+        shapes[f"layers.{layer}.{kind}_norm.weight"] = (64,)
+        for part in ("reader.read", "writer.write", "writer.discount.retention"):
+            shapes[f"layers.{layer}.{kind}_connection.{part}_logit"] = (3,)
+    vision = "vision_encoder.transformer.layers.0"
+    for name in ("wq", "wk", "wv", "wo"):
+        shapes[f"{vision}.attention.{name}.weight"] = (64, 64)
+    for name, shape in (("w1", (128, 64)), ("w2", (64, 128)), ("w3", (128, 64))):
+        shapes[f"{vision}.feed_forward.{name}.weight"] = shape
+    shapes[f"{vision}.attention_norm.weight"] = (64,)
+    shapes[f"{vision}.ffn_norm.weight"] = (64,)
+    return shapes
+
+
+def _write_release(path):
+    path.mkdir()
+    keys = iter(mx.random.split(mx.random.key(0), 256))
+    tensors = {
+        name: (0.1 * mx.random.normal(shape, key=next(keys))).astype(mx.bfloat16)
+        for name, shape in _release_shapes().items()
+    }
+    for name in [n for n, t in tensors.items() if t.ndim == 2 and t.shape[1] % 32 == 0]:
+        rows, cols = tensors[name].shape
+        tensors[name.removesuffix("weight") + "qscale_weight"] = mx.ones(
+            (rows, cols // 32)
+        )
+    for layer in ("layers.3", "mtp_layers.0"):
+        tensors[f"{layer}.router_biases"] = mx.zeros((4,))
+        for expert in range(4):
+            for proj in ("w1", "w2"):
+                weight = mx.random.normal((64, 64), key=next(keys))
+                packed, scales = mx.quantize(
+                    weight, group_size=32, bits=4, mode="mxfp4"
+                )
+                stem = f"{layer}.experts.{expert}.{proj}"
+                tensors[f"{stem}.weight"] = packed.view(mx.uint8)
+                tensors[f"{stem}.weight_scale"] = scales
+    mx.save_safetensors(str(path / "consolidated-00001-of-00001.safetensors"), tensors)
+    (path / "params.json").write_text(json.dumps(_release_params()))
+    tekken = {
+        "config": {
+            "pattern": r"\s+|\S+",
+            "default_vocab_size": 256 + len(_RELEASE_SPECIALS),
+            "default_num_special_tokens": len(_RELEASE_SPECIALS),
+        },
+        "vocab": [
+            {"rank": rank, "token_bytes": base64.b64encode(bytes([rank])).decode()}
+            for rank in range(256)
+        ],
+        "special_tokens": [
+            {"rank": rank, "token_str": token, "is_control": True}
+            for rank, token in enumerate(_RELEASE_SPECIALS)
+        ],
+    }
+    (path / "tekken.json").write_text(json.dumps(tekken))
+    return tensors
+
+
+def test_oq_builds_load_from_the_release_directory(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = tmp_path / "release"
+    released = _write_release(source)
+    tokens = mx.random.randint(14, _RELEASE_VOCAB, (4, 32), key=mx.random.key(1))
+    monkeypatch.setattr(oq, "_load_calibration_data", lambda *a, **k: tokens)
+    with pytest.raises(ValueError, match="oQ4 keeps those experts"):
+        oq.quantize_oq_streaming(str(source), str(tmp_path / "oq5"), 5)
+    image_ids = mx.array([[1, 3, 10, 4, 20]], dtype=mx.int32)
+    pixels = mx.random.normal((1, 3, 28, 28), key=mx.random.key(2))
+    for level, enhanced in ((4, False), (3, True)):
+        output = tmp_path / f"oq{level}"
+        oq.quantize_oq_streaming(
+            str(source),
+            str(output),
+            level,
+            enhanced=enhanced,
+            preserve_mtp=True,
+            imatrix_num_samples=len(tokens),
+            imatrix_seq_length=tokens.shape[1],
+        )
+        model, processor = loading.load(output, load_mtp=True)
+        language = model.language_model
+        assert language.get_mtp_module() is not None
+        assert processor.tokenizer.convert_tokens_to_ids("[IMG]") == 10
+        logits = model(image_ids, pixel_values=pixels, image_sizes=[[28, 28]]).logits
+        assert mx.all(mx.isfinite(logits)).item()
+        experts = language.model.layers[1].mlp.switch_mlp.w1
+        if level == 4:
+            packed = mx.stack(
+                [released[f"layers.3.experts.{e}.w1.weight"] for e in range(4)]
+            )
+            assert mx.array_equal(experts.weight.view(mx.uint8), packed).item()
+        else:
+            assert (experts.bits, experts.mode) == (3, "affine")
+            report = json.loads((output / "oq_imatrix_report.json").read_text())
+            assert report["refine"]["status"] == "done"
+
+
+def test_converted_release_with_params_uses_runtime_quantization(tmp_path) -> None:
+    source = tmp_path / "release"
+    _write_release(source)
+    output = tmp_path / "converted"
+    convert_checkpoint(source, output)
+    config = json.loads((output / "config.json").read_text())
+    assert (output / "params.json").exists()
+    assert oq.source_config(output) == config
+    model, processor = loading.load(output, load_mtp=True)
+    experts = model.language_model.model.layers[1].mlp.switch_mlp.w1
+    assert (experts.mode, experts.bits, experts.group_size) == ("mxfp4", 4, 32)
+    assert model.language_model.get_mtp_module() is not None
+    assert processor.tokenizer.convert_tokens_to_ids("[IMG]") == 10
+    assert mx.all(mx.isfinite(model(mx.array([[1, 3, 14, 4]])).logits)).item()
+
+
+@pytest.mark.parametrize(
+    "kwargs",
+    [
+        {"enable_thinking": False},
+        {"reasoning_effort": "none"},
+        {"reasoning_effort": "minimal"},
+    ],
+)
+def test_thinking_off_requests_low_reasoning_effort(kwargs) -> None:
+    prompt = _TemplateTok().apply_chat_template(
+        [{"role": "user", "content": "hi"}], **kwargs
+    )
+    assert (
+        prompt
+        == '<s>[MODEL_SETTINGS]{"reasoning_effort": "low"}[/MODEL_SETTINGS][INST]hi[/INST]'
+    )
+
+
+def test_chat_template_keeps_mid_system_and_history_prefix() -> None:
+    tok = _TemplateTok()
+    assert chat_template_preserves_mid_system(
+        tok, preceding_role="user", placement="tail"
+    )
+    assert chat_template_preserves_mid_system(
+        tok, preceding_role="tool", placement="tail"
+    )
+
+    t1 = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "hello"},
+    ]
+    t2 = t1 + [
+        {
+            "role": "assistant",
+            "reasoning_content": "plan",
+            "content": "",
+            "tool_calls": [
+                {"function": {"name": "Read", "arguments": {"path": "a.py"}}}
+            ],
+        },
+        {"role": "tool", "content": "ok"},
+        {"role": "system", "content": "reminder"},
+        {"role": "user", "content": "next"},
+    ]
+    assert tok.apply_chat_template(t2).startswith(tok.apply_chat_template(t1))
+
+
+def test_vlm_prompt_formatting_preserves_text_prefix_for_image_turns() -> None:
+    tok = _TemplateTok()
+    eng = VLMBatchedEngine.__new__(VLMBatchedEngine)
+    eng._tokenizer = tok
+    eng._processor = SimpleNamespace(tokenizer=tok)
+    eng._vlm_model = SimpleNamespace(config=_tiny_config(with_vision=True))
+    eng._model_type = "mistral_large5"
+    eng._enable_thinking = None
+
+    tools = [{"type": "function", "function": {"name": "Read", "parameters": {}}}]
+    t1 = [
+        {"role": "system", "content": "You are Claude Code."},
+        {"role": "user", "content": "Read diagram.png"},
+        {
+            "role": "assistant",
+            "reasoning_content": "reading file",
+            "content": "",
+            "tool_calls": [
+                {"function": {"name": "Read", "arguments": {"path": "a.png"}}}
+            ],
+        },
+        {"role": "tool", "content": "Image loaded"},
+    ]
+    t2 = t1 + [
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,xxx"},
+                },
+                {"type": "text", "text": "What is in this diagram?"},
+            ],
+        }
+    ]
+
+    p_text = eng._apply_chat_template(t1, tools=tools, add_generation_prompt=True)
+    p_vlm, img_ranges, fmt_msgs, tpl_target = eng._render_vlm_prompt(
+        t2,
+        model_type="mistral_large5",
+        num_images=1,
+        num_audios=0,
+        num_videos=0,
+        chat_template_kwargs=None,
+        tools=tools,
+        is_partial=False,
+    )
+    assert tpl_target is tok
+    assert img_ranges == [(4, 1)]
+    assert p_vlm.startswith(p_text)
+    assert "[IMG]What is in this diagram?" in p_vlm
+    p_prefix = tpl_target.apply_chat_template(
+        fmt_msgs[: img_ranges[0][0]],
+        tools=tools,
+        tokenize=False,
+        add_generation_prompt=False,
+    )
+    assert p_prefix == p_text

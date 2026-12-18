@@ -30,6 +30,7 @@ import contextlib
 
 from ..model_discovery import _decode_hf_cache_model_id, _has_vision_subconfig
 from ..model_settings import is_qwen4_exp_model_type
+from ..oq import source_config
 from ..oqh import format as oqh_format
 
 logger = logging.getLogger(__name__)
@@ -157,6 +158,10 @@ def _safetensors_size(path: Path) -> int:
     return sum(file.stat().st_size for file in path.glob("*.safetensors"))
 
 
+def _has_source_config(path: Path) -> bool:
+    return (path / "config.json").exists() or (path / "params.json").exists()
+
+
 def _source_model_names(source: Path) -> tuple[str, str]:
     """Return the display name and path-safe output base for a source model."""
     if source.parent.name == "snapshots":
@@ -203,7 +208,6 @@ class OQManager:
         """Scan all model dirs. Returns (source_models, all_models)."""
 
         def _scan() -> tuple[list[dict], list[dict]]:
-            from ..model_classification import normalize_nemotron_config
             from ..model_discovery import (
                 _is_readable_dir,
                 _iter_readable_entries,
@@ -237,7 +241,7 @@ class OQManager:
                     ) or subdir.name.startswith("."):
                         continue
                     candidates = []
-                    if (subdir / "config.json").exists():
+                    if _has_source_config(subdir):
                         candidates.append((subdir, subdir.name, None))
                     else:
                         # HF Hub cache entry: models--Org--Name/snapshots/<hash>/
@@ -254,10 +258,9 @@ class OQManager:
                             for child in _iter_readable_entries(subdir, "model group"):
                                 if child.name.startswith("."):
                                     continue
-                                if (
-                                    _is_readable_dir(child, "model group entry")
-                                    and (child / "config.json").exists()
-                                ):
+                                if _is_readable_dir(
+                                    child, "model group entry"
+                                ) and _has_source_config(child):
                                     candidates.append((child, child.name, None))
 
                     for path, display_name, source_repo_id in candidates:
@@ -265,9 +268,7 @@ class OQManager:
                             continue
                         seen.add(display_name)
                         try:
-                            with open(path / "config.json") as f:
-                                config = json.load(f)
-                            config = normalize_nemotron_config(config)
+                            config = source_config(path)
                             size = _safetensors_size(path)
                             if size == 0:
                                 continue
@@ -429,16 +430,10 @@ class OQManager:
             raise ValueError(f"Invalid dtype {dtype!r}. Must be one of {OQ_DTYPES}")
 
         source = Path(model_path)
-        if not source.exists() or not (source / "config.json").exists():
+        if not _has_source_config(source):
             raise ValueError(f"Model not found: {model_path}")
 
-        try:
-            with open(source / "config.json") as f:
-                config = json.load(f)
-        except OSError as exc:
-            raise ValueError(f"Cannot read model config.json: {exc}") from exc
-        if not isinstance(config, dict):
-            raise ValueError("Model config.json must be an object")
+        config = source_config(source)
         if config.get("model_type") == "deepseek_v41":
             _validate_v41_oq_settings(oq_level, dtype, group_size)
             if text_only:

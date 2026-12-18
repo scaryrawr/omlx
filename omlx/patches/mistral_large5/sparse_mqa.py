@@ -19,7 +19,7 @@ _SPARSE_MQA_MICRO_CHUNK = 16
 def _select_topk(scores: mx.array, topk: int) -> mx.array:
     """Select top-k key indices per query row using native radix top-k when supported."""
     if (
-        mx.metal.is_available()
+        mx.default_device() == mx.gpu
         and index_fast.is_native_available()
         and topk in _NATIVE_TOPK_SIZES
         and scores.dtype in (mx.bfloat16, mx.float16)
@@ -67,7 +67,8 @@ class MistralLarge5Indexer(nn.Module):
 
         # M5 NAX tensor-unit path: head_dim=128, bf16, single-batch causal.
         if (
-            batch == 1
+            mx.default_device() == mx.gpu
+            and batch == 1
             and mask_chunk is None
             and head_dim == 128
             and lc >= _NAX_INDEXER_MIN_ROWS
@@ -108,7 +109,7 @@ class MistralLarge5Indexer(nn.Module):
                 scores = scores + mask_chunk.squeeze(1).astype(mx.float32)
 
         if (
-            mx.metal.is_available()
+            mx.default_device() == mx.gpu
             and index_fast.is_native_available()
             and self.index_topk in _NATIVE_TOPK_SIZES
             and q_chunk.dtype in (mx.bfloat16, mx.float16)
@@ -224,6 +225,8 @@ class MistralSparseMQAAttention(nn.Module):
         offset = kv_len - q_len
         q_pos = mx.arange(offset, kv_len, dtype=mx.int32)[None, :, None]
         valid = topk_idx <= q_pos
+        if isinstance(mask, mx.array) and mask.ndim == 4 and mask.dtype == mx.bool_:
+            valid = valid & mx.take_along_axis(mask[:, 0], topk_idx, axis=-1)
 
         if q_len == 1:
             idx_1 = topk_idx[:, 0, :]

@@ -1123,7 +1123,7 @@ def route(moe, x, config):
     nb, ne, topk = x.shape[0], config.n_routed_experts, config.n_activated_experts
     scores, _ = _gate(moe, x, config)
     return _route_kernel()(
-        inputs=[scores, moe.gate.bias, _const((config.route_scale,))],
+        inputs=[scores, moe.gate.routing_bias(), _const((config.route_scale,))],
         template=[("NE", ne), ("TOPK", topk)],
         grid=(32, nb, 1),
         threadgroup=(32, 1, 1),
@@ -1258,7 +1258,7 @@ def fused_decode_moe_nb(moe, x, config, mma=None):
         hq, idx, w, *hb = up_r(
             inputs=[
                 scores,
-                moe.gate.bias,
+                moe.gate.routing_bias(),
                 _const((config.route_scale,)),
                 lim,
                 xq,
@@ -1296,7 +1296,7 @@ def fused_decode_moe_nb(moe, x, config, mma=None):
     hq, hqs, idx, w, *hb = up_k(
         inputs=[
             scores,
-            moe.gate.bias,
+            moe.gate.routing_bias(),
             _const((config.route_scale,)),
             _const((config.swiglu_limit,)),
             xq,
@@ -1427,7 +1427,7 @@ def fused_decode_moe(moe, x, config):
     hq, idx, w, *hb = up_k(
         inputs=[
             scores,
-            moe.gate.bias,
+            moe.gate.routing_bias(),
             _const((config.route_scale,)),
             _const((config.swiglu_limit,)),
             xq,

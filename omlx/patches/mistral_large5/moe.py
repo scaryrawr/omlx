@@ -55,11 +55,19 @@ class SwitchClampedReLU2MLP(nn.Module):
         self.w1 = SwitchLinear(input_dims, hidden_dims, num_experts, bias=False)
         self.w2 = SwitchLinear(hidden_dims, input_dims, num_experts, bias=False)
 
-    def __call__(self, x: mx.array, indices: mx.array, weights: mx.array) -> mx.array:
-        """Router-weighted sum of the selected experts' outputs."""
+    def __call__(
+        self,
+        x: mx.array,
+        indices: mx.array,
+        scores: mx.array | None = None,
+        weighted_sum: bool = False,
+    ) -> mx.array:
         do_sort = indices.size >= 64
         if (
-            0 < indices.size < 64
+            scores is not None
+            and weighted_sum
+            and mx.default_device() == mx.gpu
+            and 0 < indices.size < 64
             and indices.shape[-1] <= 32
             and _is_mxfp4(self.w1)
             and _is_mxfp4(self.w2)
@@ -67,7 +75,7 @@ class SwitchClampedReLU2MLP(nn.Module):
             return mxfp4_switch_mlp(
                 x,
                 indices,
-                weights,
+                scores,
                 self.w1.weight,
                 self.w1.scales,
                 self.w2.weight,
@@ -84,7 +92,9 @@ class SwitchClampedReLU2MLP(nn.Module):
         if do_sort:
             y = _scatter_unsort(y, inv_order, indices.shape)
         y = y.squeeze(-2)
-        return mx.sum(y * weights[..., None].astype(y.dtype), axis=-2)
+        if scores is not None and weighted_sum:
+            return mx.sum(y * scores[..., None].astype(y.dtype), axis=-2)
+        return y
 
 
 def _is_mxfp4(layer: nn.Module) -> bool:
@@ -205,7 +215,7 @@ class MistralLatentMoE(nn.Module):
     def __call__(self, ffn_input: mx.array, shortcut_input: mx.array) -> mx.array:
         inds, weights = self._route(shortcut_input)
         routed_in = self.routed_expert_down_proj(shortcut_input)
-        routed_out = self.switch_mlp(routed_in, inds, weights)
+        routed_out = self.switch_mlp(routed_in, inds, scores=weights, weighted_sum=True)
         routed_out = self.routed_expert_up_proj(self.routed_expert_norm(routed_out))
         shared_out = self.shared_experts(ffn_input)
         return routed_out + shared_out

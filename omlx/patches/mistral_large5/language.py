@@ -265,11 +265,11 @@ class LanguageModel(nn.Module):
         return self.mtp.make_cache()
 
     def _project_logits(self, h: mx.array) -> mx.array:
+        if self.unemb_logits_in_fp32:
+            h = h.astype(mx.float32)
         if self.lm_head is not None:
-            logits = self.lm_head(h)
-        else:
-            logits = self.model.embed_tokens.as_linear(h)
-        return logits.astype(mx.float32) if self.unemb_logits_in_fp32 else logits
+            return self.lm_head(h)
+        return self.model.embed_tokens.as_linear(h)
 
     def mtp_forward(
         self,
@@ -350,11 +350,7 @@ class LanguageModel(nn.Module):
                 )
                 cache[0] = conv_input[:, n_keep : n_keep + kernel_size - 1]
                 cache[1] = state_n
-                if (
-                    getattr(cache, "lengths", None) is not None
-                    or getattr(cache, "left_padding", None) is not None
-                ):
-                    cache.advance(-trim)
+                cache.advance(-trim)
             else:
                 cache.trim(trim)
         return max_a

@@ -379,7 +379,6 @@ class ModelConfig:
             projector_gelu_tanh_approximate=gelu_tanh,
             add_pre_mm_projector_layer_norm=pre_ln,
             adapter_bias=adapter_bias,
-            quantization={"group_size": 32, "bits": 4, "mode": "mxfp4"},
         )
 
     def to_dict(self) -> dict[str, Any]:
