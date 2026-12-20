@@ -19,6 +19,15 @@ _SPARSE_MQA_MICRO_CHUNK = 16
 _SPARSE_MQA_BATCHED_ROWS = 64
 
 
+def _round_fp8(x: mx.array, width: int) -> mx.array:
+    blocks = x.reshape(-1, width).astype(mx.float32)
+    peak = mx.max(mx.abs(blocks), axis=1, keepdims=True)
+    exponent = mx.ceil(mx.log2(mx.maximum(peak / 448, 2.0**-126)))
+    scale = mx.power(2.0, exponent)
+    codes = mx.to_fp8(mx.clip(blocks / scale, -448, 448))
+    return (mx.from_fp8(codes, mx.float32) * scale).astype(x.dtype).reshape(x.shape)
+
+
 def _select_topk(scores: mx.array, topk: int) -> mx.array:
     """Select top-k key indices per query row using native radix top-k when supported."""
     if (
@@ -44,11 +53,13 @@ class MistralLarge5Indexer(nn.Module):
         head_dim: int,
         topk: int,
         norm_eps: float = 1e-6,
+        fp8: bool = False,
     ) -> None:
         super().__init__()
         self.n_heads = n_heads
         self.head_dim = head_dim
         self.index_topk = topk
+        self.fp8 = fp8
         self.weights_scale = (head_dim**-0.5) * (n_heads**-0.5)
 
         self.q_input_norm = nn.LayerNorm(hidden_size, eps=norm_eps)
@@ -154,6 +165,8 @@ class MistralLarge5Indexer(nn.Module):
             batch, q_len, self.n_heads, self.head_dim
         )
         k = self.k_norm(self.wk(x)).reshape(batch, 1, q_len, self.head_dim)
+        if self.fp8:
+            k = _round_fp8(k, self.head_dim)
         weights = self.weights_proj(x).astype(mx.float32) * self.weights_scale
 
         if cache is not None:
@@ -165,6 +178,8 @@ class MistralLarge5Indexer(nn.Module):
         if self.index_topk >= kv_len:
             return None
 
+        if self.fp8:
+            q = _round_fp8(q, self.head_dim)
         offset = kv_len - q_len
         step = max_rows_per_call(kv_len)
         picks: list[mx.array] = []
@@ -196,10 +211,6 @@ class MistralSparseMQAAttention(nn.Module):
         config: TextConfig,
         *,
         has_indexer: bool = True,
-        index_topk: int | None = None,
-        index_n_heads: int | None = None,
-        index_head_dim: int | None = None,
-        indexer_norm_eps: float | None = None,
     ) -> None:
         super().__init__()
         self.hidden_size = config.hidden_size
@@ -219,16 +230,18 @@ class MistralSparseMQAAttention(nn.Module):
             self.num_heads * self.v_head_dim, self.hidden_size, bias=False
         )
 
-        topk = index_topk if index_topk is not None else config.index_topk
+        self.fp8_kv_cache = config.fp8_kv_cache
+        topk = config.index_topk
         self.has_indexer = bool(has_indexer and topk is not None)
         if self.has_indexer:
             assert topk is not None
             self.indexer: MistralLarge5Indexer | None = MistralLarge5Indexer(
                 hidden_size=config.hidden_size,
-                n_heads=index_n_heads or config.index_n_heads,
-                head_dim=index_head_dim or config.index_head_dim,
+                n_heads=config.index_n_heads,
+                head_dim=config.index_head_dim,
                 topk=topk,
-                norm_eps=indexer_norm_eps or config.indexer_norm_eps,
+                norm_eps=config.indexer_norm_eps,
+                fp8=config.fp8_indexer,
             )
         else:
             self.indexer = None
@@ -346,6 +359,10 @@ class MistralSparseMQAAttention(nn.Module):
         values = values.reshape(
             batch, q_len, self.num_kv_heads, self.v_head_dim
         ).transpose(0, 2, 1, 3)
+
+        if self.fp8_kv_cache:
+            keys = _round_fp8(keys, min(self.head_dim, 128))
+            values = _round_fp8(values, min(self.v_head_dim, 128))
 
         kv_cache = (
             cache[0] if (cache is not None and self.indexer is not None) else cache

@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Sequential Multi-Token Prediction (MTP) drafter for Mistral Large 5."""
 
+from dataclasses import replace
 from typing import Any
 
 import mlx.core as mx
@@ -24,12 +25,16 @@ class MistralLarge5MTPDecoderLayer(nn.Module):
         )
         dsa = mtp_cfg.get("dsa") or {}
         self.self_attn = MistralSparseMQAAttention(
-            config,
+            replace(
+                config,
+                index_topk=dsa.get("topk"),
+                index_n_heads=int(dsa.get("n_heads", config.index_n_heads)),
+                index_head_dim=int(dsa.get("head_dim", config.index_head_dim)),
+                indexer_norm_eps=float(dsa.get("norm_eps", config.indexer_norm_eps)),
+                fp8_indexer=dsa.get("fp8_indexer", False),
+                fp8_kv_cache=dsa.get("fp8_kv_cache", False),
+            ),
             has_indexer=bool(dsa.get("topk")),
-            index_topk=int(dsa["topk"]) if dsa.get("topk") else None,
-            index_n_heads=int(dsa.get("n_heads", config.index_n_heads)),
-            index_head_dim=int(dsa.get("head_dim", config.index_head_dim)),
-            indexer_norm_eps=float(dsa.get("norm_eps", config.indexer_norm_eps)),
         )
         self.has_shortcut = bool(mtp_cfg.get("shortcut_moe"))
         is_moe = bool(mtp_cfg.get("is_moe", True))

@@ -26,6 +26,7 @@ from omlx.api.utils import (
     chat_template_preserves_mid_system,
     uses_native_reasoning_content,
 )
+from omlx.cache.paged_ssd_cache import numerics_revision_for_model
 from omlx.cache.vision_feature_cache import VisionFeatureSSDCache
 from omlx.custom_kernels.nax import is_nax_available
 from omlx.engine.base import GenerationOutput
@@ -1516,17 +1517,35 @@ def test_oq_builds_load_from_the_release_directory(
 def test_converted_release_with_params_uses_runtime_quantization(tmp_path) -> None:
     source = tmp_path / "release"
     _write_release(source)
+    params = _release_params()
+    params["dsa"].update(fp8_kv_cache=True, fp8_indexer=True)
+    params["mtp"]["dsa"].update(fp8_kv_cache=False, fp8_indexer=True)
+    (source / "params.json").write_text(json.dumps(params))
     output = tmp_path / "converted"
     convert_checkpoint(source, output)
     config = json.loads((output / "config.json").read_text())
     assert (output / "params.json").exists()
     assert oq.source_config(output) == config
     model, processor = loading.load(output, load_mtp=True)
+    assert numerics_revision_for_model(VLMModelAdapter(model)) == (
+        "mistral5-ffn-1,mistral5-fp8-indexer-1,mistral5-fp8-kv-1"
+    )
     experts = model.language_model.model.layers[1].mlp.switch_mlp.w1
     assert (experts.mode, experts.bits, experts.group_size) == ("mxfp4", 4, 32)
     assert model.language_model.get_mtp_module() is not None
     assert processor.tokenizer.convert_tokens_to_ids("[IMG]") == 10
     assert mx.all(mx.isfinite(model(mx.array([[1, 3, 14, 4]])).logits)).item()
+    for attn, expected in (
+        (model.language_model.model.layers[1].self_attn, 1.125),
+        (model.language_model.mtp.layers[0].self_attn, 1.09375),
+    ):
+        cache = CacheList(KVCache(), KVCache())
+        attn.qkv_proj = lambda x: mx.full((1, 1, 128), 1.09375)
+        attn.indexer.k_norm = lambda x: mx.full_like(x, 1.09375)
+        attn(mx.ones((1, 1, 64)), cache=cache)
+        assert cache[0].keys[0, 0, 0, 0].item() == expected
+        assert cache[0].values[0, 0, 0, 0].item() == expected
+        assert cache[1].keys[0, 0, 0, 0].item() == 1.125
 
 
 def test_oq3_5_keeps_the_oq3_plan_and_the_release_routed_up(

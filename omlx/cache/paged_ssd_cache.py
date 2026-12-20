@@ -427,6 +427,15 @@ def numerics_revision_for_model(model: Any) -> str | None:
     }
     if yarn := _yarn_revision(modules):
         revisions.add(yarn)
+    for module in modules:
+        if (
+            type(module).__module__ == "omlx.patches.mistral_large5.language"
+            and type(module).__name__ == "MistralLarge5Model"
+        ):
+            if module.config.fp8_indexer:
+                revisions.add("mistral5-fp8-indexer-1")
+            if module.config.fp8_kv_cache:
+                revisions.add("mistral5-fp8-kv-1")
     # Set by cast_bf16_params_to_fp16: KV computed before the recast is bf16.
     if any(getattr(module, "_omlx_fp16_recast", False) for module in modules):
         revisions.add("fp16-recast")

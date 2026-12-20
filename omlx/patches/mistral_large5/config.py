@@ -120,6 +120,8 @@ class TextConfig:
     index_n_heads: int = 4
     index_head_dim: int = 128
     indexer_norm_eps: float = 1e-6
+    fp8_indexer: bool = False
+    fp8_kv_cache: bool = False
     unemb_logits_in_fp32: bool = True
     mtp_config: dict[str, Any] | None = None
     num_nextn_predict_layers: int = 0
@@ -331,6 +333,8 @@ class ModelConfig:
             index_n_heads=int(dsa.get("n_heads", 4)),
             index_head_dim=int(dsa.get("head_dim", 128)),
             indexer_norm_eps=float(dsa.get("norm_eps", 1e-6)),
+            fp8_indexer=dsa.get("fp8_indexer", False),
+            fp8_kv_cache=dsa.get("fp8_kv_cache", False),
             unemb_logits_in_fp32=bool(params.get("unemb_logits_in_fp32", True)),
             mtp_config=params.get("mtp"),
         )
