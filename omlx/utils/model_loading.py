@@ -819,7 +819,7 @@ def maybe_apply_pre_load_patches(
                     model_name,
                 )
 
-    model_type = config.get("model_type")
+    model_type = config.get("model_type") or ""
     if for_vlm and apply_chat_template_sandbox_patch(model_type):
         logger.info("Sandboxed %s chat template rendering", model_type)
 

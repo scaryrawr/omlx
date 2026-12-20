@@ -338,9 +338,11 @@ OCR_MODEL_GENERATION_DEFAULTS: dict[str, dict[str, Any]] = {
 
 def _read_config_model_type(model_path: str | Path) -> str | None:
     model_type = (read_model_config(Path(model_path)) or {}).get("model_type")
+    if not isinstance(model_type, str):
+        return None
     if is_nemotron_omni(model_type):
         return model_type.lower()
-    return model_type if isinstance(model_type, str) else None
+    return model_type
 
 
 class _VLMPreparedPrompt(NamedTuple):

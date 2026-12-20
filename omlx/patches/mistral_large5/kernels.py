@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Fused Metal kernels for Mistral Large 5 wide residuals, norms, and activations."""
 
+from collections.abc import Callable
 from typing import Any
 
 import mlx.core as mx
@@ -10,7 +11,7 @@ from .. import row_exact_gemv
 from ..qwen35_verify_qmm import is_row_exact_armed
 
 
-def project(layer: nn.Module, x: mx.array) -> mx.array:
+def project(layer: Callable[[mx.array], mx.array], x: mx.array) -> mx.array:
     """Use decode accumulation for native bias-free projections during verification."""
     if type(layer) is not nn.Linear or x.shape[1] == 1 or not is_row_exact_armed():
         return layer(x)

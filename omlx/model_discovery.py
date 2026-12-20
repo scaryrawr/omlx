@@ -1775,7 +1775,7 @@ def _vision_weight_bytes(model_path: Path) -> int:
     """
     import struct
 
-    prefixes = _VISION_WEIGHT_PREFIXES
+    prefixes: tuple[str, ...] = _VISION_WEIGHT_PREFIXES
     if (model_path / "params.json").is_file():
         config = read_model_config(model_path)
         if config and config.get("model_type") == "mistral_large5":
