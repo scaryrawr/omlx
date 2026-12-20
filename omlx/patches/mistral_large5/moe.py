@@ -15,6 +15,7 @@ from ...custom_kernels.nax import is_nax_available
 from ...custom_kernels.quant_matmul import fast as quant_fast
 from ..m5_gather_qmm import sorted_gather_qmm_rows
 from ..moe_routes import sort_routes
+from ..qwen35_verify_qmm import is_row_exact_armed
 from .config import TextConfig
 from .kernels import (
     clamped_relu2_fast,
@@ -148,7 +149,8 @@ class SwitchClampedReLU2MLP(nn.Module):
             and scores is not None
             and weighted_sum
             and mx.default_device() == mx.gpu
-            and 0 < indices.size < 64
+            and indices.size > 0
+            and (indices.size < 64 or is_row_exact_armed())
             and indices.shape[-1] <= 32
             and _is_mxfp4(self.w1)
             and _is_mxfp4(self.w2)

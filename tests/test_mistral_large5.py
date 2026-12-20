@@ -2108,6 +2108,30 @@ def test_vlm_prompt_formatting_preserves_text_prefix_for_image_turns() -> None:
     assert p_prefix == p_text
 
 
+def test_mxfp4_context_copy_verify_matches_one_token_experts() -> None:
+    mx.random.seed(23)
+    switch = SwitchClampedReLU2MLP(256, 512, 12, clamp_scale=16.0)
+    switch.set_dtype(mx.bfloat16)
+    nn.quantize(switch, group_size=32, bits=4, mode="mxfp4")
+    switch.eval()
+    x = mx.random.normal((1, 8, 256)).astype(mx.bfloat16)
+    indices = ((mx.arange(80).reshape(1, 8, 10) * 7 + 9) % 12).astype(mx.uint32)
+    scores = mx.random.uniform(shape=indices.shape)
+    expected = mx.concatenate(
+        [
+            switch(x[:, i : i + 1], indices[:, i : i + 1], scores[:, i : i + 1], True)
+            for i in range(8)
+        ],
+        axis=1,
+    )
+    set_verify_qmm_armed(True, row_exact=True)
+    try:
+        actual = switch(x, indices, scores, weighted_sum=True)
+    finally:
+        set_verify_qmm_armed(False)
+    assert mx.array_equal(actual, expected).item()
+
+
 def test_native_shared_expert_verify_matches_one_token_projections() -> None:
     mx.random.seed(99)
     layer = ClampedReLU2FeedForward(3072, 4096, 16.0)
