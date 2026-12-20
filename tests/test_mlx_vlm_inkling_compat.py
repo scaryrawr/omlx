@@ -13,6 +13,7 @@ import importlib
 import json
 import subprocess
 import sys
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -146,17 +147,36 @@ def test_route_kernel_accepts_constant_address_space(applied, monkeypatch, token
     assert mx.allclose(shared, mx.full((tokens, 16), expected[2])).item()
 
 
-def test_masked_scatter_past_int32_elements(applied):
+@pytest.fixture()
+def scatter_model(applied):
     inkling = importlib.import_module("mlx_vlm.models.inkling.inkling")
+    model = inkling.Model.__new__(inkling.Model)
+    model.config = SimpleNamespace(image_token_id=1, audio_token_id=2)
+    model.language_model = SimpleNamespace(model=SimpleNamespace())
+    model.vision_tower = lambda pixels: pixels
+    model.audio_tower = lambda frames: frames
+    return model
+
+
+def test_masked_scatter_past_int32_elements(scatter_model):
     length, hidden = 349_526, 6_144
     embeds = mx.zeros((1, length, hidden), dtype=mx.bfloat16)
-    last_token = (mx.arange(length) == length - 1)[None, :, None]
-    merged = inkling.masked_scatter(
-        embeds,
-        mx.broadcast_to(last_token, embeds.shape),
-        mx.ones((1, hidden), dtype=mx.bfloat16),
+    scatter_model.language_model.model.embed = lambda ids: embeds
+    merged = scatter_model.get_input_embeddings(
+        (mx.arange(length) == length - 1)[None, :].astype(mx.int32),
+        pixel_values=mx.ones((1, hidden), dtype=mx.bfloat16),
     )
-    assert merged.shape == embeds.shape
+    assert merged.inputs_embeds.shape == embeds.shape
+
+
+def test_scatter_uses_only_remaining_image_and_audio_placeholders(scatter_model):
+    scatter_model.language_model.model.embed = lambda ids: mx.zeros((*ids.shape, 2))
+    merged = scatter_model.get_input_embeddings(
+        mx.array([[0, 1, 0, 2]]),
+        pixel_values=mx.array([[1, 2], [3, 4]]),
+        audio_input_ids=mx.array([[5, 6], [7, 8]]),
+    )
+    assert merged.inputs_embeds.tolist() == [[[0, 0], [1, 2], [0, 0], [5, 6]]]
 
 
 def _get_model_and_args(vlm_utils, model_type):

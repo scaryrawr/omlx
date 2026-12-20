@@ -17,12 +17,11 @@ import mlx.nn as nn
 import numpy as np
 from mlx_lm.models.base import BaseModelArgs
 from mlx_lm.models.cache import KVCache
-from mlx_vlm.models.base import InputEmbeddingsFeatures
+from mlx_vlm.models.base import InputEmbeddingsFeatures, masked_scatter
 from mlx_vlm.models.qwen3_vl.config import VisionConfig
 from mlx_vlm.models.qwen3_vl.vision import VisionModel
 
 from ..bailing_hybrid import apply_bailing_hybrid_patch
-from ..mlx_vlm_masked_scatter import masked_scatter
 from . import with_nextn_default
 
 apply_bailing_hybrid_patch()

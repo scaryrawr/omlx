@@ -3,12 +3,11 @@ from typing import Optional
 import mlx.core as mx
 import mlx.nn as nn
 
-from omlx.patches.mlx_vlm_masked_scatter import masked_scatter
 from omlx.patches.mlx_vlm_minimax_m3_compat.virtual_nvfp4 import (
     MLX_NVFP4_GLOBAL_SCALE,
 )
 
-from ..base import InputEmbeddingsFeatures
+from ..base import InputEmbeddingsFeatures, masked_scatter
 from .config import ModelConfig
 from .language import LanguageModel
 from .vision import VisionModel

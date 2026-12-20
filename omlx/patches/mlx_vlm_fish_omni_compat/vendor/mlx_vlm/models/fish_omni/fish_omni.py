@@ -6,10 +6,9 @@ from typing import Optional
 import mlx.core as mx
 import mlx.nn as nn
 
-from ..base import InputEmbeddingsFeatures
+from ..base import InputEmbeddingsFeatures, masked_scatter
 from ..qwen3_5_moe import LanguageModel as Qwen3_5MoeLanguageModel
 from ..qwen3_5_moe import Model as Qwen3_5MoeModel
-from ..qwen3_vl.qwen3_vl import masked_scatter
 from .audio import AudioEncoder
 from .config import ModelConfig
 

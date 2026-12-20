@@ -377,6 +377,10 @@ _NUMERICS_REVISIONS = {
     # Gemma 3 image tokens attend within their image.
     "mlx_vlm.models.deepseekocr.vision": "mlx-vlm-502f350",
     "mlx_vlm.models.gemma3.gemma3": "mlx-vlm-502f350",
+    # Qwen3-VL-MoE projects patches by matmul; PaddleOCR-VL batches equal
+    # image grids and preserves prompt positions on cache resume.
+    "mlx_vlm.models.qwen3_vl_moe.vision": "mlx-vlm-658fdab",
+    "mlx_vlm.models.paddleocr_vl.vision": "mlx-vlm-658fdab",
     # oMLX's Muse Glimmer swaps the position grid axes of non-square images.
     "mlx_vlm.models.muse_glimmer.vision": "glimmer-position-xy-1",
     # Hy4 Flash blocks stored after a restore before #5534 hold wrong ranges.

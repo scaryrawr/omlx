@@ -4,13 +4,14 @@ Source: mlx-vlm PR #1756 head (`pcuenca/mlx-vlm@73e4cb6878691062fc55c1f969f0eeda
 which extends the base inkling package from PR #1637 (`Blaizzy/mlx-vlm@03f3603`)
 for Inkling Small. MIT licensed like the rest of mlx-vlm.
 
-Byte-identical to the PR head except for changes marked with `OMLX:`
-comments in `language.py` (batched right-padded prefill support:
+`inkling.py` uses mlx-vlm's `masked_scatter_mlx` for image and audio rows,
+including prompts with truncated placeholders. Changes marked with `OMLX:`
+comments in `language.py` cover batched right-padded prefill support:
 conv_mask wiring, lengths-aware conv state writes, per-sequence key
 masking and log-tau positions, per-layer cache.advance; an explicit
 error for configs missing `dense_intermediate_size`; MTP verify
 rollback conv-input stashes, with an opt-in rolling window
-`_omlx_stash_rows` for the MTP head-block caches).
+`_omlx_stash_rows` for the MTP head-block caches.
 
 The Lightning MTP runtime (`patches/mlx_vlm_mtp/inkling_vlm_runtime.py`)
 deliberately does NOT follow upstream mlx-vlm's
