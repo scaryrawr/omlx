@@ -257,12 +257,20 @@ class MistralLarge5Model(nn.Module):
         )
 
         shared_topk: _SharedTopK = None
-        if (
+        verify_rows = (
             h.shape[1] > 1
             and cache is not None
             and qwen35_verify_qmm.is_row_exact_armed()
-        ):
+        )
+        if verify_rows:
             shared_topk = [None] * h.shape[1]
+        submit = (
+            not self.training
+            and cache is not None
+            and h.shape[0] == 1
+            and (h.shape[1] == 1 or verify_rows)
+            and mx.default_device() == mx.gpu
+        )
         for layer, layer_cache in zip(self.layers, layer_caches):
             mask = ssm_mask if layer.is_linear_attention else fa_mask
             streams, shared_topk = layer(
@@ -272,6 +280,8 @@ class MistralLarge5Model(nn.Module):
                 shared_topk_idx=shared_topk,
                 gdn_sink=gdn_sink,
             )
+            if submit and not layer.is_linear_attention:
+                mx.async_eval(streams)
             if capture_layer_ids and layer.layer_idx in capture_layer_ids:
                 assert captures is not None
                 captures.append(self.wide_residual_readout.read(streams))
