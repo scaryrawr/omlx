@@ -2682,7 +2682,10 @@ class Qwen4ExpAttention(Qwen3_5Attention):
         kv_group_size = cache.group_size if quantized_cache else None
         kv_bits = cache.bits if quantized_cache else None
         grouped_scores = None
-        if 2 <= length <= 4 and (past_len + 1) // ratio > self.indexer.block_topk:
+        if (
+            2 <= length <= attn_fused.MAX_ROWS
+            and (past_len + 1) // ratio > self.indexer.block_topk
+        ):
             cache.update_indexer(raw_index_keys, text_position_ids)
             bank = cache.pooled_indexer_keys(
                 ratio,
