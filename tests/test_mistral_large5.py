@@ -309,6 +309,15 @@ def test_routed_norm_applies_gain_before_bf16_rounding() -> None:
     assert y[0, 2].item() == 0.1884765625
 
 
+def test_fp8_attention_rounding_matches_mlx_across_bf16_scales() -> None:
+    peaks = mx.arange(0x7F80, dtype=mx.uint16).view(mx.bfloat16)
+    values = mx.linspace(-1, 1, 128)[None] * peaks[:, None]
+    x = values.astype(mx.bfloat16)
+    expected = mistral5_sparse_mqa._round_fp8_mlx(x, 128)
+    actual = mistral5_sparse_mqa._round_fp8(x, 128)
+    assert mx.array_equal(actual.view(mx.uint16), expected.view(mx.uint16)).item()
+
+
 def test_tiny_model_prefill_decode_equivalence_and_sparse_topk() -> None:
     mx.random.seed(123)
     cfg = _tiny_config(with_vision=False, index_topk=4)

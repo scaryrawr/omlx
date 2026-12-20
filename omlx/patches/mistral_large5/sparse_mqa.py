@@ -11,7 +11,7 @@ from ...custom_kernels.sparse_index import fast as index_fast
 from ..glm_moe_dsa.indexer_nax import indexer_scores_nax, max_rows_per_call
 from . import sparse_mqa_nax
 from .config import TextConfig
-from .kernels import indexer_scores_h4_d128
+from .kernels import _get_kernel, indexer_scores_h4_d128
 
 _NATIVE_TOPK_SIZES = (512, 2048)
 _NAX_INDEXER_MIN_ROWS = 8
@@ -19,8 +19,41 @@ _SPARSE_MQA_MICRO_CHUNK = 16
 _SPARSE_MQA_BATCHED_ROWS = 64
 
 
-@mx.compile
+_ROUND_FP8 = """
+    const uint base = thread_position_in_grid.x * 4;
+    float v[4];
+    uint peak = 0;
+    for (uint i = 0; i < 4; ++i) {
+        v[i] = float(x[base + i]);
+        peak = max(peak, as_type<uint>(v[i]) & 0x7fffffffu);
+    }
+    peak = simd_max(peak);
+    const float scale = exp2(ceil(log2(max(as_type<float>(peak) / 448.0f, 0x1p-126f))));
+    for (uint i = 0; i < 4; ++i) {
+        const float a = clamp(v[i] / scale, -448.0f, 448.0f);
+        // E4M3 has three fraction bits and a minimum normal exponent of -6.
+        const uint exponent = as_type<uint>(max(abs(a), 0x1p-6f)) & 0x7f800000u;
+        const float step = as_type<float>(exponent) * 0.125f;
+        y[base + i] = bfloat16_t(peak >= 0x7f800000u ? NAN : rint(a / step) * step * scale);
+    }
+"""
+
+
 def _round_fp8(x: mx.array, width: int) -> mx.array:
+    if width == 128 and x.dtype == mx.bfloat16 and mx.default_device() == mx.gpu:
+        kernel = _get_kernel("ml5_round_fp8", ["x"], ["y"], _ROUND_FP8)
+        return kernel(
+            inputs=[x],
+            grid=(x.size // 4, 1, 1),
+            threadgroup=(256, 1, 1),
+            output_shapes=[x.shape],
+            output_dtypes=[x.dtype],
+        )[0]
+    return _round_fp8_mlx(x, width)
+
+
+@mx.compile
+def _round_fp8_mlx(x: mx.array, width: int) -> mx.array:
     blocks = x.reshape(-1, width).astype(mx.float32)
     peak = mx.max(mx.abs(blocks), axis=1, keepdims=True)
     exponent = mx.ceil(mx.log2(mx.maximum(peak / 448, 2.0**-126)))
