@@ -236,7 +236,32 @@ class MistralLarge5Model(nn.Module):
         )
 
         shared_topk: mx.array | None = None
+        verify_rows = (
+            h.shape[1] > 1
+            and cache is not None
+            and qwen35_verify_qmm.is_row_exact_armed()
+        )
+        row_topk: list[mx.array | None] = [None] * h.shape[1] if verify_rows else []
         for layer, layer_cache in zip(self.layers, layer_caches):
+            if verify_rows and not layer.is_linear_attention:
+                # A verify block can cross the dense-to-sparse cutoff. Each row
+                # needs the same visible KV length and top-k as its decode step.
+                outputs = []
+                kv = (
+                    layer_cache[0]
+                    if isinstance(layer_cache, CacheList)
+                    else layer_cache
+                )
+                for i, row in enumerate(mx.split(streams, h.shape[1], axis=1)):
+                    output, row_topk[i] = layer(
+                        row,
+                        mask=create_attention_mask(row, kv),
+                        cache=layer_cache,
+                        shared_topk_idx=row_topk[i],
+                    )
+                    outputs.append(output)
+                streams = mx.concatenate(outputs, axis=1)
+                continue
             mask = ssm_mask if layer.is_linear_attention else fa_mask
             streams, shared_topk = layer(
                 streams,
@@ -251,6 +276,8 @@ class MistralLarge5Model(nn.Module):
 
 class LanguageModel(nn.Module):
     """Mistral Large 5 CausalLM with bundled sequential MTP speculative decoding."""
+
+    _omlx_mtp_row_exact_verify = True
 
     def __init__(self, config: TextConfig) -> None:
         super().__init__()
@@ -320,6 +347,14 @@ class LanguageModel(nn.Module):
             h = h.astype(mx.float32)
         if self.lm_head is not None:
             head = self.lm_head
+            if (
+                type(head) is nn.Linear
+                and h.shape[1] > 1
+                and qwen35_verify_qmm.is_row_exact_armed()
+            ):
+                return mx.concatenate(
+                    [head(row) for row in mx.split(h, h.shape[1], axis=1)], axis=1
+                )
             if (
                 not self.training
                 and h.dtype == mx.float32

@@ -1983,6 +1983,30 @@ def test_vlm_prompt_formatting_preserves_text_prefix_for_image_turns() -> None:
     assert p_prefix == p_text
 
 
+def test_mtp_verify_matches_serial_across_sparse_cutoff() -> None:
+    mx.random.seed(37)
+    cfg = _tiny_config(index_topk=8)
+    cfg.text_config.linear_key_head_dim = 128
+    cfg.text_config.linear_value_head_dim = 64
+    lm = Model(cfg).language_model
+    lm.set_dtype(mx.bfloat16)
+    lm.eval()
+    serial, spec = lm.make_cache(), lm.make_cache()
+    prefix = mx.array([[1, 3, 5, 7, 9, 11]])
+    for cache in (serial, spec):
+        mx.eval(lm(prefix, cache=cache).logits)
+    block = mx.array([[13, 15, 17, 19]])
+    expected = mx.concatenate(
+        [lm(token, cache=serial).logits for token in mx.split(block, 4, axis=1)], axis=1
+    )
+    logits, _, snapshots = mtp_batch_generator._call_backbone(
+        lm, block, spec, n_confirmed=1
+    )
+    assert mx.array_equal(logits, expected).item()
+    lm.rollback_speculative_cache(spec, snapshots, 1, 4)
+    assert mx.array_equal(lm(block[:, 2:3], cache=spec).logits, expected[:, 2:3]).item()
+
+
 def test_snapshot_rollback_all_accept_lengths_matches_serial() -> None:
     """Force rejection at every accept length (0, 1, 2) for depth=3 (block_size=4)
     and verify conv_state, GDP state, cache offsets, and subsequent decode logits

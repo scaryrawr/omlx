@@ -8,6 +8,7 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from ...custom_kernels.nax_skinny_qmm import gpu_cores
+from ..qwen35_verify_qmm import is_row_exact_armed
 from .config import TextConfig
 from .kernels import rms_norm_gated_64
 
@@ -546,7 +547,7 @@ def gdp_recurrence(
         state_in = mx.zeros((batch, n_heads, head_v, head_k), dtype=mx.float32)
     else:
         state_in = state.astype(mx.float32)
-    if _use_wy(batch, seq_len, n_heads, head_k, head_v):
+    if not is_row_exact_armed() and _use_wy(batch, seq_len, n_heads, head_k, head_v):
         return _gdp_wy(q, k, v, g, beta, state_in, mask, return_all_states)
 
     k_chunks = head_k // 32
@@ -680,7 +681,12 @@ class MistralGDPAttention(nn.Module):
         mixed_qkv = qkv_gate[..., : self.conv_dim]
         gate = qkv_gate[..., self.conv_dim :]
 
-        decay_beta = self.w_decay_beta(x)
+        if seq_len > 1 and is_row_exact_armed():
+            decay_beta = mx.concatenate(
+                [self.w_decay_beta(row) for row in mx.split(x, seq_len, axis=1)], axis=1
+            )
+        else:
+            decay_beta = self.w_decay_beta(x)
         decay = decay_beta[..., : self.num_v_heads]
         beta_logits = decay_beta[..., self.num_v_heads :].reshape(
             batch, seq_len, self.num_v_heads, self.num_householder
