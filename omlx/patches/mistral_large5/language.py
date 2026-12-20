@@ -462,6 +462,7 @@ class LanguageModel(nn.Module):
                         beta[:, :n_keep],
                         state=init_state,
                         mask=mask[:, :n_keep] if mask is not None else None,
+                        sequential=True,
                     )
                     cache[0] = conv_input[:, n_keep : n_keep + kernel_size - 1]
                     cache[1] = state_n

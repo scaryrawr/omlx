@@ -2196,6 +2196,23 @@ def test_mtp_verify_matches_serial_across_sparse_cutoff() -> None:
     assert mx.array_equal(lm(block[:, 2:3], cache=spec).logits, expected[:, 2:3]).item()
 
 
+def test_wide_copy_replay_preserves_serial_gdp_state() -> None:
+    mx.random.seed(37)
+    cfg = _tiny_config(pattern="M-")
+    cfg.text_config.linear_key_head_dim = 128
+    cfg.text_config.linear_value_head_dim = 64
+    lm = Model(cfg).language_model
+    lm.set_dtype(mx.bfloat16)
+    lm.eval()
+    serial, spec = lm.make_cache(), lm.make_cache()
+    block = mx.arange(16)[None]
+    for token in mx.split(block[:, :3], 3, axis=1):
+        lm(token, cache=serial)
+    _, _, states = mtp_batch_generator._call_backbone(lm, block, spec, n_confirmed=1)
+    lm.rollback_speculative_cache(spec, states, 2, 16)
+    assert mx.array_equal(spec[0][1], serial[0][1]).item()
+
+
 def test_snapshot_rollback_all_accept_lengths_matches_serial() -> None:
     """Force rejection at every accept length (0, 1, 2) for depth=3 (block_size=4)
     and verify conv_state, GDP state, cache offsets, and subsequent decode logits

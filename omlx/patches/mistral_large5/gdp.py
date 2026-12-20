@@ -519,6 +519,8 @@ def gdp_recurrence(
     state: mx.array | None = None,
     mask: mx.array | None = None,
     return_all_states: bool = False,
+    *,
+    sequential: bool = False,
 ) -> tuple[mx.array, mx.array]:
     """Run the Gated DeltaProduct recurrence on the GPU.
 
@@ -547,7 +549,7 @@ def gdp_recurrence(
         state_in = mx.zeros((batch, n_heads, head_v, head_k), dtype=mx.float32)
     else:
         state_in = state.astype(mx.float32)
-    if not is_row_exact_armed() and _use_wy(batch, seq_len, n_heads, head_k, head_v):
+    if not sequential and _use_wy(batch, seq_len, n_heads, head_k, head_v):
         return _gdp_wy(q, k, v, g, beta, state_in, mask, return_all_states)
 
     k_chunks = head_k // 32
@@ -738,6 +740,7 @@ class MistralGDPAttention(nn.Module):
             state=state,
             mask=mask,
             return_all_states=capture_snapshot,
+            sequential=is_row_exact_armed(),
         )
         if capture_snapshot:
             new_state = state_out[:, -1]
