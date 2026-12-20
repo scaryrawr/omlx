@@ -8,11 +8,26 @@ import json
 from dataclasses import dataclass
 from types import SimpleNamespace
 
+import mlx.core as mx
 import pytest
+from mlx_vlm.models.qwen_image import transformer as qwen_image
 
 from omlx.patches.mlx_vlm_image_compat import (
     apply_mlx_vlm_image_compat_patch,
 )
+from omlx.patches.mlx_vlm_image_compat.rotary import _original_qwen_rope
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_qwen_image_rotary_preserves_batched_interleaved_positions(image_apis):
+    rope = qwen_image.QwenImageRope(10000, (16, 56, 56))
+    cos, sin = rope.for_layout(37, [(3, 4, 4), (22, 3, 5)])
+    tokens = mx.random.normal((2, 37, 3, 128), key=mx.random.key(7))
+    x = tokens.astype(mx.bfloat16).transpose(0, 2, 1, 3)
+    expected = _original_qwen_rope(x, cos, sin)
+    actual = qwen_image._apply_rope(x, cos, sin)
+    assert actual.dtype == mx.bfloat16
+    assert mx.array_equal(actual, expected).item()
 
 
 @pytest.mark.parametrize(

@@ -17,8 +17,10 @@ from mlx_vlm.generate.image import generate_image
 from mlx_vlm.models.flux2 import pipeline as flux2_pipeline
 from mlx_vlm.models.flux2 import weights as flux2_weights
 from mlx_vlm.models.flux2.vae import Flux2VAE
+from mlx_vlm.models.qwen_image import transformer as qwen_image
 
 from ..mlx_vlm_ideogram46 import register_ideogram46_image_model
+from .rotary import qwen_rope
 
 logger = logging.getLogger(__name__)
 
@@ -60,6 +62,7 @@ def apply_mlx_vlm_image_compat_patch() -> bool:
     _patch_z_image_tokenizer_security()
     _patch_local_generation_model_selection()
     _patch_flux2_vae_conv_layout()
+    qwen_image._apply_rope = qwen_rope
     register_ideogram46_image_model()
 
     _APPLIED = True
