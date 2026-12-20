@@ -2156,8 +2156,8 @@ def test_mxfp8_shared_expert_verify_matches_one_token_projections(monkeypatch) -
     layer = ClampedReLU2FeedForward(3072, 4096, 16.0)
     layer.set_dtype(mx.bfloat16)
     nn.quantize(layer, group_size=32, bits=8, mode="mxfp8")
-    x = mx.random.normal((1, 8, 3072)).astype(mx.bfloat16)
-    expected = mx.concatenate([layer(row) for row in mx.split(x, 8, axis=1)], axis=1)
+    x = mx.random.normal((1, 16, 3072)).astype(mx.bfloat16)
+    expected = mx.concatenate([layer(row) for row in mx.split(x, 16, axis=1)], axis=1)
     mx.eval(expected)
 
     def unexpected_call(self, x):
@@ -2166,7 +2166,7 @@ def test_mxfp8_shared_expert_verify_matches_one_token_projections(monkeypatch) -
     monkeypatch.setattr(nn.QuantizedLinear, "__call__", unexpected_call)
     set_verify_qmm_armed(True, row_exact=True)
     try:
-        for rows in (3, 8):
+        for rows in (3, 8, 16):
             assert mx.array_equal(layer(x[:, :rows]), expected[:, :rows]).item()
     finally:
         set_verify_qmm_armed(False)

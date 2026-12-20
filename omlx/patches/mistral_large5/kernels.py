@@ -13,7 +13,7 @@ from ..qwen35_verify_qmm import is_row_exact_armed
 
 
 def project(layer: Callable[[mx.array], mx.array], x: mx.array) -> mx.array:
-    """Use decode accumulation for native bias-free projections during verification."""
+    """Use single-token accumulation for bias-free verification and FP32 routing."""
     rows = x.shape[1]
     if rows == 1 and x.dtype != mx.float32:
         return layer(x)
@@ -24,12 +24,14 @@ def project(layer: Callable[[mx.array], mx.array], x: mx.array) -> mx.array:
         and layer.mode == "mxfp8"
         and x.dtype == mx.bfloat16
         and x.shape[0] == 1
-        and 2 <= rows <= 8
+        and 2 <= rows <= row_exact_gemv.MAX_ROWS
         and x.shape[-1] % 256 == 0
         and layer.weight.shape[0] % 8 == 0
         and "bias" not in layer
         and mx.default_device() == mx.gpu
     ):
+        # Longer context copies spill registers if each lane holds all inputs.
+        held = rows <= 5
         y = exact_rows_qmv(
             x[0],
             layer.weight,
@@ -37,8 +39,8 @@ def project(layer: Callable[[mx.array], mx.array], x: mx.array) -> mx.array:
             None,
             group_size=layer.group_size,
             mxfp8=True,
-            rps=2,
-            held=rows <= 5,
+            rps=2 if held else 1,
+            held=held,
         )
         return y[None]
     if type(layer) is not nn.Linear:

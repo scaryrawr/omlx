@@ -653,17 +653,20 @@ def _conv_silu(x: mx.array, weight: mx.array) -> mx.array:
         and mx.default_device() == mx.gpu
     ):
         kernel = _get_kernel("ml5_conv_silu", ["x", "w"], ["y"], _CONV_SILU)
-        return kernel(
+        output: mx.array
+        (output,) = kernel(
             inputs=[x, weight],
             grid=(channels, length - 3, batch),
             threadgroup=(256, 1, 1),
             output_shapes=[(batch, length - 3, channels)],
             output_dtypes=[x.dtype],
-        )[0]
+        )
+        return output
     filtered = mx.conv1d(
         x.astype(mx.float32), weight.astype(mx.float32), groups=channels
     )
-    return nn.silu(filtered).astype(x.dtype)
+    activated: mx.array = nn.silu(filtered)
+    return activated.astype(x.dtype)
 
 
 class MistralGDPAttention(nn.Module):

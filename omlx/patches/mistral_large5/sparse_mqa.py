@@ -42,13 +42,15 @@ _ROUND_FP8 = """
 def _round_fp8(x: mx.array, width: int) -> mx.array:
     if width == 128 and x.dtype == mx.bfloat16 and mx.default_device() == mx.gpu:
         kernel = _get_kernel("ml5_round_fp8", ["x"], ["y"], _ROUND_FP8)
-        return kernel(
+        output: mx.array
+        (output,) = kernel(
             inputs=[x],
             grid=(x.size // 4, 1, 1),
             threadgroup=(256, 1, 1),
             output_shapes=[x.shape],
             output_dtypes=[x.dtype],
-        )[0]
+        )
+        return output
     return _round_fp8_mlx(x, width)
 
 
