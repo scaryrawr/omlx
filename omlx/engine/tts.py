@@ -19,6 +19,8 @@ import mlx.core as mx
 import numpy as np
 
 from ..engine_core import get_mlx_executor
+from ..patches.breeze import fuse_breeze_depth
+from ..patches.kokoro import fuse_kokoro_lstm
 from ..patches.mlx_audio_compat import ensure_ming_post_load_skips_campplus_conversion
 from ..patches.mlx_audio_ming3 import (
     apply_ming3_patches,
@@ -231,7 +233,7 @@ class TTSEngine(BaseNonStreamingEngine):
 
             ensure_english_kokoro_g2p()
             try:
-                return _load_model(model_name, strict=True)
+                model = _load_model(model_name, strict=True)
             except ValueError as exc:
                 if "Expected shape" not in str(exc):
                     raise
@@ -246,7 +248,15 @@ class TTSEngine(BaseNonStreamingEngine):
                     model_name,
                     exc,
                 )
-                return _load_model(model_name, strict=False)
+                model = _load_model(model_name, strict=False)
+            if mx.default_device() != mx.gpu:
+                return model
+            module = type(model).__module__
+            if module == "mlx_audio.tts.models.kokoro.kokoro":
+                fuse_kokoro_lstm(model)
+            elif module == "mlx_audio.tts.models.breeze_tts.breeze_tts":
+                fuse_breeze_depth(model)
+            return model
 
         loop = asyncio.get_running_loop()
         model = await loop.run_in_executor(get_mlx_executor(), _load_sync)

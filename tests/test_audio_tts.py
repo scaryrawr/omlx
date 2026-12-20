@@ -30,7 +30,61 @@ import pytest
 from fastapi.testclient import TestClient
 
 from omlx.engine.tts import TTSEngine
+from omlx.patches.breeze import BreezeAttention
+from omlx.patches.kokoro import fuse_kokoro_lstm
 from omlx.patches.mlx_audio_ming3 import apply_ming3_patches
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_breeze_depth_attention_matches_all_codebook_positions():
+    llama = pytest.importorskip("mlx_audio.lm.models.llama")
+    args = llama.ModelArgs(
+        model_type="llama",
+        hidden_size=1024,
+        num_hidden_layers=1,
+        intermediate_size=8192,
+        num_attention_heads=8,
+        num_key_value_heads=2,
+        head_dim=128,
+        rms_norm_eps=1e-5,
+        vocab_size=2051,
+        rope_theta=500000,
+        rope_scaling={
+            "rope_type": "llama3",
+            "factor": 32,
+            "high_freq_factor": 0.0078125,
+            "low_freq_factor": 0.001953125,
+            "original_max_position_embeddings": 16,
+        },
+    )
+    attention = llama.Attention(args)
+    attention.set_dtype(mx.bfloat16)
+    fused = BreezeAttention(attention)
+    reference, cache = llama.KVCache(), llama.KVCache()
+    inputs = mx.random.normal((16, 1, 1, 1024), key=mx.random.key(9))
+    for x in inputs.astype(mx.bfloat16):
+        expected = attention(x, cache=reference)
+        actual = fused(x, cache=cache)
+        assert mx.array_equal(actual, expected).item()
+    assert cache.offset == 16
+    for value, target in zip(cache.state, reference.state, strict=True):
+        assert mx.array_equal(value, target).item()
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_kokoro_bidirectional_lstm_preserves_outputs_and_final_states():
+    modules = pytest.importorskip("mlx_audio.tts.models.kokoro.modules")
+    layer = modules.LSTM(64, 256)
+    x = mx.random.normal((2, 17, 64), key=mx.random.key(12))
+    states = mx.random.normal((4, 2, 256), key=mx.random.key(13))
+    expected, final = layer(x, *states)
+    fuse_kokoro_lstm(layer)
+    actual, result = layer(x, *states)
+    assert mx.array_equal(actual, expected).item()
+    for pair, reference in zip(result, final, strict=True):
+        for value, target in zip(pair, reference, strict=True):
+            assert mx.array_equal(value, target).item()
+
 
 # ---------------------------------------------------------------------------
 # Helpers
