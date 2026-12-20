@@ -1522,12 +1522,15 @@ def _write_release(path, expert_dim=64):
     return tensors
 
 
-def test_flash_rounds_expert_partitions_in_target_and_draft(tmp_path) -> None:
+@pytest.mark.parametrize("converted", [False, True])
+def test_flash_rounds_expert_partitions_in_target_and_draft(tmp_path, converted) -> None:
     source = tmp_path / "flash"
     _write_release(source, expert_dim=7168)
-    output = tmp_path / "converted"
-    convert_checkpoint(source, output)
-    model, _ = loading.load(output, load_mtp=True)
+    if converted:
+        output = tmp_path / "converted"
+        convert_checkpoint(source, output)
+        source = output
+    model, _ = loading.load(source, load_mtp=True)
     lm = model.language_model
     for layer in (lm.model.layers[1], lm.mtp.layers[0]):
         for n in (1, 40):
