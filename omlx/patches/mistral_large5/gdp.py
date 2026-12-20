@@ -10,7 +10,7 @@ import mlx.nn as nn
 from ...custom_kernels.nax_skinny_qmm import gpu_cores
 from ..qwen35_verify_qmm import is_row_exact_armed
 from .config import TextConfig
-from .kernels import rms_norm_gated_64
+from .kernels import project, rms_norm_gated_64
 
 _GDP_METAL_SOURCE = """
     // 8 lanes per value row -> 4 rows in parallel per simdgroup (32 threads/tg).
@@ -677,16 +677,11 @@ class MistralGDPAttention(nn.Module):
     ) -> mx.array:
         batch, seq_len, _ = x.shape
 
-        qkv_gate = self.wqkv_gate(x)
+        qkv_gate = project(self.wqkv_gate, x)
         mixed_qkv = qkv_gate[..., : self.conv_dim]
         gate = qkv_gate[..., self.conv_dim :]
 
-        if seq_len > 1 and is_row_exact_armed():
-            decay_beta = mx.concatenate(
-                [self.w_decay_beta(row) for row in mx.split(x, seq_len, axis=1)], axis=1
-            )
-        else:
-            decay_beta = self.w_decay_beta(x)
+        decay_beta = project(self.w_decay_beta, x)
         decay = decay_beta[..., : self.num_v_heads]
         beta_logits = decay_beta[..., self.num_v_heads :].reshape(
             batch, seq_len, self.num_v_heads, self.num_householder
@@ -759,4 +754,4 @@ class MistralGDPAttention(nn.Module):
 
         out = out.reshape(batch, seq_len, self.output_dim)
         out = self.o_norm(out, gate)
-        return self.o_proj(out)
+        return project(self.o_proj, out)

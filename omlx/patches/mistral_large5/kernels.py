@@ -4,6 +4,23 @@
 from typing import Any
 
 import mlx.core as mx
+import mlx.nn as nn
+
+from .. import row_exact_gemv
+from ..qwen35_verify_qmm import is_row_exact_armed
+
+
+def project(layer: nn.Module, x: mx.array) -> mx.array:
+    """Use decode accumulation for native bias-free projections during verification."""
+    if type(layer) is not nn.Linear or x.shape[1] == 1 or not is_row_exact_armed():
+        return layer(x)
+    result = row_exact_gemv.linear(layer.weight, x)
+    if result is not None:
+        return result
+    return mx.concatenate(
+        [layer(row) for row in mx.split(x, x.shape[1], axis=1)], axis=1
+    )
+
 
 _WIDE_READ_RMS_SOURCE = """
     // Grid: (256, N, 1), threadgroup: (256, 1, 1)

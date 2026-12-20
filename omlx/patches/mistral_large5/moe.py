@@ -20,6 +20,7 @@ from .kernels import (
     clamped_relu2_fast,
     mxfp4_relu2,
     mxfp4_switch_mlp,
+    project,
     route_topk,
     wide_read_rms_norm,
     wide_write,
@@ -76,7 +77,8 @@ class ClampedReLU2FeedForward(nn.Module):
         self.w2 = nn.Linear(intermediate_size, hidden_size, bias=False)
 
     def __call__(self, x: mx.array) -> mx.array:
-        return self.w2(clamped_relu2_fast(self.w1(x), self.clamp_scale, routed=False))
+        h = clamped_relu2_fast(project(self.w1, x), self.clamp_scale, routed=False)
+        return project(self.w2, h)
 
 
 class SwitchClampedReLU2MLP(nn.Module):
@@ -326,7 +328,7 @@ class MistralLatentMoE(nn.Module):
         )
 
     def _route(self, router_input: mx.array) -> tuple[mx.array, mx.array]:
-        logits = self.gate(router_input.astype(mx.float32))
+        logits = project(self.gate, router_input.astype(mx.float32))
         if mx.default_device() == mx.gpu:
             return route_topk(
                 logits,
@@ -353,8 +355,10 @@ class MistralLatentMoE(nn.Module):
 
     def __call__(self, ffn_input: mx.array, shortcut_input: mx.array) -> mx.array:
         inds, weights = self._route(shortcut_input)
-        routed_in = self.routed_expert_down_proj(shortcut_input)
+        routed_in = project(self.routed_expert_down_proj, shortcut_input)
         routed_out = self.switch_mlp(routed_in, inds, scores=weights, weighted_sum=True)
-        routed_out = self.routed_expert_up_proj(self.routed_expert_norm(routed_out))
+        routed_out = project(
+            self.routed_expert_up_proj, self.routed_expert_norm(routed_out)
+        )
         shared_out = self.shared_experts(ffn_input)
         return routed_out + shared_out

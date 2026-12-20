@@ -16,7 +16,7 @@ from .. import qwen35_verify_qmm
 from ..mlx_lm_mtp import prompt_priming
 from .config import MistralLarge5LayerSpec, TextConfig
 from .gdp import MistralGDPAttention, gdp_recurrence
-from .kernels import affine_decode_head, wide_read2_rms_norm
+from .kernels import affine_decode_head, project, wide_read2_rms_norm
 from .moe import (
     ClampedReLU2FeedForward,
     MistralLatentMoE,
@@ -348,14 +348,6 @@ class LanguageModel(nn.Module):
         if self.lm_head is not None:
             head = self.lm_head
             if (
-                type(head) is nn.Linear
-                and h.shape[1] > 1
-                and qwen35_verify_qmm.is_row_exact_armed()
-            ):
-                return mx.concatenate(
-                    [head(row) for row in mx.split(h, h.shape[1], axis=1)], axis=1
-                )
-            if (
                 not self.training
                 and h.dtype == mx.float32
                 and h.ndim == 3
@@ -378,7 +370,7 @@ class LanguageModel(nn.Module):
                 and not qwen35_verify_qmm.is_row_exact_armed()
             ):
                 return affine_decode_head(h, head.weight, head.scales, head.biases)
-            return head(h)
+            return project(head, h)
         return self.model.embed_tokens.as_linear(h)
 
     def mtp_forward(

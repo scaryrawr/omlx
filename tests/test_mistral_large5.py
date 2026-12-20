@@ -1523,7 +1523,9 @@ def _write_release(path, expert_dim=64):
 
 
 @pytest.mark.parametrize("converted", [False, True])
-def test_flash_rounds_expert_partitions_in_target_and_draft(tmp_path, converted) -> None:
+def test_flash_rounds_expert_partitions_in_target_and_draft(
+    tmp_path, converted
+) -> None:
     source = tmp_path / "flash"
     _write_release(source, expert_dim=7168)
     if converted:
@@ -2092,6 +2094,20 @@ def test_vlm_prompt_formatting_preserves_text_prefix_for_image_turns() -> None:
         add_generation_prompt=False,
     )
     assert p_prefix == p_text
+
+
+def test_native_shared_expert_verify_matches_one_token_projections() -> None:
+    mx.random.seed(99)
+    layer = ClampedReLU2FeedForward(3072, 4096, 16.0)
+    layer.set_dtype(mx.bfloat16)
+    x = mx.random.normal((1, 4, 3072)).astype(mx.bfloat16)
+    expected = mx.concatenate([layer(t) for t in mx.split(x, 4, axis=1)], axis=1)
+    set_verify_qmm_armed(True, row_exact=True)
+    try:
+        actual = layer(x)
+    finally:
+        set_verify_qmm_armed(False)
+    assert mx.array_equal(actual, expected).item()
 
 
 def test_mtp_verify_matches_serial_across_sparse_cutoff() -> None:
