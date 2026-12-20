@@ -650,7 +650,7 @@ def wide_read_rms_norm(
             * factors.astype(mx.float32)[None, None, :, None],
             axis=-2,
         ).astype(streams.dtype)
-        return mx.fast.rms_norm(mix, weight, eps)
+        return mx.fast.rms_norm(mix, weight.astype(mx.float32), eps).astype(mix.dtype)
 
     use_1pass = hidden <= 4096
     kernel = _get_kernel(

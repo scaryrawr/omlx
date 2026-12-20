@@ -26,6 +26,15 @@ from .kernels import (
 )
 
 
+class MistralRMSNorm(nn.RMSNorm):
+    """Apply the learned gain in FP32 before rounding to the residual dtype."""
+
+    def __call__(self, x: mx.array) -> mx.array:
+        return mx.fast.rms_norm(x, self.weight.astype(mx.float32), self.eps).astype(
+            x.dtype
+        )
+
+
 def clamped_relu2(x: mx.array, clamp_scale: float) -> mx.array:
     """Apply Mistral Large 5 tanh-clamped squared ReLU activation."""
     return clamped_relu2_fast(x, clamp_scale)
@@ -246,7 +255,7 @@ class MistralLatentMoE(nn.Module):
             self.shortcut_wide_residual = None
 
         if has_shortcut:
-            self.shortcut_norm: nn.RMSNorm | None = nn.RMSNorm(
+            self.shortcut_norm: nn.RMSNorm | None = MistralRMSNorm(
                 config.hidden_size, eps=config.rms_norm_eps
             )
         else:
@@ -263,7 +272,9 @@ class MistralLatentMoE(nn.Module):
         self.routed_expert_down_proj = nn.Linear(
             config.hidden_size, self.latent_size, bias=False
         )
-        self.routed_expert_norm = nn.RMSNorm(self.latent_size, eps=config.rms_norm_eps)
+        self.routed_expert_norm = MistralRMSNorm(
+            self.latent_size, eps=config.rms_norm_eps
+        )
         self.routed_expert_up_proj = nn.Linear(
             self.latent_size, config.hidden_size, bias=False
         )
@@ -280,9 +291,10 @@ class MistralLatentMoE(nn.Module):
         )
 
     def _route(self, router_input: mx.array) -> tuple[mx.array, mx.array]:
+        logits = self.gate(router_input.astype(mx.float32))
         if mx.default_device() == mx.gpu:
             return route_topk(
-                self.gate(router_input),
+                logits,
                 self.router_biases,
                 top_k=self.top_k,
                 softmax=self.scoring_func != "sigmoid",
@@ -291,7 +303,7 @@ class MistralLatentMoE(nn.Module):
                 scale=self.routed_scaling_factor,
             )
         scores, neg_keys = _route_scores(
-            self.gate(router_input),
+            logits,
             self.router_biases,
             self.scoring_func == "sigmoid",
             self.router_bias_space == "logit",

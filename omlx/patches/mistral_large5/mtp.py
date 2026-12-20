@@ -10,7 +10,7 @@ from mlx_lm.models.base import create_attention_mask
 from mlx_lm.models.cache import CacheList, KVCache
 
 from .config import TextConfig
-from .moe import ClampedReLU2FeedForward, MistralLatentMoE
+from .moe import ClampedReLU2FeedForward, MistralLatentMoE, MistralRMSNorm
 from .sparse_mqa import MistralSparseMQAAttention
 
 
@@ -19,8 +19,10 @@ class MistralLarge5MTPDecoderLayer(nn.Module):
 
     def __init__(self, config: TextConfig, mtp_cfg: dict[str, Any]) -> None:
         super().__init__()
-        self.input_layernorm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
-        self.post_attention_layernorm = nn.RMSNorm(
+        self.input_layernorm = MistralRMSNorm(
+            config.hidden_size, eps=config.rms_norm_eps
+        )
+        self.post_attention_layernorm = MistralRMSNorm(
             config.hidden_size, eps=config.rms_norm_eps
         )
         dsa = mtp_cfg.get("dsa") or {}
@@ -88,10 +90,10 @@ class MistralLarge5MTP(nn.Module):
         self.norm_strategy = str(mtp_cfg.get("norm_strategy", "megatron"))
 
         if self.norm_strategy == "megatron":
-            self.norm_e: nn.RMSNorm | None = nn.RMSNorm(
+            self.norm_e: nn.RMSNorm | None = MistralRMSNorm(
                 config.hidden_size, eps=config.rms_norm_eps
             )
-            self.norm_h: nn.RMSNorm | None = nn.RMSNorm(
+            self.norm_h: nn.RMSNorm | None = MistralRMSNorm(
                 config.hidden_size, eps=config.rms_norm_eps
             )
         else:
@@ -105,7 +107,7 @@ class MistralLarge5MTP(nn.Module):
             MistralLarge5MTPDecoderLayer(config, mtp_cfg)
             for _ in range(self.num_layers)
         ]
-        self.norm = nn.RMSNorm(config.hidden_size, eps=config.rms_norm_eps)
+        self.norm = MistralRMSNorm(config.hidden_size, eps=config.rms_norm_eps)
 
     def make_cache(self) -> list[Any]:
         """Return flat per-layer KVCache entries so batch_generator._mtp_head_trim_to trims directly."""

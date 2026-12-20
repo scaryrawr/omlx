@@ -62,6 +62,7 @@ from omlx.patches.mistral_large5.loading import _quantize_model_for_weights
 from omlx.patches.mistral_large5.model import Model
 from omlx.patches.mistral_large5.moe import (
     ClampedReLU2FeedForward,
+    MistralLatentMoE,
     SwitchClampedReLU2MLP,
     WideResidualConnection,
     clamped_relu2,
@@ -270,6 +271,30 @@ def test_shared_and_routed_experts_round_on_opposite_sides_of_square() -> None:
     x = mx.array([[[0.9375]]], dtype=mx.bfloat16)
     assert dense(x).item() == 0.875
     assert routed(x, mx.array([[[0]]])).item() == 0.87890625
+
+
+def test_router_preserves_small_logit_differences_before_bias() -> None:
+    cfg = replace(
+        _tiny_config().text_config,
+        hidden_size=2,
+        n_routed_experts=2,
+        num_experts_per_tok=1,
+        router_bias_space="logit",
+    )
+    moe = MistralLatentMoE(cfg)
+    moe.gate.weight = mx.array([[1, 0], [1, 1]], mx.bfloat16)
+    moe.router_biases = mx.array([1 / 1024, 0])
+    indices, _ = moe._route(mx.array([[[1, 1 / 512]]], mx.bfloat16))
+    assert indices.item() == 1
+
+
+def test_routed_norm_applies_gain_before_bf16_rounding() -> None:
+    cfg = replace(_tiny_config().text_config, moe_latent_size=4)
+    norm = MistralLatentMoE(cfg).routed_expert_norm
+    norm.weight = mx.full((4,), 11 / 64, mx.bfloat16)
+    y = norm(mx.array([[1, 2, 3, 4]], mx.bfloat16))
+    assert y.dtype == mx.bfloat16
+    assert y[0, 2].item() == 0.1884765625
 
 
 def test_tiny_model_prefill_decode_equivalence_and_sparse_topk() -> None:
@@ -1529,7 +1554,7 @@ def test_converted_release_with_params_uses_runtime_quantization(tmp_path) -> No
     assert oq.source_config(output) == config
     model, processor = loading.load(output, load_mtp=True)
     assert numerics_revision_for_model(VLMModelAdapter(model)) == (
-        "mistral5-ffn-1,mistral5-fp8-indexer-1,mistral5-fp8-kv-1,mistral5-gdp-1"
+        "mistral5-ffn-2,mistral5-fp8-indexer-1,mistral5-fp8-kv-1,mistral5-gdp-1"
     )
     experts = model.language_model.model.layers[1].mlp.switch_mlp.w1
     assert (experts.mode, experts.bits, experts.group_size) == ("mxfp4", 4, 32)

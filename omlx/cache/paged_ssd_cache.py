@@ -341,7 +341,7 @@ def _cache_compat_signature(
 # Model modules whose forward numerics changed under a dependency update.
 # Blocks written before the change are unsafe for these models only.
 _NUMERICS_REVISIONS = {
-    "omlx.patches.mistral_large5.moe": "mistral5-ffn-1",
+    "omlx.patches.mistral_large5.moe": "mistral5-ffn-2",
     "omlx.patches.mistral_large5.gdp": "mistral5-gdp-1",
     # oMLX's MiniMax M3 now forms its RMSNorm weights, SwiGLU and expert sum
     # in float32, so blocks from the earlier forward differ.
