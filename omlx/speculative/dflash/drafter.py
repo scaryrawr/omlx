@@ -1003,7 +1003,9 @@ class DFlashDrafter:
             ).transpose(0, 2, 1, 3)
             if self.value_scale is not None:
                 ctx_values = ctx_values * self.value_scale
-            ctx_keys = model.rope(ctx_keys, offset=base_arr)
+            use_rope = self.kind != "dflash2" or layer.use_rope
+            if use_rope:
+                ctx_keys = model.rope(ctx_keys, offset=base_arr)
 
             ring_keys = mx.stop_gradient(cohort.keys[layer_index])
             ring_values = mx.stop_gradient(cohort.values[layer_index])
@@ -1026,8 +1028,9 @@ class DFlashDrafter:
             ).transpose(0, 2, 1, 3)
             if self.value_scale is not None:
                 prop_values = prop_values * self.value_scale
-            queries = model.rope(queries, offset=query_offsets)
-            prop_keys = model.rope(prop_keys, offset=query_offsets)
+            if use_rope:
+                queries = model.rope(queries, offset=query_offsets)
+                prop_keys = model.rope(prop_keys, offset=query_offsets)
             attended = self._block_attention(
                 attn, queries, ring_keys, ring_values, prop_keys, prop_values, mask
             )

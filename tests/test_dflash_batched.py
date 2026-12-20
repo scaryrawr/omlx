@@ -111,9 +111,9 @@ def _tiny_target():
     return SimpleNamespace(language_model=language)
 
 
-def _tiny_drafter(seed=0):
+def _tiny_drafter(seed=0, **overrides):
     mx.random.seed(seed)
-    model = DFlash2DraftModel(_tiny_config())
+    model = DFlash2DraftModel(_tiny_config(**overrides))
     # Random weights in float32 so both forwards share tight numerics.
     params = {
         key: mx.random.normal(value.shape) * 0.2
@@ -810,13 +810,14 @@ def test_sampled_rows_get_sparse_candidate_distributions():
     "make_drafter, longest",
     [
         (_tiny_drafter, WINDOW - 1),
+        (lambda: _tiny_drafter(seed=71, no_rope_layers=[1]), WINDOW - 1),
         (_tiny_laguna_drafter, WINDOW - 1),
         # Muse's reference windows each query; keep the context inside the
         # window of every block query.
         (_tiny_muse_drafter, WINDOW - BLOCK + 1),
         (_tiny_dspark_drafter, WINDOW - 1),
     ],
-    ids=["dflash2", "laguna", "muse", "dspark"],
+    ids=["dflash2", "dflash2-no-rope", "laguna", "muse", "dspark"],
 )
 def test_short_context_matches_reference_draft_block(make_drafter, longest):
     """Ring slots not yet written must stay out of attention."""
