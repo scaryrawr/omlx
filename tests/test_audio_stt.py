@@ -25,10 +25,41 @@ from mlx_audio.stt.models.nemo.alignment import (
     sentences_to_result,
     tokens_to_sentences,
 )
+from mlx_audio.stt.models.parakeet.conformer import ConformerArgs, Convolution
 from mlx_audio.stt.models.qwen3_asr.config import ModelConfig
 from mlx_audio.stt.models.qwen3_asr.qwen3_asr import Qwen3ASRModel
 
 from omlx.engine.stt import STTEngine
+from omlx.patches.parakeet import ParakeetConv
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+def test_parakeet_masked_convolution_preserves_batch_boundaries():
+    args = ConformerArgs(
+        feat_in=128,
+        n_layers=1,
+        d_model=64,
+        n_heads=4,
+        ff_expansion_factor=4,
+        subsampling_factor=8,
+        self_attention_model="rel_pos",
+        subsampling="dw_striding",
+        conv_kernel_size=9,
+        subsampling_conv_channels=16,
+        pos_emb_max_len=128,
+        use_bias=False,
+    )
+    conv = Convolution(args)
+    conv.eval()
+    conv.batch_norm.running_mean = mx.linspace(-1, 1, 64)
+    conv.batch_norm.running_var = mx.linspace(0.1, 2, 64)
+    conv.batch_norm.weight = mx.linspace(0.2, 1.2, 64)
+    conv.batch_norm.bias = mx.linspace(-0.4, 0.4, 64)
+    x = mx.random.normal((2, 7, 64), key=mx.random.key(13))
+    valid = mx.arange(7)[None, :] < mx.array([7, 3])[:, None]
+    actual = ParakeetConv(conv)(x, valid)
+    assert mx.array_equal(actual, conv(x, valid)).item()
+
 
 # ---------------------------------------------------------------------------
 # WAV fixture helpers
