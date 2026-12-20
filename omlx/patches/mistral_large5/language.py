@@ -12,7 +12,7 @@ from mlx_lm.models.cache import ArraysCache, CacheList, KVCache
 from mlx_vlm.models.base import LanguageModelOutput
 
 from ...custom_kernels.nax import is_nax_available
-from .. import qwen35_verify_qmm
+from .. import qwen35_verify_qmm, row_exact_qmv
 from ..mlx_lm_mtp import prompt_priming
 from .config import MistralLarge5LayerSpec, TextConfig
 from .gdp import MistralGDPAttention, gdp_recurrence
@@ -358,7 +358,7 @@ class LanguageModel(nn.Module):
                 and h.dtype == mx.float32
                 and h.ndim == 3
                 and h.shape[0] == 1
-                and 1 <= h.shape[1] <= 4
+                and 1 <= h.shape[1] <= row_exact_qmv.MAX_ROWS
                 and h.shape[2] == 3072
                 and type(head) is nn.QuantizedLinear
                 and head.mode == "affine"
@@ -372,10 +372,12 @@ class LanguageModel(nn.Module):
                 and head.scales.dtype == head.biases.dtype == mx.bfloat16
                 and "bias" not in head
                 and mx.default_device() == mx.gpu
-                and is_nax_available()
-                and not qwen35_verify_qmm.is_row_exact_armed()
             ):
-                return affine_decode_head(h, head.weight, head.scales, head.biases)
+                exact = qwen35_verify_qmm.is_row_exact_armed()
+                if not exact and h.shape[1] <= 4 and is_nax_available():
+                    return affine_decode_head(h, head.weight, head.scales, head.biases)
+                if exact or h.shape[1] == 1:
+                    return row_exact_qmv.quantized_linear(head, h)
             return project(head, h)
         return self.model.embed_tokens.as_linear(h)
 

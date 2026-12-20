@@ -77,6 +77,21 @@ def test_rows_equal_one_row_quantized_matmul(rows, k, n, bits, group_size):
     assert _bit_equal(row_exact_qmv.quantized_linear(linear, x), _serial(linear, x))
 
 
+def test_fp32_logits_with_bf16_affine_metadata_match_serial(monkeypatch):
+    linear = _linear(3072, 16384, 8, 64, seed=42)
+    x = mx.random.normal((1, 4, 3072))
+    expected = _serial(linear, x)
+    mx.eval(expected)
+
+    def unexpected_call(self, x):
+        pytest.fail("FP32 projection fell back to individual weight reads")
+
+    monkeypatch.setattr(nn.QuantizedLinear, "__call__", unexpected_call)
+    for rows in (1, 4):
+        actual = row_exact_qmv.quantized_linear(linear, x[:, :rows])
+        assert _bit_equal(actual, expected[:, :rows])
+
+
 # Inkling 2 dense projections: in_proj (N >= 4096), k_proj, o_proj (K = 3072)
 # and a partial last column tile (N % 4).
 @pytest.mark.parametrize(

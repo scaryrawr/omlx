@@ -475,18 +475,27 @@ def _kernel_supported(linear: nn.QuantizedLinear, x: mx.array) -> bool:
         or bits not in _BITS
         or group_size not in _GROUP_SIZES
         or linear.biases is None
-        or x.dtype not in (mx.bfloat16, mx.float16)
-        or linear.scales.dtype != x.dtype
-        or linear.biases.dtype != x.dtype
+        or linear.biases.dtype != linear.scales.dtype
     ):
         return False
     n = int(linear.weight.shape[0])
     k = int(linear.scales.shape[-1]) * group_size
+    fast = qmv_fast_layout(k, n, bits)
+    if x.dtype == mx.float32:
+        # The tile loads affine metadata through a separate pointer type.
+        if (
+            not fast
+            or bits != 8
+            or group_size != 64
+            or linear.scales.dtype != mx.bfloat16
+        ):
+            return False
+    elif x.dtype not in (mx.bfloat16, mx.float16) or linear.scales.dtype != x.dtype:
+        return False
     if k in (64, 128) and bits in (2, 4, 8):
         # One-row calls of this width run MLX's qmv_quad, not the qmv order
         # this kernel follows.
         return False
-    fast = qmv_fast_layout(k, n, bits)
     return (
         x.shape[-1] == k
         and k % 8 == 0
@@ -614,7 +623,7 @@ def quantized_linear(linear: nn.QuantizedLinear, x: mx.array) -> mx.array:
     rows = 1
     for size in lead:
         rows *= size
-    if rows <= 1:
+    if rows == 0 or (rows == 1 and x.dtype != mx.float32):
         return linear(x)
     flat = x.reshape(rows, x.shape[-1])
     plan = _plan(linear, x, rows)
