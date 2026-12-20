@@ -851,12 +851,17 @@ class VLMModelAdapter(nn.Module):
                 deltas = self._batch_rope_deltas_for_size(batch_size)
                 # The step proof engages only above the context threshold; a
                 # scalar offset is the batch-one case the proof is bound to.
-                qwen4_text_prefill_positions = prefill_text_positions or (
+                qwen4_text_prefill_positions = prefill_text_positions
+                if (
                     step_text_positions
                     and is_qwen4_exp_model_type(self.model_type)
                     and isinstance(offsets, (int, float))
-                    and offsets >= _step_text_positions_min_context()
-                )
+                ):
+                    threshold = _step_text_positions_min_context()
+                    if offsets >= threshold:
+                        qwen4_text_prefill_positions = True
+                    elif return_hidden and offsets < threshold < offsets + seq_len:
+                        kwargs["qsa_masked_prefix"] = int(threshold - offsets)
                 base_offsets = None
                 if isinstance(offsets, mx.array):
                     if offsets.ndim == 0:

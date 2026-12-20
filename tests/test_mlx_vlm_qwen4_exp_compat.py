@@ -31,9 +31,11 @@ from omlx.engine.vlm import (
 )
 from omlx.exceptions import InvalidRequestError
 from omlx.lora_adapters import LoRALinear
+from omlx.models import vlm as vlm_adapter
 from omlx.patches import mlx_vlm_qwen4_exp_compat as compat
 from omlx.patches import qwen35_yarn, row_exact_qmv
 from omlx.patches.ernie5_5.processing import TokenizedPrompt
+from omlx.patches.mlx_lm_mtp import batch_generator as mtp_bg
 from omlx.patches.mlx_vlm_qwen4_exp_compat.chat import (
     Qwen4EffortHistory,
     install_segment_chat,
@@ -1702,6 +1704,40 @@ def test_qwen4_qsa_cache_round_trip_preserves_greedy_decode():
     assert mx.array_equal(actual, expected).item()
     assert restored[1].index_keys.shape[1] == 4
     assert restored[1].index_position_ids.shape[-1] == 4
+
+
+def test_qwen4_verify_crossing_gather_threshold_matches_serial(monkeypatch):
+    mx.random.seed(83)
+    monkeypatch.setattr(vlm_adapter, "_step_text_positions_min_context", lambda: 1025)
+    config = _tiny_config()
+    text = config.text_config
+    text.linear_key_head_dim = text.linear_value_head_dim = 128
+    text.head_dim = 256
+    text.max_position_embeddings = 4096
+    text.indexer_budget = 256
+    text.indexer_head_dim = 128
+    text.indexer_n_heads = 4
+    text.rope_parameters.update(partial_rotary_factor=0.25, mrope_section=[11, 11, 10])
+    lm = qwen4_language.LanguageModel(text, config)
+    lm.set_dtype(mx.bfloat16)
+    lm.eval()
+    model = vlm_adapter.VLMModelAdapter(
+        SimpleNamespace(config=config, language_model=lm)
+    )
+    model.mark_text_positions(1)
+    model.set_step_rope_deltas(mx.array([0.0]), [1])
+    serial, spec = lm.make_cache(), lm.make_cache()
+    prefix = mx.random.randint(0, 63, (1, 1024))
+    for cache in (serial, spec):
+        mx.eval(model(prefix, cache=cache))
+    block = mx.array([[19, 23, 29, 31]])
+    expected = mx.concatenate(
+        [model(row, cache=serial) for row in mx.split(block, 4, axis=1)], axis=1
+    )
+    logits, _, states = mtp_bg._call_backbone(model, block, spec, n_confirmed=1)
+    assert mx.array_equal(logits, expected).item()
+    lm.rollback_speculative_cache(spec, states, 2, 4)
+    assert mx.array_equal(model(block[:, 3:], cache=spec), expected[:, 3:]).item()
 
 
 def test_qwen4_verify_matches_singleton_greedy_and_rolls_back_qsa():

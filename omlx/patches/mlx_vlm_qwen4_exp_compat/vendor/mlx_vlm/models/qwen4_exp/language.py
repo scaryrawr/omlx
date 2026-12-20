@@ -1772,6 +1772,7 @@ _GATHERED_BATCH_DISABLED = False
 # Decode is one query row and a verify window depth + 1; wider batched windows
 # are prefill and keep the dense masked path.
 _GATHERED_BATCH_MAX_QUERY = 16
+_QSA_MASKED_PREFIX: ContextVar[int] = ContextVar("qsa_masked_prefix", default=0)
 # Set while a Lightning MTP one-row window runs the serial decode step: a verify
 # forward never feeds prompt priming.
 _MTP_ONE_ROW_STEP: ContextVar[bool] = ContextVar(
@@ -5985,6 +5986,24 @@ class Qwen4ExpDecoderLayer(nn.Module):
                 if target_verify
                 else linear_attn(mixed, mask=mask, cache=cache)
             )
+        elif target_verify and (split := _QSA_MASKED_PREFIX.get()):
+            # Masked and gathered SDPA reduce different key layouts. A window
+            # crossing the switch must use each token's serial decode layout.
+            left = self["self_attn"](
+                mixed[:, :split],
+                mask="causal" if split > 1 else None,
+                cache=cache,
+                position_ids=position_ids[..., :split],
+                target_verify=split > 1,
+            )
+            right = self["self_attn"](
+                mixed[:, split:],
+                mask="causal" if mixed.shape[1] - split > 1 else None,
+                cache=cache,
+                position_ids=position_ids[0, :, split:],
+                target_verify=mixed.shape[1] - split > 1,
+            )
+            branch = mx.concatenate([left, right], axis=1)
         else:
             branch = self["self_attn"](
                 mixed,
@@ -6384,6 +6403,8 @@ class LanguageModel(Qwen3_5LanguageModel):
             else None
         )
         step = _MTP_ONE_ROW_STEP.set(True) if one_row_step else None
+        prefix = kwargs.pop("qsa_masked_prefix", 0)
+        split = _QSA_MASKED_PREFIX.set(prefix) if prefix else None
         try:
             output = super().__call__(inputs, inputs_embeds, mask, cache, **kwargs)
             if mtp_capture and output.hidden_states:
@@ -6398,6 +6419,8 @@ class LanguageModel(Qwen3_5LanguageModel):
                 self._discard_ple_snapshots(cache or [])
             raise
         finally:
+            if split is not None:
+                _QSA_MASKED_PREFIX.reset(split)
             if step is not None:
                 _MTP_ONE_ROW_STEP.reset(step)
 
