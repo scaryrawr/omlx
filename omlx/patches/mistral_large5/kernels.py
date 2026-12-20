@@ -8,21 +8,45 @@ import mlx.core as mx
 import mlx.nn as nn
 
 from .. import row_exact_gemv
+from ..deepseek_v4.verify_qmv import exact_rows_qmv
 from ..qwen35_verify_qmm import is_row_exact_armed
 
 
 def project(layer: Callable[[mx.array], mx.array], x: mx.array) -> mx.array:
     """Use decode accumulation for native bias-free projections during verification."""
+    rows = x.shape[1]
+    if rows == 1 and x.dtype != mx.float32:
+        return layer(x)
+    if rows > 1 and not is_row_exact_armed():
+        return layer(x)
+    if (
+        type(layer) is nn.QuantizedLinear
+        and layer.mode == "mxfp8"
+        and x.dtype == mx.bfloat16
+        and x.shape[0] == 1
+        and 2 <= rows <= 8
+        and x.shape[-1] % 256 == 0
+        and layer.weight.shape[0] % 8 == 0
+        and "bias" not in layer
+        and mx.default_device() == mx.gpu
+    ):
+        y = exact_rows_qmv(
+            x[0],
+            layer.weight,
+            layer.scales,
+            None,
+            group_size=layer.group_size,
+            mxfp8=True,
+            rps=2,
+            held=rows <= 5,
+        )
+        return y[None]
     if type(layer) is not nn.Linear:
-        return layer(x)
-    if x.shape[1] == 1 and x.dtype != mx.float32:
-        return layer(x)
-    if x.shape[1] > 1 and not is_row_exact_armed():
         return layer(x)
     result = row_exact_gemv.linear(layer.weight, x)
     if result is not None:
         return result
-    if x.shape[1] == 1:
+    if rows == 1:
         return layer(x)
     return mx.concatenate(
         [layer(row) for row in mx.split(x, x.shape[1], axis=1)], axis=1
