@@ -13,11 +13,17 @@ from ..qwen35_verify_qmm import is_row_exact_armed
 
 def project(layer: Callable[[mx.array], mx.array], x: mx.array) -> mx.array:
     """Use decode accumulation for native bias-free projections during verification."""
-    if type(layer) is not nn.Linear or x.shape[1] == 1 or not is_row_exact_armed():
+    if type(layer) is not nn.Linear:
+        return layer(x)
+    if x.shape[1] == 1 and x.dtype != mx.float32:
+        return layer(x)
+    if x.shape[1] > 1 and not is_row_exact_armed():
         return layer(x)
     result = row_exact_gemv.linear(layer.weight, x)
     if result is not None:
         return result
+    if x.shape[1] == 1:
+        return layer(x)
     return mx.concatenate(
         [layer(row) for row in mx.split(x, x.shape[1], axis=1)], axis=1
     )

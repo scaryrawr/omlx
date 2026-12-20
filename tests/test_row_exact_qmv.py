@@ -92,6 +92,17 @@ def test_fp32_logits_with_bf16_affine_metadata_match_serial(monkeypatch):
         assert _bit_equal(actual, expected[:, :rows])
 
 
+def test_router_gemv_matches_fp32_matmul_with_bf16_weights():
+    mx.random.seed(44)
+    weight = mx.random.normal((512, 3072)).astype(mx.bfloat16)
+    x = mx.random.normal((1, 8, 3072))
+    serial = mx.concatenate([row @ weight.T for row in mx.split(x, 8, axis=1)], axis=1)
+    for rows in (1, 3, 8):
+        actual = row_exact_gemv.linear(weight, x[:, :rows])
+        assert actual.dtype == mx.float32
+        assert _bit_equal(actual, serial[:, :rows])
+
+
 # Inkling 2 dense projections: in_proj (N >= 4096), k_proj, o_proj (K = 3072)
 # and a partial last column tile (N % 4).
 @pytest.mark.parametrize(

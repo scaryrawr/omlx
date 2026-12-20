@@ -36,7 +36,7 @@ _SOURCE = r"""
         return;
     }
     out_row = out_row + 4 <= n ? out_row : n - 4;
-    const device T* mat = w + size_t(out_row) * k;
+    const device W* mat = w + size_t(out_row) * k;
     const device T* xr = x + size_t(r0) * k;
 
     float result[4][4];
@@ -46,7 +46,7 @@ _SOURCE = r"""
         }
     }
     for (int bn = lane * 4; bn < k; bn += 128) {
-        T inter[4][4];
+        W inter[4][4];
         UNROLL for (int tm = 0; tm < 4; tm++) {
             UNROLL for (int tn = 0; tn < 4; tn++) {
                 inter[tm][tn] = mat[tm * k + bn + tn];
@@ -98,20 +98,21 @@ def linear(weight: mx.array, x: mx.array) -> mx.array | None:
     kernel does not cover."""
     n, k = weight.shape
     rows = x.size // k
+    mixed = weight.dtype == mx.bfloat16 and x.dtype == mx.float32
     if (
         weight.dtype not in (mx.bfloat16, mx.float16)
-        or x.dtype != weight.dtype
+        or (x.dtype != weight.dtype and not mixed)
         or k % 128
         or k >= 16 * n
         or n < 4
-        or not 1 < rows <= MAX_ROWS
+        or not (1 if mixed else 2) <= rows <= MAX_ROWS
         or mx.default_device() != mx.gpu
     ):
         return None
     groups = (rows + 3) // 4
     y = _kernel()(
         inputs=[x.reshape(rows, k), weight],
-        template=[("T", x.dtype)],
+        template=[("T", x.dtype), ("W", weight.dtype)],
         grid=(32, (n + 3) // 4, groups),
         # 8 simdgroups (6 for three row groups) per threadgroup.
         threadgroup=(32, 8 // groups, groups),
