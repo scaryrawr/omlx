@@ -28,6 +28,8 @@ from .sparse_mqa import MistralSparseMQAAttention
 
 logger = logging.getLogger(__name__)
 
+_SharedTopK = mx.array | list[mx.array | None] | None
+
 
 def _is_recurrent_cache(cache: Any) -> bool:
     return isinstance(cache, ArraysCache)
@@ -82,9 +84,9 @@ class MistralLarge5DecoderLayer(nn.Module):
         streams: mx.array,
         mask: Any | None = None,
         cache: Any | None = None,
-        shared_topk_idx: mx.array | None = None,
+        shared_topk_idx: _SharedTopK = None,
         gdn_sink: list[Any] | None = None,
-    ) -> tuple[mx.array, mx.array | None]:
+    ) -> tuple[mx.array, _SharedTopK]:
         if (
             self.is_linear_attention
             and not self.training
@@ -155,6 +157,23 @@ class MistralLarge5DecoderLayer(nn.Module):
                 mixer_in, mask=mask, cache=cache, gdn_sink=gdn_sink
             )
             next_topk = shared_topk_idx
+        elif isinstance(shared_topk_idx, list):
+            # A verify block can cross the dense-to-sparse cutoff. Only attention
+            # needs each row's own visible KV length and top-k.
+            kv = cache[0] if isinstance(cache, CacheList) else cache
+            outputs = []
+            next_topk = []
+            rows = mx.split(mixer_in, mixer_in.shape[1], axis=1)
+            for row, indices in zip(rows, shared_topk_idx, strict=True):
+                output, topk = self.self_attn(
+                    row,
+                    mask=create_attention_mask(row, kv),
+                    cache=cache,
+                    shared_topk_idx=indices,
+                )
+                outputs.append(output)
+                next_topk.append(topk)
+            mixer_out = mx.concatenate(outputs, axis=1)
         else:
             mixer_out, next_topk = self.self_attn(
                 mixer_in, mask=mask, cache=cache, shared_topk_idx=shared_topk_idx
@@ -237,41 +256,22 @@ class MistralLarge5Model(nn.Module):
             (h.shape[0], h.shape[1], self.num_residual_streams, h.shape[2]),
         )
 
-        shared_topk: mx.array | None = None
-        verify_rows = (
+        shared_topk: _SharedTopK = None
+        if (
             h.shape[1] > 1
             and cache is not None
             and qwen35_verify_qmm.is_row_exact_armed()
-        )
-        row_topk: list[mx.array | None] = [None] * h.shape[1] if verify_rows else []
+        ):
+            shared_topk = [None] * h.shape[1]
         for layer, layer_cache in zip(self.layers, layer_caches):
-            if verify_rows and not layer.is_linear_attention:
-                # A verify block can cross the dense-to-sparse cutoff. Each row
-                # needs the same visible KV length and top-k as its decode step.
-                outputs = []
-                kv = (
-                    layer_cache[0]
-                    if isinstance(layer_cache, CacheList)
-                    else layer_cache
-                )
-                for i, row in enumerate(mx.split(streams, h.shape[1], axis=1)):
-                    output, row_topk[i] = layer(
-                        row,
-                        mask=create_attention_mask(row, kv),
-                        cache=layer_cache,
-                        shared_topk_idx=row_topk[i],
-                    )
-                    outputs.append(output)
-                streams = mx.concatenate(outputs, axis=1)
-            else:
-                mask = ssm_mask if layer.is_linear_attention else fa_mask
-                streams, shared_topk = layer(
-                    streams,
-                    mask=mask,
-                    cache=layer_cache,
-                    shared_topk_idx=shared_topk,
-                    gdn_sink=gdn_sink,
-                )
+            mask = ssm_mask if layer.is_linear_attention else fa_mask
+            streams, shared_topk = layer(
+                streams,
+                mask=mask,
+                cache=layer_cache,
+                shared_topk_idx=shared_topk,
+                gdn_sink=gdn_sink,
+            )
             if capture_layer_ids and layer.layer_idx in capture_layer_ids:
                 assert captures is not None
                 captures.append(self.wide_residual_readout.read(streams))
@@ -483,7 +483,7 @@ class LanguageModel(nn.Module):
     ) -> LanguageModelOutput:
         n_confirmed = kwargs.pop("n_confirmed", 0)
         gdn_sink: list[Any] | None = [] if return_hidden else None
-        captures = [] if capture_layer_ids else None
+        captures: list[mx.array] | None = [] if capture_layer_ids else None
         out = self.model(
             inputs,
             cache=cache,

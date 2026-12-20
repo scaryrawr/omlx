@@ -19,6 +19,7 @@ _SPARSE_MQA_MICRO_CHUNK = 16
 _SPARSE_MQA_BATCHED_ROWS = 64
 
 
+@mx.compile
 def _round_fp8(x: mx.array, width: int) -> mx.array:
     blocks = x.reshape(-1, width).astype(mx.float32)
     peak = mx.max(mx.abs(blocks), axis=1, keepdims=True)
