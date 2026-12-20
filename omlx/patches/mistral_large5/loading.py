@@ -13,6 +13,7 @@ from ..deepseek_v41.loading import _load_shard
 from ..mlx_lm_mtp import get_mtp_depth, is_mtp_active, is_mtp_depth_fixed
 from .config import ModelConfig
 from .model import Model
+from .moe import SwitchClampedReLU2MLP
 from .processing import load_processor
 
 logger = logging.getLogger(__name__)
@@ -89,6 +90,10 @@ def load(
     weights = model.sanitize(weights)
     _quantize_model_for_weights(model, weights, config)
     model.load_weights(list(weights.items()), strict=True)
+    del weights
+    for module in model.modules():
+        if isinstance(module, SwitchClampedReLU2MLP):
+            module.partition_flash_experts(lazy=lazy)
     if not lazy:
         mx.eval(model.parameters())
     model.eval()

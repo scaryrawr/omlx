@@ -430,6 +430,12 @@ def numerics_revision_for_model(model: Any) -> str | None:
         revisions.add(yarn)
     for module in modules:
         if (
+            type(module).__module__ == "omlx.patches.mistral_large5.moe"
+            and type(module).__name__ == "SwitchClampedReLU2MLP"
+            and module.partitions > 1
+        ):
+            revisions.add("mistral5-flash-partitions-1")
+        if (
             type(module).__module__ == "omlx.patches.mistral_large5.language"
             and type(module).__name__ == "MistralLarge5Model"
         ):

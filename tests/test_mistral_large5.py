@@ -1385,7 +1385,7 @@ def _release_params() -> dict:
     }
 
 
-def _release_shapes() -> dict[str, tuple[int, ...]]:
+def _release_shapes(expert_dim=64) -> dict[str, tuple[int, ...]]:
     shapes = {
         "tok_embeddings.weight": (_RELEASE_VOCAB, 64),
         "output.weight": (_RELEASE_VOCAB, 64),
@@ -1421,8 +1421,8 @@ def _release_shapes() -> dict[str, tuple[int, ...]]:
         "routed_expert_down_proj.weight": (64, 64),
         "routed_expert_norm.weight": (64,),
         "routed_expert_up_proj.weight": (64, 64),
-        "shared_experts.w1.weight": (64, 64),
-        "shared_experts.w2.weight": (64, 64),
+        "shared_experts.w1.weight": (expert_dim, 64),
+        "shared_experts.w2.weight": (64, expert_dim),
         "shortcut_moe_pre_norm.weight": (64,),
         "ffn_norm.weight": (64,),
     }
@@ -1456,12 +1456,12 @@ def _release_shapes() -> dict[str, tuple[int, ...]]:
     return shapes
 
 
-def _write_release(path):
+def _write_release(path, expert_dim=64):
     path.mkdir()
     keys = iter(mx.random.split(mx.random.key(0), 256))
     tensors = {
         name: (0.1 * mx.random.normal(shape, key=next(keys))).astype(mx.bfloat16)
-        for name, shape in _release_shapes().items()
+        for name, shape in _release_shapes(expert_dim).items()
     }
     for name in [n for n, t in tensors.items() if t.ndim == 2 and t.shape[1] % 32 == 0]:
         rows, cols = tensors[name].shape
@@ -1472,7 +1472,17 @@ def _write_release(path):
         tensors[f"{layer}.router_biases"] = mx.zeros((4,))
         for expert in range(4):
             for proj in ("w1", "w2"):
-                weight = mx.random.normal((64, 64), key=next(keys))
+                if expert_dim == 7168:
+                    weight = mx.ones((expert_dim, 64))
+                    if proj == "w2":
+                        weight = mx.zeros((64, expert_dim))
+                        weight[:, 0] = 1
+                        weight[:, 32] = 1 / 256
+                        weight[:, 1792] = -1
+                        weight[:, 3584] = 1 / 8
+                        weight[:, 5376] = 1 / 4
+                else:
+                    weight = mx.random.normal((64, 64), key=next(keys))
                 packed, scales = mx.quantize(
                     weight, group_size=32, bits=4, mode="mxfp4"
                 )
@@ -1480,7 +1490,9 @@ def _write_release(path):
                 tensors[f"{stem}.weight"] = packed.view(mx.uint8)
                 tensors[f"{stem}.weight_scale"] = scales
     mx.save_safetensors(str(path / "consolidated-00001-of-00001.safetensors"), tensors)
-    (path / "params.json").write_text(json.dumps(_release_params()))
+    params = _release_params()
+    params["moe"]["expert_hidden_dim"] = expert_dim
+    (path / "params.json").write_text(json.dumps(params))
     tekken = {
         "config": {
             "pattern": r"\s+|\S+",
@@ -1498,6 +1510,23 @@ def _write_release(path):
     }
     (path / "tekken.json").write_text(json.dumps(tekken))
     return tensors
+
+
+def test_flash_rounds_expert_partitions_in_target_and_draft(tmp_path) -> None:
+    source = tmp_path / "flash"
+    _write_release(source, expert_dim=7168)
+    output = tmp_path / "converted"
+    convert_checkpoint(source, output)
+    model, _ = loading.load(output, load_mtp=True)
+    lm = model.language_model
+    for layer in (lm.model.layers[1], lm.mtp.layers[0]):
+        for n in (1, 40):
+            x = mx.full((1, n, 64), 1 / 64, mx.bfloat16)
+            ids = mx.broadcast_to(mx.array([3, 0], mx.uint32), (1, n, 2))
+            scores = mx.full(ids.shape, 0.5)
+            result = layer.mlp.switch_mlp(x, ids, scores, weighted_sum=True)
+            assert result.dtype == mx.bfloat16
+            assert mx.array_equal(result, mx.full(x.shape, 0.375, x.dtype)).item()
 
 
 def test_oq_builds_load_from_the_release_directory(

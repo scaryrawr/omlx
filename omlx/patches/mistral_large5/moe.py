@@ -93,6 +93,22 @@ class SwitchClampedReLU2MLP(nn.Module):
         self.clamp_scale = clamp_scale
         self.w1 = SwitchLinear(input_dims, hidden_dims, num_experts, bias=False)
         self.w2 = SwitchLinear(hidden_dims, input_dims, num_experts, bias=False)
+        self.partitions = 1
+
+    def partition_flash_experts(self, *, lazy: bool) -> None:
+        """Pack Flash's four tensor-parallel down projections in partition order."""
+        if not _is_mxfp4(self.w2) or self.w2.input_dims != 7168:
+            return
+        self.partitions = 4
+        for name in ("weight", "scales"):
+            value = self.w2[name]
+            experts, rows, width = value.shape
+            blocks = value.reshape(
+                experts, rows, self.partitions, width // self.partitions
+            )
+            self.w2[name] = mx.contiguous(blocks.moveaxis(2, 0)).flatten(0, 1)
+            if not lazy:
+                mx.eval(self.w2[name])
 
     def __call__(
         self,
@@ -126,6 +142,7 @@ class SwitchClampedReLU2MLP(nn.Module):
         do_sort = not fused and (indices.size >= 64 or indices.shape[-2] > 2)
         if (
             not fused
+            and self.partitions == 1
             and scores is not None
             and weighted_sum
             and mx.default_device() == mx.gpu
@@ -168,6 +185,24 @@ class SwitchClampedReLU2MLP(nn.Module):
             if h is None:
                 h = w(x, idx, sorted_indices=do_sort)
             h = clamped_relu2(h, self.clamp_scale)
+        if self.partitions > 1:
+            parts = self.partitions
+            rows = h.reshape(idx.size, parts, -1).swapaxes(0, 1)
+            offsets = mx.arange(parts, dtype=idx.dtype) * self.w1.weight.shape[0]
+            ids = idx.reshape(1, -1) + offsets[:, None]
+            y = self.w2(
+                rows.reshape(parts * idx.size, 1, -1),
+                ids.flatten(),
+                sorted_indices=do_sort,
+            )
+            y = y.reshape(parts, idx.size, -1)
+            if inv_order is not None:
+                y = y[:, inv_order]
+            y = y.reshape(parts, *indices.shape, -1)
+            if scores is not None and weighted_sum:
+                # Each rank rounds its weighted sum before the FP32 all-reduce.
+                y = mx.sum(y * scores[..., None], axis=-2).astype(h.dtype)
+            return mx.sum(y.astype(mx.float32), axis=0).astype(h.dtype)
         y = self.w2(h, idx, sorted_indices=do_sort)
         if do_sort:
             if (
