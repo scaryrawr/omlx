@@ -706,7 +706,12 @@ class MistralGDPAttention(nn.Module):
             else:
                 state = conv_input[:, -n_keep:, :]
                 cache[0] = mx.contiguous(state) if seq_len > 8 else state
-        mixed_qkv = nn.silu(self.conv1d(conv_input))
+        filtered = mx.conv1d(
+            conv_input.astype(mx.float32),
+            self.conv1d.weight.astype(mx.float32),
+            groups=self.conv_dim,
+        )
+        mixed_qkv = nn.silu(filtered).astype(conv_input.dtype)
 
         q, k, v = mx.split(mixed_qkv, [self.q_dim, self.q_dim + self.k_dim], axis=-1)
         q = q.reshape(batch, seq_len, self.num_k_heads, self.head_k_dim)

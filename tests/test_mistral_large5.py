@@ -44,6 +44,7 @@ from omlx.patches.mistral_large5.config import (
 )
 from omlx.patches.mistral_large5.convert import convert_checkpoint
 from omlx.patches.mistral_large5.gdp import (
+    MistralGDPAttention,
     RMSNormGated,
     gdp_recurrence,
     gdp_recurrence_ref,
@@ -1528,7 +1529,7 @@ def test_converted_release_with_params_uses_runtime_quantization(tmp_path) -> No
     assert oq.source_config(output) == config
     model, processor = loading.load(output, load_mtp=True)
     assert numerics_revision_for_model(VLMModelAdapter(model)) == (
-        "mistral5-ffn-1,mistral5-fp8-indexer-1,mistral5-fp8-kv-1"
+        "mistral5-ffn-1,mistral5-fp8-indexer-1,mistral5-fp8-kv-1,mistral5-gdp-1"
     )
     experts = model.language_model.model.layers[1].mlp.switch_mlp.w1
     assert (experts.mode, experts.bits, experts.group_size) == ("mxfp4", 4, 32)
@@ -1569,6 +1570,18 @@ def test_oq3_5_keeps_the_oq3_plan_and_the_release_routed_up(
     up = plans[3.5].pop("language_model.model.layers.1.mlp.switch_mlp.w1")
     assert up == {"bits": 4, "group_size": 32, "mode": "mxfp4"}
     assert plans[3.5] == plans[3]
+
+
+def test_gdp_rounds_after_causal_silu() -> None:
+    layer = MistralGDPAttention(_tiny_config().text_config)
+    layer.conv1d.weight = mx.full(layer.conv1d.weight.shape, 1 / 64, mx.bfloat16)
+    layer.wqkv_gate = lambda x: mx.full(
+        (*x.shape[:2], layer.conv_dim + layer.output_dim), 0.9375, mx.bfloat16
+    )
+    captured = []
+    layer(mx.ones((1, 9, layer.hidden_size), dtype=mx.bfloat16), gdn_sink=captured)
+    q = captured[0][0]
+    assert q[0, -1, 0, 0].item() == 0.0301513671875
 
 
 def test_gdp_prefill_conv_state_does_not_hold_the_chunk() -> None:
