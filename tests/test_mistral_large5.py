@@ -53,6 +53,7 @@ from omlx.patches.mistral_large5.convert import convert_checkpoint
 from omlx.patches.mistral_large5.gdp import (
     MistralGDPAttention,
     RMSNormGated,
+    _conv_silu,
     gdp_recurrence,
     gdp_recurrence_ref,
 )
@@ -1729,6 +1730,15 @@ def test_oq3_5_keeps_the_oq3_plan_and_the_release_routed_up(
     up = plans[3.5].pop("language_model.model.layers.1.mlp.switch_mlp.w1")
     assert up == {"bits": 4, "group_size": 32, "mode": "mxfp4"}
     assert plans[3.5] == plans[3]
+
+
+def test_gdp_four_tap_silu_matches_fp32_for_batched_history() -> None:
+    mx.random.seed(53)
+    x = mx.random.normal((2, 131, 16896)).astype(mx.bfloat16)
+    weight = mx.random.normal((16896, 4, 1)).astype(mx.bfloat16)
+    filtered = mx.conv1d(x.astype(mx.float32), weight.astype(mx.float32), groups=16896)
+    expected = nn.silu(filtered).astype(mx.bfloat16)
+    assert mx.array_equal(_conv_silu(x, weight), expected).item()
 
 
 def test_gdp_rounds_after_causal_silu() -> None:

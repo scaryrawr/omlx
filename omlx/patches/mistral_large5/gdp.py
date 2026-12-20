@@ -10,7 +10,7 @@ import mlx.nn as nn
 from ...custom_kernels.nax_skinny_qmm import gpu_cores
 from ..qwen35_verify_qmm import is_row_exact_armed
 from .config import TextConfig
-from .kernels import project, rms_norm_gated_64
+from .kernels import _get_kernel, project, rms_norm_gated_64
 
 _GDP_METAL_SOURCE = """
     // 8 lanes per value row -> 4 rows in parallel per simdgroup (32 threads/tg).
@@ -628,6 +628,44 @@ class RMSNormGated(nn.Module):
         return (normed * self.weight.astype(mx.float32)).astype(orig_dtype)
 
 
+_CONV_SILU = """
+    const uint channel = thread_position_in_grid.x;
+    const uint t = thread_position_in_grid.y;
+    const uint batch = thread_position_in_grid.z;
+    const uint channels = x_shape[2];
+    const uint length = x_shape[1];
+    const size_t start = (size_t(batch) * length + t) * channels + channel;
+    float sum = 0.0f;
+    for (uint tap = 0; tap < 4; ++tap) {
+        sum = fma(float(x[start + tap * channels]), float(w[channel * 4 + tap]), sum);
+    }
+    // MLX sigmoid evaluates the smaller tail first, including for positive inputs.
+    const float tail = 1.0f / (1.0f + precise::exp(abs(sum)));
+    y[start - 3 * batch * channels] = bfloat16_t(sum * (sum < 0 ? tail : 1.0f - tail));
+"""
+
+
+def _conv_silu(x: mx.array, weight: mx.array) -> mx.array:
+    batch, length, channels = x.shape
+    if (
+        weight.shape[1] == 4
+        and x.dtype == weight.dtype == mx.bfloat16
+        and mx.default_device() == mx.gpu
+    ):
+        kernel = _get_kernel("ml5_conv_silu", ["x", "w"], ["y"], _CONV_SILU)
+        return kernel(
+            inputs=[x, weight],
+            grid=(channels, length - 3, batch),
+            threadgroup=(256, 1, 1),
+            output_shapes=[(batch, length - 3, channels)],
+            output_dtypes=[x.dtype],
+        )[0]
+    filtered = mx.conv1d(
+        x.astype(mx.float32), weight.astype(mx.float32), groups=channels
+    )
+    return nn.silu(filtered).astype(x.dtype)
+
+
 class MistralGDPAttention(nn.Module):
     """Mistral Large 5 Gated DeltaProduct linear-attention mixer."""
 
@@ -709,12 +747,7 @@ class MistralGDPAttention(nn.Module):
             else:
                 state = conv_input[:, -n_keep:, :]
                 cache[0] = mx.contiguous(state) if seq_len > 8 else state
-        filtered = mx.conv1d(
-            conv_input.astype(mx.float32),
-            self.conv1d.weight.astype(mx.float32),
-            groups=self.conv_dim,
-        )
-        mixed_qkv = nn.silu(filtered).astype(conv_input.dtype)
+        mixed_qkv = _conv_silu(conv_input, self.conv1d.weight)
 
         q, k, v = mx.split(mixed_qkv, [self.q_dim, self.q_dim + self.k_dim], axis=-1)
         q = q.reshape(batch, seq_len, self.num_k_heads, self.head_k_dim)
