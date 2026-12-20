@@ -398,7 +398,8 @@ _CLAMPED_RELU2_SOURCE = """
 
     const float sc = clamp_scale[0];
     float xv = float(x[idx]);
-    float clamped = float(T_IO(sc * tanh(xv / sc)));
+    float clamped = sc * tanh(xv / sc);
+    if constexpr (ROUTED) clamped = float(T_IO(clamped));
     float r = clamped > 0.0f ? clamped : 0.0f;
     out[idx] = T_IO(r * r);
 """
@@ -943,15 +944,17 @@ def affine_decode_head(
     )[0]
 
 
-def clamped_relu2_fast(x: mx.array, clamp_scale: float) -> mx.array:
-    """Fused tanh-clamped squared ReLU Metal kernel."""
+def clamped_relu2_fast(
+    x: mx.array, clamp_scale: float, *, routed: bool = True
+) -> mx.array:
+    """Only Humming's routed experts round the clamp before squaring."""
     total = x.size
     if mx.default_device() != mx.gpu or total == 0:
-        clamped = (clamp_scale * mx.tanh(x.astype(mx.float32) / clamp_scale)).astype(
-            x.dtype
-        )
+        clamped = clamp_scale * mx.tanh(x.astype(mx.float32) / clamp_scale)
+        if routed:
+            clamped = clamped.astype(x.dtype)
         relu = mx.maximum(clamped, 0)
-        return relu * relu
+        return (relu * relu).astype(x.dtype)
 
     kernel = _get_kernel(
         "ml5_clamped_relu2",
@@ -966,7 +969,7 @@ def clamped_relu2_fast(x: mx.array, clamp_scale: float) -> mx.array:
             mx.contiguous(x.reshape(-1)),
             mx.array([clamp_scale], dtype=mx.float32),
         ],
-        template=[("T_IO", x.dtype)],
+        template=[("T_IO", x.dtype), ("ROUTED", routed)],
         grid=(grid_x, 1, 1),
         threadgroup=(tg, 1, 1),
         output_shapes=[(total,)],

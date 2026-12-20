@@ -59,6 +59,7 @@ from omlx.patches.mistral_large5.kernels import (
 from omlx.patches.mistral_large5.loading import _quantize_model_for_weights
 from omlx.patches.mistral_large5.model import Model
 from omlx.patches.mistral_large5.moe import (
+    ClampedReLU2FeedForward,
     SwitchClampedReLU2MLP,
     WideResidualConnection,
     clamped_relu2,
@@ -257,6 +258,16 @@ def test_clamped_relu2_bounds() -> None:
     assert vals[0] == 0.0 and vals[1] == 0.0 and vals[2] == 0.0
     assert 3.9 < vals[3] < 4.0
     assert abs(vals[4] - 256.0) < 1e-2
+
+
+def test_shared_and_routed_experts_round_on_opposite_sides_of_square() -> None:
+    dense = ClampedReLU2FeedForward(1, 1, 16.0)
+    routed = SwitchClampedReLU2MLP(1, 1, 1, 16.0)
+    for layer in (dense.w1, dense.w2, routed.w1, routed.w2):
+        layer.weight = mx.ones(layer.weight.shape, dtype=mx.bfloat16)
+    x = mx.array([[[0.9375]]], dtype=mx.bfloat16)
+    assert dense(x).item() == 0.875
+    assert routed(x, mx.array([[[0]]])).item() == 0.87890625
 
 
 def test_tiny_model_prefill_decode_equivalence_and_sparse_topk() -> None:

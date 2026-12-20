@@ -67,7 +67,7 @@ class ClampedReLU2FeedForward(nn.Module):
         self.w2 = nn.Linear(intermediate_size, hidden_size, bias=False)
 
     def __call__(self, x: mx.array) -> mx.array:
-        return self.w2(clamped_relu2(self.w1(x), self.clamp_scale))
+        return self.w2(clamped_relu2_fast(self.w1(x), self.clamp_scale, routed=False))
 
 
 class SwitchClampedReLU2MLP(nn.Module):
