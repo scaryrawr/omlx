@@ -45,6 +45,7 @@ from .model_classification import (
 )
 from .model_settings import QWEN4_EXP_MODEL_TYPES
 from .patches.inkling2 import INKLING2_MODEL_TYPES
+from .patches.mistral_large5 import config as mistral_large5
 from .utils.safetensors_shards import select_safetensors_weight_files
 from .video_registry import detect_video_family, load_video_spec
 
@@ -1127,6 +1128,19 @@ def _architecture_indicates_causal_lm(architectures: list[str]) -> bool:
     return any("causallm" in arch.lower() for arch in architectures)
 
 
+def read_model_config(path: Path) -> dict | None:
+    """Read the runtime configuration of a converted or native checkpoint."""
+    config_path = path / "config.json"
+    try:
+        if config_path.exists():
+            config = json.loads(config_path.read_text())
+            return config if isinstance(config, dict) else None
+        return mistral_large5.runtime_config(path)
+    except (OSError, ValueError, KeyError, TypeError, AttributeError) as error:
+        logger.debug("Invalid model configuration at %s: %s", path, error)
+        return None
+
+
 def detect_model_type(model_path: Path) -> ModelType:
     """
     Detect model type from config.json.
@@ -1159,14 +1173,8 @@ def detect_model_type(model_path: Path) -> ModelType:
     if detect_video_family(model_path) is not None:
         return "video"
 
-    config_path = model_path / "config.json"
-    if not config_path.exists():
-        return "llm"
-
-    try:
-        with open(config_path) as f:
-            config = json.load(f)
-    except (json.JSONDecodeError, OSError):
+    config = read_model_config(model_path)
+    if config is None:
         return "llm"
 
     if decision_kind(model_path, config) is not None:
@@ -1521,15 +1529,8 @@ def _read_model_context_length(model_path: Path) -> int | None:
         Positive integer context length, or ``None`` when no usable
         value was found in any of the above.
     """
-    config_path = model_path / "config.json"
-    if config_path.exists():
-        try:
-            with open(config_path, encoding="utf-8") as f:
-                model_config = json.load(f)
-        except (OSError, json.JSONDecodeError) as e:
-            logger.debug(f"Failed to read config.json for {model_path}: {e}")
-            model_config = {}
-
+    model_config = read_model_config(model_path)
+    if model_config:
         for key in _CONTEXT_LENGTH_KEYS:
             value = model_config.get(key)
             if isinstance(value, int) and value > 0:
@@ -1774,6 +1775,12 @@ def _vision_weight_bytes(model_path: Path) -> int:
     """
     import struct
 
+    prefixes = _VISION_WEIGHT_PREFIXES
+    if (model_path / "params.json").is_file():
+        config = read_model_config(model_path)
+        if config and config.get("model_type") == "mistral_large5":
+            prefixes += mistral_large5.RELEASE_VISION_PREFIXES
+
     total = 0
     for shard in model_path.glob("*.safetensors"):
         try:
@@ -1785,7 +1792,7 @@ def _vision_weight_bytes(model_path: Path) -> int:
         except (OSError, ValueError, struct.error):
             continue
         for name, meta in header.items():
-            if name == "__metadata__" or not name.startswith(_VISION_WEIGHT_PREFIXES):
+            if name == "__metadata__" or not name.startswith(prefixes):
                 continue
             try:
                 dtype_size = _SAFETENSORS_DTYPE_BYTES.get(meta["dtype"], 0)
@@ -1843,12 +1850,12 @@ def _register_adapter(
 
 
 def _is_model_dir(path: Path) -> bool:
-    """Check if a directory contains a valid model manifest or config.json."""
-    return (
+    return not _is_adapter_dir(path) and (
         _load_image_manifest(path) is not None
         or (path / "config.json").exists()
         or detect_video_family(path) is not None
-    ) and not _is_adapter_dir(path)
+        or read_model_config(path) is not None
+    )
 
 
 _SHARD_FILE_RE = re.compile(r"-(\d+)-of-(\d+)\.safetensors$")
@@ -1860,7 +1867,7 @@ def _missing_weight_shards(model_dir: Path) -> tuple[int, list[str], str] | None
     An interrupted download leaves config.json (fetched first) plus a subset of
     the weight shards, so the directory would otherwise register as a normal,
     load-ready model. Verify the numbered weight shard set against the
-    checkpoint's own manifest: model.safetensors.index.json when it is
+    checkpoint's standard or consolidated manifest when it is
     readable, else the ``-NNNNN-of-NNNNN`` shard filename numbering (the index
     file itself may not have been downloaded yet).
 
@@ -1868,6 +1875,8 @@ def _missing_weight_shards(model_dir: Path) -> tuple[int, list[str], str] | None
     None when the directory is complete or makes no shard promises.
     """
     idx_path = model_dir / "model.safetensors.index.json"
+    if not idx_path.is_file():
+        idx_path = model_dir / "consolidated.safetensors.index.json"
     index_missing: tuple[int, list[str]] | None = None
     if idx_path.is_file():
         try:
@@ -1905,7 +1914,7 @@ def _missing_weight_shards(model_dir: Path) -> tuple[int, list[str], str] | None
                     return None
                 referenced_count = len(referenced_shards)
                 if len(missing) < referenced_count:
-                    return len(missing), missing[:3], "model.safetensors.index.json"
+                    return len(missing), missing[:3], idx_path.name
                 # Every shard the index references is absent. An interrupted
                 # download keeps the shards it already fetched, so
                 # zero-of-referenced is not that shape — it is a stale index
@@ -1973,7 +1982,7 @@ def _missing_weight_shards(model_dir: Path) -> tuple[int, list[str], str] | None
             n_missing, examples = index_missing
             logger.warning(
                 f"Model at {model_dir} ships a stale "
-                f"model.safetensors.index.json: none of the {n_missing} "
+                f"{idx_path.name}: none of the {n_missing} "
                 f"shard(s) it references exist (e.g. {', '.join(examples)}), "
                 f"but the weight files present form a complete set — "
                 f"registering the model anyway."
@@ -1983,7 +1992,7 @@ def _missing_weight_shards(model_dir: Path) -> tuple[int, list[str], str] | None
         # (interrupted download before the first shard finished) — skip, and
         # report against the only manifest available.
         n_missing, examples = index_missing
-        return n_missing, examples, "model.safetensors.index.json"
+        return n_missing, examples, idx_path.name
     return None
 
 
@@ -2250,6 +2259,8 @@ def _is_hf_cache_mlx_compatible(model_dir: Path, source_repo_id: str) -> bool:
             logger.debug("Invalid video cache checkpoint %s: %s", source_repo_id, error)
             return False
         return True
+    if not (model_dir / "config.json").exists():
+        return True
     try:
         config = json.loads((model_dir / "config.json").read_text())
     except (OSError, ValueError):
@@ -2472,17 +2483,9 @@ def _register_model(
 
             # Read raw config model_type for sub-type detection (e.g., OCR models)
             # and flag speculative-decoding drafters (dFlash/Assistant/MTP).
-            config_model_type = ""
-            is_helper = False
-            try:
-                with open(payload_dir / "config.json") as f:
-                    loaded = json.load(f)
-                if isinstance(loaded, dict):
-                    _config = loaded
-                config_model_type = _config.get("model_type", "")
-                is_helper = is_helper_model_config(_config)
-            except (OSError, ValueError):
-                pass
+            _config = read_model_config(payload_dir) or {}
+            config_model_type = _config.get("model_type", "")
+            is_helper = is_helper_model_config(_config)
 
             reasoning_effort_options, reasoning_effort_default = (
                 detect_reasoning_effort_options(payload_dir)

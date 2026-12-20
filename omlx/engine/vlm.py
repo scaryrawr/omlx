@@ -56,7 +56,7 @@ from ..cache.vision_feature_cache import VisionFeatureSSDCache
 from ..exceptions import InvalidRequestError, ModelUnavailableError
 from ..lora_adapters import apply_adapter
 from ..model_classification import is_nemotron_omni
-from ..model_discovery import model_unavailable_reason
+from ..model_discovery import model_unavailable_reason, read_model_config
 from ..model_settings import (
     QWEN4_EXP_MODEL_TYPES,
     a8_prefill_on,
@@ -337,14 +337,7 @@ OCR_MODEL_GENERATION_DEFAULTS: dict[str, dict[str, Any]] = {
 
 
 def _read_config_model_type(model_path: str | Path) -> str | None:
-    config_path = Path(model_path) / "config.json"
-    if not config_path.exists():
-        return None
-    try:
-        data = json.loads(config_path.read_text())
-    except Exception:
-        return None
-    model_type = data.get("model_type")
+    model_type = (read_model_config(Path(model_path)) or {}).get("model_type")
     if is_nemotron_omni(model_type):
         return model_type.lower()
     return model_type if isinstance(model_type, str) else None

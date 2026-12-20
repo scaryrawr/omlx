@@ -21,6 +21,7 @@ from transformers import PreTrainedTokenizerFast
 
 from omlx import oq
 from omlx.adapter.output_parser import detect_output_parser
+from omlx.admin import routes as admin_routes
 from omlx.api.utils import (
     cache_reasoning_output,
     chat_template_preserves_mid_system,
@@ -31,7 +32,11 @@ from omlx.cache.vision_feature_cache import VisionFeatureSSDCache
 from omlx.custom_kernels.nax import is_nax_available
 from omlx.engine.base import GenerationOutput
 from omlx.engine.vlm import VLMBatchedEngine, _apply_template_thinking_mode
-from omlx.model_discovery import VLM_MODEL_TYPES, VLM_NATIVE_TEXT_MODEL_TYPES
+from omlx.model_discovery import (
+    VLM_MODEL_TYPES,
+    VLM_NATIVE_TEXT_MODEL_TYPES,
+    discover_models,
+)
 from omlx.models.vlm import VLMModelAdapter
 from omlx.patches.mistral_large5 import loading
 from omlx.patches.mistral_large5 import sparse_mqa as mistral5_sparse_mqa
@@ -76,8 +81,13 @@ from omlx.patches.mistral_large5.vision import MistralLarge5PatchMerger
 from omlx.patches.mlx_lm_mtp import batch_generator as mtp_batch_generator
 from omlx.patches.qwen35_verify_qmm import _is_armed, set_verify_qmm_armed
 from omlx.request import Request, SamplingParams
-from omlx.scheduler import Scheduler, SchedulerConfig
-from omlx.utils.model_loading import _has_mtp_heads, _is_mtp_compatible
+from omlx.scheduler import Scheduler, SchedulerConfig, _token_bytes
+from omlx.utils.model_loading import (
+    _has_mtp_heads,
+    _is_mtp_compatible,
+    lightning_mtp_supported,
+)
+from omlx.utils.tokenizer import create_streaming_detokenizer
 
 NEMOCHONK_PATTERN = (
     "M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-"
@@ -1527,6 +1537,75 @@ def test_flash_rounds_expert_partitions_in_target_and_draft(tmp_path) -> None:
             result = layer.mlp.switch_mlp(x, ids, scores, weighted_sum=True)
             assert result.dtype == mx.bfloat16
             assert mx.array_equal(result, mx.full(x.shape, 0.375, x.dtype)).item()
+
+
+def test_native_release_streaming_token_bytes(tmp_path) -> None:
+    source = tmp_path / "release"
+    _write_release(source)
+    _, processor = loading.load(source)
+    tokenizer = processor.tokenizer
+    decoder = create_streaming_detokenizer(tokenizer, source)
+    ids = tokenizer.encode("🦦", add_special_tokens=False)
+    assert b"".join(_token_bytes(decoder, tokenizer, i) for i in ids) == "🦦".encode()
+
+
+@pytest.mark.asyncio
+async def test_download_manager_lists_local_native_releases(tmp_path, monkeypatch):
+    _write_release(tmp_path / "direct")
+    (tmp_path / "org").mkdir()
+    _write_release(tmp_path / "org" / "nested")
+    settings = SimpleNamespace(get_effective_model_dirs=lambda: [tmp_path])
+    monkeypatch.setattr(admin_routes, "_get_global_settings", lambda: settings)
+    monkeypatch.setattr(admin_routes, "_get_engine_pool", lambda: None)
+
+    result = await admin_routes.list_hf_models(is_admin=True)
+    assert [(m["name"], m["repo_id"]) for m in result["models"]] == [
+        ("direct", None),
+        ("nested", "org/nested"),
+    ]
+
+
+def test_zero_vision_heads_only_skips_invalid_release(tmp_path) -> None:
+    broken = tmp_path / "broken"
+    _write_release(broken)
+    params = _release_params()
+    params["vision_encoder"]["num_attention_heads"] = 0
+    (broken / "params.json").write_text(json.dumps(params))
+    _write_release(tmp_path / "good")
+
+    assert list(discover_models(tmp_path)) == ["good"]
+
+
+def test_native_release_from_hf_cache(tmp_path) -> None:
+    snapshots = tmp_path / "models--org--NemoChonk" / "snapshots"
+    snapshots.mkdir(parents=True)
+    source = snapshots / "revision"
+    released = _write_release(source)
+    mx.save_safetensors(
+        str(source / "abliteration_edit.safetensors"), {"B.10": mx.ones(1)}
+    )
+
+    entry = discover_models(tmp_path)["org--NemoChonk"]
+    assert (entry.engine_type, entry.config_model_type) == ("vlm", "mistral_large5")
+    assert entry.estimated_size - entry.text_only_size == 225_792
+    info = {"model_path": entry.model_path}
+    assert admin_routes._mtp_compat_for_model(info) == (True, "")
+    assert lightning_mtp_supported(entry.model_path) is True
+    model, processor = loading.load(entry.model_path, load_mtp=True)
+    assert processor.tokenizer.convert_tokens_to_ids("[IMG]") == 10
+    experts = model.language_model.model.layers[1].mlp.switch_mlp.w1
+    assert (experts.mode, experts.bits) == ("mxfp4", 4)
+    for index in range(4):
+        stem = f"layers.3.experts.{index}.w1"
+        assert mx.array_equal(
+            experts.weight[index].view(mx.uint8), released[f"{stem}.weight"]
+        ).item()
+        assert mx.array_equal(
+            experts.scales[index], released[f"{stem}.weight_scale"]
+        ).item()
+    embeddings = model.language_model.model.embed_tokens.weight
+    assert embeddings.dtype == mx.bfloat16
+    assert mx.array_equal(embeddings, released["tok_embeddings.weight"]).item()
 
 
 def test_oq_builds_load_from_the_release_directory(

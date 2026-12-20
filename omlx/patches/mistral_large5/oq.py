@@ -10,7 +10,6 @@ Calibration runs the runtime decoder blocks one at a time on the release
 weights, each block on a single-shot prefill of every sample.
 """
 
-import json
 import re
 from collections import Counter
 from pathlib import Path
@@ -21,7 +20,13 @@ from mlx_lm.models.base import create_attention_mask
 from transformers import PreTrainedTokenizerFast
 
 from ... import oq
-from .config import ModelConfig, TextConfig, blocks_of_sublayers
+from .config import (
+    RELEASE_VISION_PREFIXES,
+    ModelConfig,
+    TextConfig,
+    blocks_of_sublayers,
+    release_shards,
+)
 from .language import LanguageModel
 from .mtp import MistralLarge5MTP
 from .processing import tekken_tokenizer, write_processor_configs, write_tokenizer_files
@@ -80,12 +85,6 @@ _TOP = {
     "mtp_norm_h.weight": "mtp.norm_h.weight",
     "mtp_linear.weight": "mtp.eagle_linear.weight",
 }
-_VISION_PREFIXES = (
-    "vision_encoder.",
-    "patch_merger.",
-    "pre_mm_projector_norm.",
-    "vision_language_adapter.",
-)
 _VISION_TOP = {
     "vision_encoder.ln_pre.weight": "vision_tower.ln_pre.weight",
     "pre_mm_projector_norm.weight": "multi_modal_projector.norm.weight",
@@ -190,17 +189,6 @@ def _register_packed(index, stem, spec):
     )
 
 
-def release_config(path):
-    """The config.json a Mistral Large 5 release directory implies, or None."""
-    params_path = Path(path) / "params.json"
-    if not params_path.is_file():
-        return None
-    params = json.loads(params_path.read_text())
-    if "hybrid_layer_pattern" not in params:
-        return None
-    return ModelConfig.from_mistral_params(params).to_dict()
-
-
 def check_level(config, oq_level):
     if config.get("model_type") == MODEL_TYPE and oq_level > 4:
         raise ValueError(
@@ -288,7 +276,7 @@ def sanitizer(config, *, text_only):
         for key, value in weights.items():
             if key.endswith(".qscale_weight"):
                 continue
-            if key.startswith(_VISION_PREFIXES):
+            if key.startswith(RELEASE_VISION_PREFIXES):
                 if not text_only:
                     name, value = _vision(
                         key, value, vision["num_attention_heads"], vision["head_dim"]
@@ -384,12 +372,27 @@ def _blocks(language, plan):
         mx.clear_cache()
 
 
+def _release_plan(shards, config, *, text_only):
+    index = oq._LazyTensorIndex(shards, config=config)
+    sanitize = sanitizer(config, text_only=text_only)
+    return oq._DiscoveredPlan(oq._discover_sanitize_plan(sanitize, index), index)
+
+
+def load_release_weights(model, source, config, *, load_mtp, load_vision):
+    """Load the release tensors in their original precision."""
+    shards = release_shards(source)
+    plan = _release_plan(shards, config, text_only=not load_vision)
+    use_mtp = load_mtp and any(key.startswith(_DRAFT_PREFIX) for key in plan)
+    if use_mtp:
+        model.language_model.attach_mtp()
+    keys = [key for key in plan if use_mtp or not key.startswith(_DRAFT_PREFIX)]
+    _load(model, plan, "", keys)
+    return use_mtp
+
+
 def _load_language(source, config, *, load_mtp=False):
     language = LanguageModel(TextConfig.from_dict(config["text_config"]))
-    index = oq._LazyTensorIndex(oq._source_weight_files(source), config=config)
-    plan = oq._DiscoveredPlan(
-        oq._discover_sanitize_plan(sanitizer(config, text_only=True), index), index
-    )
+    plan = _release_plan(oq._source_weight_files(source), config, text_only=True)
     blocks, language.model.layers = language.model.layers, []
     trunk = [k for k in plan if not k.startswith((_DRAFT_PREFIX, _BLOCKS))]
     _load(language, plan, _PREFIX, trunk)
