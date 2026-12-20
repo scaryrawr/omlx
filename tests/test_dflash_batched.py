@@ -258,6 +258,16 @@ def test_load_rejects_a_reduced_draft_vocabulary(monkeypatch):
         dflash.load_dflash_drafter("draft", _tiny_target())
 
 
+def test_mistral_large5_requires_block_readout_taps(tmp_path, monkeypatch):
+    model = DFlash2DraftModel(_tiny_config())
+    monkeypatch.setattr(dd, "load_drafter", lambda *a, **k: (model, "dflash"))
+    (tmp_path / "config.json").write_text(json.dumps(_tiny_params()))
+    target = _tiny_target()
+    target.config = SimpleNamespace(model_type="mistral_large5")
+    with pytest.raises(ValueError, match="block_readout"):
+        dd.load_dflash_drafter(str(tmp_path), target)
+
+
 def test_qwen4_causal_dflash2_reads_only_its_sliding_window(tmp_path, monkeypatch):
     config = _tiny_params(architectures=["DFlash2DraftModel"])
     config["dflash_config"]["target_layer_ids"] = [1, 3]

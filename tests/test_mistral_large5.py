@@ -2122,6 +2122,32 @@ def test_native_shared_expert_verify_matches_one_token_projections() -> None:
     assert mx.array_equal(actual, expected).item()
 
 
+def test_dflash_prefill_and_verify_capture_post_block_readouts() -> None:
+    mx.random.seed(71)
+    lm = Model(_tiny_config()).language_model
+    ids = mx.array([[1, 4, 7]])
+    layer_ids = [0, 2]
+    prefill = lm(
+        ids, cache=lm.make_cache(), capture_layer_ids=layer_ids, skip_logits=True
+    )
+    _, hidden, snapshots, captures = mtp_batch_generator._call_backbone_captured(
+        lm, ids, lm.make_cache(), n_confirmed=1, capture_layer_ids=layer_ids
+    )
+    assert len(captures) == len(prefill.hidden_states) == 2
+    assert len(snapshots) == 2
+    streams = mx.broadcast_to(lm.model.embed_tokens(ids)[:, :, None], (1, 3, 3, 64))
+    for i, layer in enumerate(lm.layers):
+        streams, _ = layer(
+            streams, mask=None if layer.is_linear_attention else "causal"
+        )
+        if i in layer_ids:
+            expected = lm.model.wide_residual_readout.read(streams)
+            j = layer_ids.index(i)
+            assert mx.allclose(prefill.hidden_states[j], expected, atol=1e-5).item()
+            assert mx.allclose(captures[j], expected, atol=1e-5).item()
+    assert mx.allclose(hidden, lm.model.norm(expected), atol=1e-5).item()
+
+
 def test_mtp_verify_matches_serial_across_sparse_cutoff() -> None:
     mx.random.seed(37)
     cfg = _tiny_config(index_topk=8)

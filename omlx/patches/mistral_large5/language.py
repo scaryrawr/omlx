@@ -207,6 +207,8 @@ class MistralLarge5Model(nn.Module):
         cache: list[Any] | None = None,
         inputs_embeds: mx.array | None = None,
         gdn_sink: list[Any] | None = None,
+        capture_layer_ids: list[int] | None = None,
+        captures: list[mx.array] | None = None,
     ) -> mx.array:
         if inputs_embeds is not None:
             h = inputs_embeds
@@ -261,15 +263,18 @@ class MistralLarge5Model(nn.Module):
                     )
                     outputs.append(output)
                 streams = mx.concatenate(outputs, axis=1)
-                continue
-            mask = ssm_mask if layer.is_linear_attention else fa_mask
-            streams, shared_topk = layer(
-                streams,
-                mask=mask,
-                cache=layer_cache,
-                shared_topk_idx=shared_topk,
-                gdn_sink=gdn_sink,
-            )
+            else:
+                mask = ssm_mask if layer.is_linear_attention else fa_mask
+                streams, shared_topk = layer(
+                    streams,
+                    mask=mask,
+                    cache=layer_cache,
+                    shared_topk_idx=shared_topk,
+                    gdn_sink=gdn_sink,
+                )
+            if capture_layer_ids and layer.layer_idx in capture_layer_ids:
+                assert captures is not None
+                captures.append(self.wide_residual_readout.read(streams))
 
         return self.wide_residual_readout.read_normed(streams, self.norm)
 
@@ -278,6 +283,7 @@ class LanguageModel(nn.Module):
     """Mistral Large 5 CausalLM with bundled sequential MTP speculative decoding."""
 
     _omlx_mtp_row_exact_verify = True
+    _omlx_mtp_independent_verify = True
 
     def __init__(self, config: TextConfig) -> None:
         super().__init__()
@@ -471,12 +477,19 @@ class LanguageModel(nn.Module):
         inputs_embeds: mx.array | None = None,
         skip_logits: bool = False,
         return_hidden: bool = False,
+        capture_layer_ids: list[int] | None = None,
         **kwargs: Any,
     ) -> LanguageModelOutput:
         n_confirmed = kwargs.pop("n_confirmed", 0)
         gdn_sink: list[Any] | None = [] if return_hidden else None
+        captures = [] if capture_layer_ids else None
         out = self.model(
-            inputs, cache=cache, inputs_embeds=inputs_embeds, gdn_sink=gdn_sink
+            inputs,
+            cache=cache,
+            inputs_embeds=inputs_embeds,
+            gdn_sink=gdn_sink,
+            capture_layer_ids=capture_layer_ids,
+            captures=captures,
         )
         if (
             not return_hidden
@@ -491,6 +504,12 @@ class LanguageModel(nn.Module):
             except Exception:
                 logger.debug("MTP prompt-priming capture failed", exc_info=True)
         logits = out[:, -1:, :1] if skip_logits else self._project_logits(out)
+        if captures is not None:
+            if return_hidden:
+                captures.append(out)
+            return LanguageModelOutput(
+                logits=logits, hidden_states=captures, gdn_states=gdn_sink
+            )
         if return_hidden:
             return LanguageModelOutput(
                 logits=logits, hidden_states=out, gdn_states=gdn_sink

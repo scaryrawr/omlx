@@ -293,10 +293,8 @@ def load_dflash_drafter(
     checkpoint's context window.
     """
     adaptive = resolve_verify_mode(verify_mode)
-    is_minicpm = (
-        getattr(getattr(target_model, "config", None), "model_type", None)
-        == "minicpmv4_7"
-    )
+    target_type = getattr(getattr(target_model, "config", None), "model_type", None)
+    is_minicpm = target_type == "minicpmv4_7"
     inkling2_target = False
     valid_vocab_size = None
     local = None
@@ -352,6 +350,11 @@ def load_dflash_drafter(
     if config is None:
         config = json.loads((local / "config.json").read_text())
     dflash_cfg = config.get("dflash_config") or {}
+    if (
+        target_type == "mistral_large5"
+        and dflash_cfg.get("tap_mode") != "block_readout"
+    ):
+        raise ValueError("Mistral 5 requires a DFlash draft with block_readout taps")
     cast = match_target_dtype(model, target_model)
     if cast:
         logger.info("DFlash drafter cast to fp16 to match the target: %d arrays", cast)
