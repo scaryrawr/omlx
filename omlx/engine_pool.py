@@ -87,6 +87,7 @@ from .model_discovery import (
     format_size,
     is_realtime_stt_model,
     model_unavailable_reason,
+    read_model_config,
 )
 from .model_settings import (
     ModelSettings,
@@ -2164,6 +2165,7 @@ class EnginePool:
             and (source is None or Path(source).exists())
             and (
                 (model_path / "config.json").exists()
+                or read_model_config(model_path) is not None
                 or (
                     entry.engine_type == "image"
                     and (

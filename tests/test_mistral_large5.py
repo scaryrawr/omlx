@@ -6,6 +6,7 @@ import json
 import tempfile
 from dataclasses import replace
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import mlx.core as mx
 import mlx.nn as nn
@@ -32,6 +33,7 @@ from omlx.cache.vision_feature_cache import VisionFeatureSSDCache
 from omlx.custom_kernels.nax import is_nax_available
 from omlx.engine.base import GenerationOutput
 from omlx.engine.vlm import VLMBatchedEngine, _apply_template_thinking_mode
+from omlx.engine_pool import EnginePool
 from omlx.model_discovery import (
     VLM_MODEL_TYPES,
     VLM_NATIVE_TEXT_MODEL_TYPES,
@@ -1579,6 +1581,16 @@ def test_zero_vision_heads_only_skips_invalid_release(tmp_path) -> None:
     _write_release(tmp_path / "good")
 
     assert list(discover_models(tmp_path)) == ["good"]
+
+
+@pytest.mark.asyncio
+async def test_engine_pool_admits_native_release_without_config_json(tmp_path) -> None:
+    _write_release(tmp_path / "nano")
+    pool = EnginePool()
+    pool.discover_models(str(tmp_path))
+    with patch("omlx.engine_pool.VLMBatchedEngine") as engine:
+        engine.return_value.start = AsyncMock()
+        assert await pool.get_engine("nano") is engine.return_value
 
 
 def test_native_release_from_hf_cache(tmp_path) -> None:
