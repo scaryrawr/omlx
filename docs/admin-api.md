@@ -71,6 +71,8 @@ Send `X-oMLX-Cache: off` on the same endpoints to skip both reading and writing 
 
 Each row in `GET /admin/api/models` has `adapter: null` for a regular model, or an adapter object with `base_model_id` (string), `rank` (integer), `alpha` (number), and `weight_bytes` (integer).
 
+Request the adapter ID to apply its weights. The base model ID always loads the original checkpoint. Model settings no longer accept `lora_adapter`; use `PUT /admin/api/adapters/{adapter_id}/base` to select the checkpoint instead.
+
 The same API serves routed-expert LoRA adapters. The supported PEFT `target_parameters` layouts are described in [LoRA adapters](../README.md#lora-adapters). Loading a routed adapter with MoE expert offload or DFlash returns a model-loading error.
 
 The top-level `adapter_issues` array describes adapter folders that could not become model entries. Each issue has `id`, `kind`, `reason`, and `path` strings, and a `candidates` array of model IDs. The issue kinds are `unsupported`, `malformed`, `base_missing`, `base_ambiguous`, `override_invalid`, and `id_collision`.

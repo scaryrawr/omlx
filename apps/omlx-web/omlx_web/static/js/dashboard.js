@@ -73,7 +73,6 @@
         'vlm_mtp_enabled',
         'vlm_mtp_draft_model',
         'vlm_mtp_draft_block_size',
-        'lora_adapter',
     ]);
     const DIFFUSION_UNSUPPORTED_CT_KWARGS = new Set([
         'enable_thinking',
@@ -448,7 +447,6 @@
             importingMtplx: false,
             loadingGenDefaults: false,
             reasoningParsers: [],
-            loraAdapters: [],
             aneTuning: {
                 tuningId: null,
                 modelId: null,
@@ -2105,41 +2103,6 @@
                 const profile = this.profiles.find(p => p.name === this.activeProfileName);
                 return this.matchingProfileTemplate(profile)?.name || null;
             },
-            async loadLoraAdapters(modelId) {
-                this.loraAdapters = [];
-                try {
-                    const r = await fetch(`/admin/api/models/${encodeURIComponent(modelId)}/lora-adapters`);
-                    if (r.ok) this.loraAdapters = (await r.json()).adapters || [];
-                    else if (r.status === 401) window.location.href = '/admin';
-                } catch (_) { /* network error */ }
-            },
-            loraAdapterOptions() {
-                const current = this.modelSettings.lora_adapter;
-                // A saved path outside the model folders still shows as selected.
-                if (current && !this.loraAdapters.some(a => a.path === current)) {
-                    return [{ id: current, path: current, problem: null }, ...this.loraAdapters];
-                }
-                return this.loraAdapters;
-            },
-            loraAdapterDisabled(a) {
-                return !!a.problem && a.path !== this.modelSettings.lora_adapter;
-            },
-            loraAdapterLabel(a) {
-                if (this.loraAdapterDisabled(a)) {
-                    return [a.id, window.t('modal.model_settings.lora_adapter_unsupported')].join(' · ');
-                }
-                const parts = [a.id];
-                if (a.rank) parts.push('r' + a.rank);
-                if (a.size_formatted) parts.push(a.size_formatted);
-                return parts.join(' · ');
-            },
-            selectedLoraAdapter() {
-                const current = this.modelSettings.lora_adapter;
-                return current ? this.loraAdapters.find(a => a.path === current) || null : null;
-            },
-            loraAdapterProblem() {
-                return this.selectedLoraAdapter()?.problem || '';
-            },
             async loadProfilesForModel(modelId) {
                 const seq = this._applySeq;
                 this.profiles = [];
@@ -2557,7 +2520,6 @@
                     vlm_mtp_enabled: s.vlm_mtp_enabled || false,
                     vlm_mtp_draft_model: s.vlm_mtp_draft_model || '',
                     vlm_mtp_draft_block_size: s.vlm_mtp_draft_block_size ?? null,
-                    lora_adapter: isDiffusion ? '' : (s.lora_adapter || ''),
                     loopcd_enabled: s.loopcd_enabled === true,
                     loopcd_skip_thinking: s.loopcd_skip_thinking === true,
                     ctKwargEntries,
@@ -3291,7 +3253,6 @@
                     await Promise.all([
                         this.loadProfilesForModel(model.id),
                         this.loadTemplates(),
-                        this.loadLoraAdapters(model.id),
                     ]);
                     if (this.reasoningParsers.length === 0) {
                         try {
@@ -3920,7 +3881,6 @@
                         && ms.vlm_mtp_draft_block_size
                         ? parseInt(ms.vlm_mtp_draft_block_size)
                         : null,
-                    lora_adapter: ms.lora_adapter || null,
                     loopcd_enabled: !!ms.loopcd_enabled,
                     loopcd_skip_thinking: !!ms.loopcd_skip_thinking,
                     trust_remote_code: ms.trust_remote_code,
@@ -3994,7 +3954,6 @@
                         vlm_mtp_enabled: false,
                         vlm_mtp_draft_model: null,
                         vlm_mtp_draft_block_size: null,
-                        lora_adapter: null,
                     });
                 }
                 if (this.selectedModel?.embedding_audio_supported) {

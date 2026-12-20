@@ -2179,7 +2179,7 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
                     f"Benchmark: failed to read experimental flags for "
                     f"{request.model_id}: {e}"
                 )
-        lora_adapter = getattr(model_settings, "lora_adapter", None)
+        lora_adapter = getattr(entry, "adapter", None)
 
         # Phase 1: Unload all loaded models
         loaded_ids = engine_pool.get_loaded_model_ids()

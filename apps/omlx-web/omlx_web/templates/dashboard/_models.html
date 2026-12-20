@@ -163,11 +163,7 @@
                                                     <span class="badge bg-neutral-100 text-neutral-500 border-neutral-200 flex-shrink-0 whitespace-nowrap"
                                                           :title="window.t('settings.models.table.gguf_tooltip')">GGUF</span>
                                                 </template>
-                                                <template x-if="managerModelInfo(model.name)?.settings?.lora_adapter">
-                                                    <span class="badge bg-neutral-100 text-neutral-500 border-neutral-200 flex-shrink-0 whitespace-nowrap"
-                                                          :title="managerModelInfo(model.name)?.settings?.lora_adapter">LoRA</span>
-                                                </template>
-                                                <button x-data="{ copied: false }" x-show="model.model_format !== 'lora'"
+                                                <button x-data="{ copied: false }" x-show="model.model_format !== 'lora' || managerModelInfo(model.name)?.adapter"
                                                         @click.stop="copyToClipboard(apiModelName(model.name)); copied = true; setTimeout(() => copied = false, 2000)"
                                                         class="p-1 rounded-md transition-all flex-shrink-0"
                                                         :class="copied ? 'text-green-500' : 'text-neutral-300 hover:text-neutral-600 hover:bg-neutral-100'"
@@ -186,7 +182,6 @@
                                             <!-- Type -->
                                             <div class="hidden sm:flex w-24 justify-center">
                                                 <span class="badge bg-neutral-100 text-neutral-500 border-neutral-200 uppercase tracking-wide"
-                                                      :title="model.model_format === 'lora' ? window.t('models.manager.lora_tooltip') : ''"
                                                       x-text="model.model_format === 'lora' ? 'lora' : (managerModelInfo(model.name)?.model_type || 'llm')"></span>
                                             </div>
                                             <!-- Size -->

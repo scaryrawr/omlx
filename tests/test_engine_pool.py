@@ -88,6 +88,22 @@ def lora_pool(small_mock_model_dir, write_lora_adapter):
     return pool, adapter
 
 
+def test_cached_adapter_uses_repo_id_for_base_override(
+    small_mock_model_dir, write_lora_adapter
+):
+    snapshot = small_mock_model_dir / "models--org--tuned" / "snapshots" / "abc123"
+    write_lora_adapter(snapshot, base_ref="org/missing")
+    settings = ModelSettingsManager(small_mock_model_dir / "settings")
+    settings.set_adapter_base("org--tuned", "model-a")
+    pool = _make_pool()
+    pool._settings_manager = settings
+    pool.discover_models(str(small_mock_model_dir))
+    binding = pool.get_entry("org--tuned").adapter
+    assert binding.source.path == snapshot
+    assert binding.base.model_id == "model-a"
+    assert pool.get_entry("model-a").adapter is None
+
+
 def test_adapter_discovery_adds_a_separate_model(lora_pool, small_mock_model_dir):
     pool, adapter_dir = lora_pool
     base = pool.get_entry("model-a")
@@ -336,7 +352,7 @@ async def test_adapter_reaches_vlm_and_batched_engines_including_fallbacks(
 @pytest.mark.parametrize(
     "settings, reason",
     [
-        (ModelSettings(external_engine="splash"), "Splash"),
+        (ModelSettings(external_engine="transformers"), "external engine"),
         (ModelSettings(prefill_helper_node_id="peer"), "Prefill Accelerator"),
         (ModelSettings(qwen35_ane_prefill_enabled=True), "ANE prefill"),
         (ModelSettings(moe_expert_offload_enabled=True), "MoE expert offload"),
@@ -355,6 +371,7 @@ async def test_adapter_rejects_modes_that_cannot_guarantee_the_delta(
     pool.apply_settings_overrides(manager)
 
     with (
+        patch("omlx.engine_pool.get_global_settings"),
         patch("omlx.engine_pool.find_splash_binary") as launcher,
         patch("omlx.engine_pool.prepare_prefill_helper") as helper,
         patch("omlx.engine_pool.BatchedEngine") as batched,

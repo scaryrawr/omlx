@@ -4,8 +4,6 @@
 import asyncio
 import copy
 import json
-import shutil
-import struct
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -93,78 +91,31 @@ async def _update_settings(
     return result
 
 
-def _write_lora_adapter(path):
-    """An mlx-format adapter; only its config and safetensors header are read."""
-    path.mkdir()
-    (path / "adapter_config.json").write_text(
-        json.dumps({"lora_parameters": {"rank": 1, "scale": 1.0}})
-    )
-    header = {
-        f"model.layers.0.self_attn.q_proj.lora_{name}": {
-            "dtype": "F32",
-            "shape": shape,
-            "data_offsets": offsets,
-        }
-        for name, shape, offsets in (("a", [2, 1], [0, 8]), ("b", [1, 2], [8, 16]))
-    }
-    raw = json.dumps(header).encode()
-    (path / "adapters.safetensors").write_bytes(
-        struct.pack("<Q", len(raw)) + raw + bytes(16)
-    )
-    return path
+def test_base_settings_refuse_a_lora_path():
+    with pytest.raises(pydantic.ValidationError) as rejected:
+        admin_routes.ModelSettingsRequest(lora_adapter="/tmp/adapter")
+    assert rejected.value.errors()[0]["type"] == "extra_forbidden"
 
 
 @pytest.mark.asyncio
-async def test_lora_adapter_is_checked_when_it_changes(tmp_path):
+async def test_lora_compatibility_listing_keeps_base_unmodified(
+    tmp_path, write_lora_adapter
+):
     pool, entry = _failed_pool()
     entry.model_path = str(tmp_path)
     config = {"num_hidden_layers": 1, "hidden_size": 4}
     (tmp_path / "config.json").write_text(json.dumps(config))
-    settings = ModelSettings()
-
-    with pytest.raises(HTTPException) as missing:
-        await _update_settings(
-            pool,
-            settings,
-            admin_routes.ModelSettingsRequest(lora_adapter=str(tmp_path / "none")),
-        )
-    assert missing.value.status_code == 422
-
-    adapter = _write_lora_adapter(tmp_path / "adapter")
-    request = admin_routes.ModelSettingsRequest(lora_adapter=str(adapter))
-    with pytest.raises(HTTPException, match="model width 4") as misfit:
-        await _update_settings(pool, settings, request)
-    assert misfit.value.status_code == 422
-
-    (tmp_path / "config.json").write_text(json.dumps({**config, "hidden_size": 2}))
-    await _update_settings(pool, settings, request)
-    assert settings.lora_adapter == str(adapter)
-    # A new adapter is a new load-time variant.
-    assert entry.load_failed is False
-
-    # Whole-payload saves resend the path; a removed folder must not block them.
-    shutil.rmtree(adapter)
-    request = admin_routes.ModelSettingsRequest(lora_adapter=str(adapter), top_k=20)
-    await _update_settings(pool, settings, request)
-    assert settings.top_k == 20
-
-    with pytest.raises(HTTPException) as conflict:
-        admin_routes._validate_model_settings(
-            entry, {"lora_adapter": str(adapter), "dflash_enabled": True}
-        )
-    assert conflict.value.status_code == 400
-
-    # The picker still lists the saved adapter, with why it cannot load.
-    manager = MagicMock()
-    manager.get_settings.return_value = settings
-    with (
-        patch("omlx.admin.routes._get_engine_pool", return_value=pool),
-        patch("omlx.admin.routes._get_settings_manager", return_value=manager),
-    ):
-        listed = await admin_routes.list_lora_adapters("ling", is_admin=True)
-    assert [(a["path"], a["problem"]) for a in listed["adapters"]] == [
-        (str(adapter), "the adapter folder was not found")
-    ]
+    adapter = write_lora_adapter(tmp_path / "tuned")
+    pool._lora_adapters = {"tuned": str(adapter)}
+    with patch("omlx.admin.routes._get_engine_pool", return_value=pool):
+        result = await admin_routes.list_lora_adapters("ling", is_admin=True)
+        (row,) = result["adapters"]
+        assert row["path"] == str(adapter)
+        assert "model width 4" in row["problem"]
+        (tmp_path / "config.json").write_text(json.dumps({**config, "hidden_size": 8}))
+        result = await admin_routes.list_lora_adapters("ling", is_admin=True)
+        assert result["adapters"][0]["problem"] is None
+    assert entry.adapter is None
 
 
 def test_lora_conflicts_are_refused_on_an_adapter_entry():
@@ -179,7 +130,8 @@ def test_lora_conflicts_are_refused_on_an_adapter_entry():
 @pytest.mark.asyncio
 async def test_rejected_type_override_leaves_the_pool_entry_type():
     pool, entry = _failed_pool()
-    settings = ModelSettings(lora_adapter="/tmp/ling-adapter")
+    entry.adapter = object()
+    settings = ModelSettings()
 
     with pytest.raises(HTTPException, match="LoRA adapter") as rejected:
         await _update_settings(

@@ -8,9 +8,9 @@ vm.createContext(context);
 vm.runInContext(fs.readFileSync(path.join(__dirname, '../omlx_web/static/js/dashboard.js'), 'utf8'), context);
 (async () => {
     const app = context.dashboard();
-    assert.equal(app.loraAdapterLabel({id: 'my-lora', path: '/m/my-lora', problem: 'targets MoE experts', rank: 0, size_formatted: '0 B'}),
-        'my-lora · modal.model_settings.lora_adapter_unsupported');
-    app.modelSettings.lora_adapter = '/m/gone';
-    assert.equal(app.loraAdapterLabel({id: 'gone', path: '/m/gone', problem: 'the adapter folder was not found', rank: 0}),
-        'gone');
+    const modal = fs.readFileSync(path.join(__dirname, '../omlx_web/templates/dashboard/_modal_model_settings.html'), 'utf8');
+    assert.doesNotMatch(modal, /modelSettings\.lora_adapter|ms-adapter/);
+    assert.match(modal, /_adapter_base_picker\.html/);
+    const payload = app.buildModelSettingsPayload({...app.modelSettings, ctKwargEntries: [], lora_adapter: '/m/gone'});
+    assert.equal('lora_adapter' in payload, false);
 })().catch(error => { console.error(error); process.exitCode = 1; });

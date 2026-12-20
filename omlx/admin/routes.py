@@ -413,9 +413,7 @@ def _model_config(entry) -> dict:
     return config if isinstance(config, dict) else {}
 
 
-def _draft_usability_problem(
-    settings: dict[str, Any], touched: set[str], entry=None
-) -> str | None:
+def _draft_usability_problem(settings: dict[str, Any], touched: set[str]) -> str | None:
     """Return why a draft in ``settings`` cannot be used, or None to proceed.
 
     A draft may stay parked while its feature is off (#4217): every settings
@@ -433,17 +431,6 @@ def _draft_usability_problem(
         draft = settings.get(draft_key)
         if settings.get(enabled_key) and draft and _draft_path_is_unusable(draft):
             return f"Draft model has no config.json: {draft}"
-    # The adapter path is its own toggle, so the same rule checks it when named.
-    adapter = settings.get("lora_adapter")
-    if adapter and "lora_adapter" in touched:
-        info = adapter_info(adapter)
-        if info is None:
-            return f"No LoRA adapter (adapter_config.json) at {adapter}"
-        problem = info.problem
-        if problem is None and entry is not None:
-            problem = compatibility_problem(info, _model_config(entry))
-        if problem:
-            return f"LoRA adapter {adapter}: {problem}"
     return None
 
 
@@ -457,9 +444,7 @@ def _profile_draft_problem(mgr, model_id: str, settings: dict, exposed) -> str |
     if exposed:
         base = mgr.get_settings(model_id).to_dict()
         merged = {**base, **filter_profile_fields(settings)}
-    pool = _get_engine_pool()
-    entry = pool.get_entry(model_id) if pool is not None else None
-    return _draft_usability_problem(merged, set(settings), entry)
+    return _draft_usability_problem(merged, set(settings))
 
 
 class ModelSettingsRequest(BaseModel):
@@ -557,7 +542,6 @@ class ModelSettingsRequest(BaseModel):
     vlm_mtp_enabled: bool | None = None
     vlm_mtp_draft_model: str | None = None
     vlm_mtp_draft_block_size: int | None = None
-    lora_adapter: str | None = None
     loopcd_enabled: bool | None = None
     loopcd_skip_thinking: bool | None = None
     reasoning_parser: str | None = None
@@ -623,7 +607,6 @@ class ModelSettingsRequest(BaseModel):
         "specprefill_draft_model",
         "dflash_draft_model",
         "vlm_mtp_draft_model",
-        "lora_adapter",
     )
     @classmethod
     def validate_draft_path(cls, value: str | None) -> str | None:
@@ -1240,7 +1223,6 @@ def _sanitize_diffusion_settings_dict(settings: dict) -> None:
         "dflash_verify_mode",
         "vlm_mtp_draft_model",
         "vlm_mtp_draft_block_size",
-        "lora_adapter",
     )
     for key in unsupported_none_fields:
         settings[key] = None
@@ -3092,9 +3074,6 @@ async def list_lora_adapters(model_id: str, is_admin: bool = Depends(require_adm
         else "LoRA adapters apply only to language and VLM models"
     )
 
-    manager = _get_settings_manager()
-    selected = manager.get_settings(model_id).lora_adapter if manager else None
-
     def _row(adapter_id: str, path: str) -> dict[str, Any] | None:
         info = adapter_info(path)
         if info is None:
@@ -3106,22 +3085,11 @@ async def list_lora_adapters(model_id: str, is_admin: bool = Depends(require_adm
         return row
 
     def _rows() -> list[dict[str, Any]]:
-        rows = [
+        return [
             row
             for adapter_id, path in sorted(_get_engine_pool().lora_adapters().items())
             if (row := _row(adapter_id, path)) is not None
         ]
-        # The saved adapter may live elsewhere or be gone; the picker shows why.
-        if selected and not any(row["path"] == selected for row in rows):
-            row = _row(Path(selected).name, selected) or {
-                "id": Path(selected).name,
-                "path": selected,
-                "rank": 0,
-                "targets": [],
-                "problem": "the adapter folder was not found",
-            }
-            rows.append(row)
-        return rows
 
     return {"adapters": await asyncio.to_thread(_rows)}
 
@@ -3977,13 +3945,6 @@ async def update_model_settings(
         )
     if "loopcd_skip_thinking" in sent:
         current_settings.loopcd_skip_thinking = bool(request.loopcd_skip_thinking)
-    touched = set(sent)
-    if "lora_adapter" in sent:
-        new_adapter = None if is_diffusion_model else request.lora_adapter or None
-        if new_adapter == current_settings.lora_adapter:
-            # Whole-payload saves resend it; only a change is checked (#4217).
-            touched.discard("lora_adapter")
-        current_settings.lora_adapter = new_adapter
 
     # Draft usability is only enforced for a feature that is on: the admin UI
     # re-sends the whole payload, so a draft directory deleted from disk (or a
@@ -3991,7 +3952,7 @@ async def update_model_settings(
     # enable the feature. The parked value is kept verbatim, exactly as #4217
     # settled for DFlash. The profile routes apply the same rule through
     # _draft_usability_problem.
-    draft_problem = _draft_usability_problem(current_settings.to_dict(), touched, entry)
+    draft_problem = _draft_usability_problem(current_settings.to_dict(), sent)
     if draft_problem:
         raise HTTPException(status_code=422, detail=draft_problem)
 
@@ -4280,7 +4241,7 @@ def _validate_model_settings(entry, settings):
         validate_moe_expert_offload,
     )
 
-    if settings.get("lora_adapter") or getattr(entry, "adapter", None) is not None:
+    if getattr(entry, "adapter", None) is not None:
         if getattr(entry, "engine_type", None) not in ("batched", "vlm"):
             raise HTTPException(
                 status_code=400,
@@ -4594,7 +4555,7 @@ async def apply_model_profile(
         if is_diffusion_model:
             _sanitize_diffusion_settings_dict(settings)
         _validate_model_settings(entry, settings)
-        draft_problem = _draft_usability_problem(settings, touched, entry)
+        draft_problem = _draft_usability_problem(settings, touched)
         if draft_problem:
             raise HTTPException(status_code=422, detail=draft_problem)
 
@@ -4854,10 +4815,11 @@ async def _apply_settings_snapshot(
     _note_conflict("vlm_mtp", conflicts, skipped)
     candidate, conflicts = resolve_qwen35_prefill_conflicts(candidate)
     _note_conflict("a8_prefill", conflicts, skipped)
-    candidate, conflicts = resolve_lora_conflicts(candidate)
-    for name in conflicts:
-        feature = name.removesuffix("_enabled").removesuffix("_node_id")
-        _note_conflict(feature, ["lora_adapter"], skipped)
+    if entry.adapter is not None:
+        candidate, conflicts = resolve_lora_conflicts(candidate)
+        for name in conflicts:
+            feature = name.removesuffix("_enabled").removesuffix("_node_id")
+            _note_conflict(feature, ["lora_adapter"], skipped)
     try:
         ModelSettings.from_dict(candidate)
         _validate_model_settings(entry, candidate)
@@ -9437,17 +9399,18 @@ async def delete_hf_model(
             if hf_resolved is not None:
                 # The repo dir owns the snapshot symlinks and their blobs, so
                 # it is removed as one unit.
-                if (
-                    adapter is None
-                    and hf_resolved.model_id == model_name
-                    and (
+                if hf_resolved.model_id != model_name:
+                    continue
+                if is_adapter_dir(hf_resolved.snapshot_path):
+                    matches = matches_folder(hf_resolved.snapshot_path)
+                else:
+                    matches = adapter is None and (
                         _is_hf_cache_mlx_compatible(
                             hf_resolved.snapshot_path, hf_resolved.source_repo_id
                         )
                         or gguf.is_gguf_folder(hf_resolved.snapshot_path)
-                        or (not has_entry and is_adapter_dir(hf_resolved.snapshot_path))
                     )
-                ):
+                if matches:
                     model_path = subdir
                     parent_model_dir = model_dir
                     break
@@ -10126,14 +10089,10 @@ async def start_ane_tuning(
             status_code=400,
             detail=f"Model {tuning_request.model_id} is not a supported language model",
         )
-    manager = _get_settings_manager()
-    if (
-        manager is not None
-        and manager.get_settings(tuning_request.model_id).lora_adapter
-    ):
+    if entry.adapter is not None:
         raise HTTPException(
             status_code=400,
-            detail="ANE prefill cannot run with a LoRA adapter; remove the adapter to tune.",
+            detail="ANE prefill cannot run with a LoRA adapter; tune the base model.",
         )
 
     tuning_request.backend = "k2" if entry.config_model_type == "k2_horizon" else "qwen"

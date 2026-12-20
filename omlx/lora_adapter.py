@@ -1,10 +1,9 @@
 # SPDX-License-Identifier: Apache-2.0
-"""PEFT LoRA adapters served as extra model entries.
+"""PEFT and MLX LoRA adapters served as extra model entries.
 
 An adapter directory is read from its config and its safetensors header only and bound
-to a local base model. The engine applies it with omlx.lora_adapters.apply_adapter,
-the same path as a model's lora_adapter setting. Parsing and resolution are pure and
-never touch MLX arrays.
+to a local base model. The engine applies it with omlx.lora_adapters.apply_adapter.
+Parsing and resolution are pure and never touch MLX arrays.
 
 mlx_vlm.trainer and mlx_lm.tuner are not imported: each costs 1 to 2 s.
 omlx.model_discovery is imported for typing only and never imports this module at
@@ -27,10 +26,12 @@ from typing import TYPE_CHECKING, Any, BinaryIO, Protocol, TypeGuard
 from .exceptions import AdapterError, UnsupportedAdapterError
 
 if TYPE_CHECKING:
-    from .model_discovery import DiscoveredModel
+    from .model_discovery import DiscoveredModel, HfCacheEntry
 
 ADAPTER_CONFIG_NAME = "adapter_config.json"
 ADAPTER_WEIGHTS_NAME = "adapter_model.safetensors"
+MLX_WEIGHTS = "adapters.safetensors"
+MLX_KEY = re.compile(r"^(?P<path>.+)\.lora_(?P<half>[ab])$")
 _PICKLED_WEIGHTS_NAME = "adapter_model.bin"
 
 _MAX_CONFIG_BYTES = 1 << 20
@@ -64,6 +65,11 @@ class LoraConfig:
     alpha: float
     rslora: bool
     target_parameters: tuple[str, ...] = ()
+    mlx_format: bool = False
+
+    @property
+    def weights_name(self) -> str:
+        return MLX_WEIGHTS if self.mlx_format else ADAPTER_WEIGHTS_NAME
 
     @property
     def scale(self) -> float:
@@ -197,7 +203,7 @@ def _unsupported(feature: str, problem: str | None = None) -> UnsupportedAdapter
     return UnsupportedAdapterError(f"{problem} {_MERGE_FIX}", feature=feature)
 
 
-def _alpha_from(value: object) -> float:
+def _positive_float(value: object, field: str) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         alpha = math.nan
     else:
@@ -207,7 +213,7 @@ def _alpha_from(value: object) -> float:
             alpha = math.inf
     if not math.isfinite(alpha) or alpha <= 0:
         raise AdapterError(
-            f"{ADAPTER_CONFIG_NAME} needs lora_alpha to be a positive finite number."
+            f"{ADAPTER_CONFIG_NAME} needs {field} to be a positive finite number."
         )
     return alpha
 
@@ -227,6 +233,21 @@ def parse_adapter_config(raw: bytes) -> LoraConfig:
         raise AdapterError(f"{ADAPTER_CONFIG_NAME} is not valid JSON.") from error
     if not isinstance(document, dict):
         raise AdapterError(f"{ADAPTER_CONFIG_NAME} must hold a JSON object.")
+
+    if "peft_type" not in document and "lora_parameters" in document:
+        if document.get("fine_tune_type", "lora") != "lora":
+            raise _unsupported("fine_tune_type")
+        params = document["lora_parameters"]
+        if not isinstance(params, dict):
+            raise AdapterError("lora_parameters must be an object.")
+        rank = params.get("rank")
+        if not _is_int(rank) or rank <= 0:
+            raise AdapterError("lora_parameters.rank must be a positive integer.")
+        base = document.get("model") or document.get("base_model_name_or_path") or ""
+        if not isinstance(base, str):
+            raise AdapterError("The MLX base model must be a string.")
+        scale = _positive_float(params.get("scale"), "lora_parameters.scale")
+        return LoraConfig(base, rank, scale * rank, False, mlx_format=True)
 
     peft_type = document.get("peft_type")
     if not isinstance(peft_type, str):
@@ -285,7 +306,7 @@ def parse_adapter_config(raw: bytes) -> LoraConfig:
     return LoraConfig(
         base_ref=base_ref,
         rank=rank,
-        alpha=_alpha_from(document.get("lora_alpha")),
+        alpha=_positive_float(document.get("lora_alpha"), "lora_alpha"),
         rslora=bool(document.get("use_rslora")),
         target_parameters=tuple(targets),
     )
@@ -385,17 +406,20 @@ def _modules_from_header(
     header: dict[str, Any], data_start: int, file_size: int, config: LoraConfig
 ) -> tuple[LoraModule, ...]:
     halves: dict[str, dict[str, tuple[int, ...]]] = {}
+    tensor_key = MLX_KEY if config.mlx_format else _TENSOR_KEY
     for name, entry in header.items():
         if name == "__metadata__":
             continue
-        match = _TENSOR_KEY.fullmatch(name)
+        match = tensor_key.fullmatch(name)
         if match is None:
             raise AdapterError(
                 f"Unexpected tensor {_clip(name)}. "
                 "Only LoRA A and B weights are supported."
             )
         shape = _tensor_shape(name, entry, data_start, file_size)
-        halves.setdefault(match["path"], {})[match["half"]] = shape
+        if config.mlx_format:
+            shape = shape[::-1]
+        halves.setdefault(match["path"], {})[match["half"].upper()] = shape
 
     routed = {
         path.removesuffix(".down_proj"): path for path in config.target_parameters
@@ -439,14 +463,14 @@ def _modules_from_header(
             LoraModule(hf_path, in_features=shape_a[1], out_features=shape_b[0])
         )
     if not modules:
-        raise AdapterError(f"{ADAPTER_WEIGHTS_NAME} holds no LoRA weights.")
+        raise AdapterError(f"{config.weights_name} holds no LoRA weights.")
     return tuple(modules)
 
 
 def _parse_adapter(adapter_dir: Path) -> AdapterSource:
     config_bytes = _read_config(adapter_dir / ADAPTER_CONFIG_NAME)
     config = parse_adapter_config(config_bytes)
-    weights_path = adapter_dir / ADAPTER_WEIGHTS_NAME
+    weights_path = adapter_dir / config.weights_name
     header, data_start, weight_bytes = _read_weights_header(weights_path)
     modules = _modules_from_header(header, data_start, weight_bytes, config)
     return AdapterSource(
@@ -595,7 +619,9 @@ def resolve_adapters(
                 source,
                 IssueKind.BASE_MISSING,
                 f"No local model matches the base {source.config.base_ref!r}. "
-                f"Download it, or pin a local base with {pin}.",
+                f"Download it, or pin a local base with {pin}."
+                if source.config.base_ref
+                else f"The adapter does not specify a base. Pin a local base with {pin}.",
             )
         else:
             names = tuple(match.model_id for match in matches)
@@ -631,7 +657,7 @@ def derive_entry(base: DiscoveredModel, binding: AdapterBinding) -> DiscoveredMo
 
 
 def discover_adapters(
-    adapter_dirs: Iterable[Path],
+    adapter_dirs: Iterable[Path | HfCacheEntry],
     discovered: Mapping[str, DiscoveredModel],
     base_overrides: Mapping[str, str],
 ) -> AdapterDiscovery:
@@ -642,16 +668,21 @@ def discover_adapters(
     """
     sources: list[AdapterSource | AdapterIssue] = []
     parse_issues: list[AdapterIssue] = []
-    for adapter_dir in adapter_dirs:
+    for folder in adapter_dirs:
+        if isinstance(folder, Path):
+            adapter_dir, public_id = folder, folder.name
+        else:
+            adapter_dir, public_id = folder.snapshot_path, folder.model_id
         try:
-            sources.append(parse_adapter(adapter_dir))
+            source = parse_adapter(adapter_dir)
+            sources.append(dataclasses.replace(source, public_id=public_id))
         except AdapterError as error:
             kind = (
                 IssueKind.UNSUPPORTED
                 if isinstance(error, UnsupportedAdapterError)
                 else IssueKind.MALFORMED
             )
-            issue = AdapterIssue(adapter_dir.name, adapter_dir, kind, error.message)
+            issue = AdapterIssue(public_id, adapter_dir, kind, error.message)
             parse_issues.append(issue)
             sources.append(issue)
 

@@ -77,11 +77,11 @@ from .exceptions import (
     describe_ceiling_binding,
     is_metal_out_of_memory,
 )
-from .lora_adapters import adapter_info
 from .model_discovery import (
     IMAGE_MANIFEST_NAME,
     VLM_NATIVE_TEXT_MODEL_TYPES,
     EngineType,
+    HfCacheEntry,
     ModelType,
     detect_model_type,
     format_size,
@@ -793,9 +793,6 @@ class EnginePool:
             and entry.config_model_type == "ernie5_5_moe"
         ):
             extra += ernie5_5_draft_head_bytes(entry.model_path)
-        lora_path = getattr(runtime_settings, "lora_adapter", None)
-        if lora_path and (info := adapter_info(lora_path)) is not None:
-            extra += info.resident_bytes
         return base + extra
 
     def _dflash_drafter_estimated_bytes(
@@ -1572,8 +1569,6 @@ class EnginePool:
             add("vlm_mtp_draft_model", data.get("vlm_mtp_draft_model"))
             add("vlm_mtp_draft_block_size", data.get("vlm_mtp_draft_block_size"))
 
-        add("lora_adapter", data.get("lora_adapter") or None)
-
         loopcd_active = bool(data.get("loopcd_enabled", False))
         add("loopcd_enabled", loopcd_active)
         if loopcd_active:
@@ -1697,7 +1692,7 @@ class EnginePool:
 
         gguf_root = _gguf_model_root()
         adapter_paths: dict[str, str] = {}
-        adapter_dirs: list[Path] = []
+        adapter_dirs: list[Path | HfCacheEntry] = []
         discovered = discover_models_from_dirs(
             self._model_dirs, gguf_root, adapter_paths, adapter_dirs=adapter_dirs
         )
@@ -2447,15 +2442,27 @@ class EnginePool:
         entry = self._entries.get(model_id)
         if entry is None:
             return None, f"Model '{model_id}' not found"
-        if entry.adapter is not None:
-            return None, f"Splash cannot apply LoRA adapter '{model_id}'"
         if (engine_type or entry.engine_type) not in ("batched", "vlm"):
             return None, "Splash serves language models only"
-        return resolve_splash_target(
+        if entry.adapter is not None and entry.adapter.source.config.mlx_format:
+            return None, "Splash requires a PEFT LoRA adapter"
+        target, reason = resolve_splash_target(
             entry.model_path,
             get_global_settings().integrations.splash_path,
             self._splash_draft_candidates(model_settings),
         )
+        if target is not None and entry.adapter is not None:
+            if not target.binary.accepts_lora:
+                return None, (
+                    f"The LoRA adapter of {model_id} needs Splash 1.8.1 or "
+                    f"later (installed: {target.binary.version})"
+                )
+            if is_oqh_checkpoint(entry.model_path):
+                return (
+                    None,
+                    f"Splash does not support LoRA adapters on oQh weights ({model_id})",
+                )
+        return target, reason
 
     def splash_draft_to_download(
         self, model_id: str, model_settings: object | None
@@ -2580,11 +2587,6 @@ class EnginePool:
             if callable(get_settings):
                 settings = get_settings(model_id)
         if self.external_engine_id(model_id, settings):
-            entry = self._entries.get(model_id)
-            if entry is not None and entry.adapter is not None:
-                raise ModelLoadingError(
-                    model_id, f"Splash cannot apply LoRA adapter '{model_id}'"
-                )
             await asyncio.to_thread(
                 find_splash_binary, get_global_settings().integrations.splash_path
             )
@@ -2681,17 +2683,6 @@ class EnginePool:
             target.binary.version,
             target.binary.path,
         )
-        lora_adapter = getattr(model_settings, "lora_adapter", None)
-        if lora_adapter and not target.binary.accepts_lora:
-            raise ValueError(
-                f"The LoRA adapter of {entry.model_id} needs Splash 1.8.1 or "
-                f"later (installed: {target.binary.version})"
-            )
-        if lora_adapter and is_oqh_checkpoint(entry.model_path):
-            raise ValueError(
-                f"Splash does not support LoRA adapters on oQh weights "
-                f"({entry.model_id})"
-            )
         settings = get_global_settings()
         integrations = settings.integrations
         cfg = self._scheduler_config
@@ -2764,7 +2755,7 @@ class EnginePool:
                     (integrations.splash_sparse_kv_memory_gb or 0) * 1024**3
                 ),
                 strict_thinking=integrations.splash_strict_thinking,
-                lora_adapter=lora_adapter,
+                lora_adapter=str(entry.adapter.source.path) if entry.adapter else None,
             ),
         )
 
@@ -4684,13 +4675,6 @@ class EnginePool:
                 validate_ane_prefill(model_settings.to_dict(), entry.config_model_type)
 
             deployment = self._distributed_deployment_for_entry(entry)
-            if getattr(model_settings, "lora_adapter", None) and (
-                deployment is not None or effective_type not in ("batched", "vlm")
-            ):
-                raise ValueError(
-                    "A LoRA adapter applies only to a language or vision-language "
-                    f"model served on this Mac; remove it from {model_id}'s settings"
-                )
             base_resident_size = self._entry_resident_size(entry)
             if (
                 deployment is None

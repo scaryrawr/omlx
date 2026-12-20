@@ -2759,7 +2759,7 @@ def discover_models(
     gguf_root: Path | None = None,
     adapters: dict[str, str] | None = None,
     *,
-    adapter_dirs: list[Path] | None = None,
+    adapter_dirs: list[Path | HfCacheEntry] | None = None,
 ) -> dict[str, DiscoveredModel]:
     """
     Scan model directory with two-level discovery.
@@ -2789,7 +2789,7 @@ def discover_models(
     Args:
         model_dir: Path to directory containing model subdirectories
         gguf_root: Where GGUF model folders are generated; None skips GGUFs
-        adapters: Maps adapter IDs to paths for per-model settings
+        adapters: Maps adapter IDs to paths for the compatibility listing
         adapter_dirs: Collects local adapter directories for standalone entries
 
     Returns:
@@ -2829,6 +2829,8 @@ def discover_models(
                     _register_adapter(
                         adapters, hf_resolved.snapshot_path, hf_resolved.model_id
                     )
+                    if adapter_dirs is not None:
+                        adapter_dirs.append(hf_resolved)
                 elif _register_gguf_folder(
                     models,
                     hf_resolved.snapshot_path,
@@ -2895,7 +2897,7 @@ def discover_models_from_dirs(
     gguf_root: Path | None = None,
     adapters: dict[str, str] | None = None,
     *,
-    adapter_dirs: list[Path] | None = None,
+    adapter_dirs: list[Path | HfCacheEntry] | None = None,
 ) -> dict[str, DiscoveredModel]:
     """
     Scan multiple model directories and merge results.
@@ -2906,7 +2908,7 @@ def discover_models_from_dirs(
     Args:
         model_dirs: List of paths to directories containing model subdirectories
         gguf_root: Where GGUF model folders are generated; None skips GGUFs
-        adapters: Maps adapter IDs to paths for per-model settings
+        adapters: Maps adapter IDs to paths for the compatibility listing
         adapter_dirs: Collects local adapter directories for standalone entries
 
     Returns:

@@ -59,6 +59,7 @@ from omlx.engine.splash import (
 )
 from omlx.engine_pool import EngineEntry, EnginePool
 from omlx.exceptions import InvalidRequestError, ModelLoadingError
+from omlx.lora_adapter import AdapterBinding, BaseRef, parse_adapter
 from omlx.model_discovery import discover_models
 from omlx.model_settings import ModelSettings
 from omlx.prefill_progress import get_prefill_tracker
@@ -2092,25 +2093,36 @@ class TestEnginePool:
         command = engine._serve_command(9000)
         assert command[command.index("--kv-format") + 1] == "int8"
 
-    def test_lora_adapter_reaches_splash(self, tmp_path, launchers, global_settings):
+    def test_lora_adapter_reaches_splash(
+        self, tmp_path, launchers, global_settings, write_lora_adapter
+    ):
         launchers("splash", version="1.8.1")
         pool, entry = _pool(tmp_path)
-        settings = ModelSettings(external_engine="splash", lora_adapter="/a")
+        settings = ModelSettings(external_engine="splash")
+        source = parse_adapter(write_lora_adapter(tmp_path / "a"))
+        entry.adapter = AdapterBinding(
+            source, BaseRef(entry.model_id, Path(entry.model_path))
+        )
 
         engine = pool._external_engine_for(entry, settings, "vlm")
 
         command = engine._serve_command(9000)
-        assert command[command.index("--lora") + 1] == "/a"
+        assert command[command.index("--lora") + 1] == str(source.path)
 
-    def test_lora_adapter_needs_a_splash_that_applies_it(
-        self, tmp_path, launchers, global_settings
+    async def test_lora_adapter_needs_a_splash_that_applies_it(
+        self, tmp_path, launchers, global_settings, write_lora_adapter
     ):
         launchers("splash", version="1.8.0")
         pool, entry = _pool(tmp_path)
-        settings = ModelSettings(external_engine="splash", lora_adapter="/a")
+        settings = ModelSettings(external_engine="splash")
+        source = parse_adapter(write_lora_adapter(tmp_path / "a"))
+        entry.adapter = AdapterBinding(
+            source, BaseRef(entry.model_id, Path(entry.model_path))
+        )
 
-        with pytest.raises(ValueError, match="Splash 1.8.1 or later"):
-            pool._external_engine_for(entry, settings, "vlm")
+        with pytest.raises(ModelLoadingError, match="Splash 1.8.1 or later"):
+            await pool.get_engine(entry.model_id, runtime_settings=settings)
+        assert entry.engine is None
 
     def test_options_follow_omlx_settings(self, tmp_path, launchers, global_settings):
         launchers("splash")

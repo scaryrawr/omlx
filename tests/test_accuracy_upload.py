@@ -110,6 +110,7 @@ class TestBuildUploadContext:
 
         entry = MagicMock()
         entry.model_path = "/models/Qwen3-4bit"
+        entry.adapter = object()
         pool = MagicMock()
         pool.get_entry.return_value = entry
         pool._settings_manager = None
@@ -133,6 +134,7 @@ class TestBuildUploadContext:
             ctx = build_upload_context(request, pool)
 
         assert ctx["chip_name"] == "M4"
+        assert ctx["lora_adapter"] is True
         assert ctx["chip_variant"] == "Max"
         assert ctx["memory_gb"] == 128
         assert ctx["quantization"] == "4bit"
@@ -175,6 +177,7 @@ class TestBuildUploadContext:
             ctx = build_upload_context(request, pool)
 
         assert ctx["model_repo"] == "mlx-community/Qwen3-4bit"
+        assert ctx["lora_adapter"] is False
         assert ctx["model_name"] == "Qwen3-4bit"
 
 

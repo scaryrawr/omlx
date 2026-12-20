@@ -2658,12 +2658,8 @@ class VLMBatchedEngine(BaseEngine):
 
         # After the fp16 recast so the adapter takes the activation dtype, and
         # before the fusions and packers that replace the projections.
-        lora_path = (
-            self._lora.source.path
-            if self._lora is not None
-            else getattr(self._model_settings, "lora_adapter", None)
-        )
-        if lora_path:
+        if self._lora is not None:
+            lora_path = self._lora.source.path
             wrapped = await loop.run_in_executor(
                 get_mlx_executor(), apply_adapter, self._vlm_model, lora_path
             )

@@ -191,7 +191,6 @@ enum ProfileSettingsKey {
     static let vlmMtpEnabled = "vlm_mtp_enabled"
     static let vlmMtpDraftModel = "vlm_mtp_draft_model"
     static let vlmMtpDraftBlockSize = "vlm_mtp_draft_block_size"
-    static let loraAdapter = "lora_adapter"
     static let loopcdEnabled = "loopcd_enabled"
     static let loopcdSkipThinking = "loopcd_skip_thinking"
 }

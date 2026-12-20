@@ -32,7 +32,7 @@ from mlx.utils import tree_flatten, tree_unflatten
 from mlx_lm.models import switch_layers as lm_switch_layers
 from mlx_vlm.models import switch_layers as vlm_switch_layers
 
-from .lora_adapter import ROUTED_DOWN
+from .lora_adapter import MLX_KEY, MLX_WEIGHTS, ROUTED_DOWN
 from .model_settings import is_qwen4_exp_model_type
 from .oqh import runtime as oqh_runtime
 from .oqh.modules import OQH_SWITCH
@@ -41,12 +41,10 @@ from .patches.inkling2.model import Inkling2Attention
 
 CONFIG_FILE = "adapter_config.json"
 PEFT_WEIGHTS = "adapter_model.safetensors"
-MLX_WEIGHTS = "adapters.safetensors"
 
 _PEFT_KEY = re.compile(
     r"^(?:base_model\.model\.)?(.+)\.lora_([AB])(?:\.default)?\.weight$"
 )
-_MLX_KEY = re.compile(r"^(.+)\.lora_([ab])$")
 _LAYER = re.compile(r"(?:^|\.)layers\.(\d+)\.(.+)$")
 _LM_HEAD = re.compile(r"^(?:language_model\.)?lm_head$")
 # Containers whose "layers.N" is not the language-model decoder stack.
@@ -281,7 +279,7 @@ def _header_shapes(path: Path) -> dict[str, list[int]]:
 
 def _split_key(spec: _Spec, key: str) -> tuple[str, str] | None:
     """Return (module path, "a" | "b"), or None for a tensor that is not A or B."""
-    match = (_PEFT_KEY if spec.format == "peft" else _MLX_KEY).match(key)
+    match = (_PEFT_KEY if spec.format == "peft" else MLX_KEY).match(key)
     if match is None:
         return None
     return match.group(1), match.group(2).lower()

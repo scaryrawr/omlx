@@ -461,6 +461,21 @@ async def test_delete_adapter_keeps_base_and_releases_state(admin, adapter):
     assert pool.discoveries == [([str(roots[0])], ["z-base"])]
 
 
+async def test_delete_cached_adapter_keeps_base(admin, tmp_path, write_lora_adapter):
+    pool, _, _ = admin
+    base = write_base(tmp_path / "base")
+    repo = tmp_path / "models--org--tuned"
+    source = parse_adapter(write_lora_adapter(repo / "snapshots" / "abc123"))
+    pool._entries["org--tuned"] = Entry(
+        "org--tuned", str(base), AdapterBinding(source, BaseRef("base", base))
+    )
+
+    await routes.delete_hf_model("org--tuned", is_admin=True)
+
+    assert not repo.exists()
+    assert (base / "model.safetensors").read_bytes() == b"base weights"
+
+
 @pytest.mark.parametrize("delete_adapter", [False, True])
 async def test_delete_same_basename_matches_registered_kind(
     admin, adapter, tmp_path, write_lora_adapter, delete_adapter

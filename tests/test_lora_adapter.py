@@ -324,6 +324,32 @@ class TestAdapterExceptions:
 
 
 class TestParseAdapter:
+    def test_mlx_adapter_with_explicit_base(self, tmp_path):
+        adapter = tmp_path / "tuned"
+        adapter.mkdir()
+        (adapter / CONFIG).write_text(
+            json.dumps({"lora_parameters": {"rank": 3, "scale": 0.5}})
+        )
+        mx.save_safetensors(
+            str(adapter / "adapters.safetensors"),
+            {
+                "model.layers.0.self_attn.o_proj.lora_a": mx.ones((8, 3)),
+                "model.layers.0.self_attn.o_proj.lora_b": mx.ones((3, 6)),
+            },
+        )
+        bases = {"base": discovered("base")}
+        assert (
+            discover_adapters([adapter], bases, {}).issues[0].kind
+            == IssueKind.BASE_MISSING
+        )
+        result = discover_adapters([adapter], bases, {"tuned": "base"})
+        binding = result.entries["tuned"].adapter
+        assert binding.base.model_id == "base"
+        assert binding.source.config.scale == 0.5
+        assert binding.source.modules == (
+            LoraModule("model.layers.0.self_attn.o_proj", 8, 6),
+        )
+
     def test_reads_identity_config_and_modules(self, write_lora_adapter, tmp_path):
         adapter = write_lora_adapter(
             tmp_path / "LFM3-1.7B-pi",

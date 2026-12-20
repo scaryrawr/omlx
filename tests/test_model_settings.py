@@ -1030,14 +1030,9 @@ def test_prefill_conflict_resolution_leaves_clean_dicts_alone():
         assert resolved is data
 
 
-def test_lora_adapter_conflicts_raise_and_profile_merges_drop_them(tmp_path):
-    """Paths that skip the wrapped projections cannot run with an adapter; a
-    profile merged over such a base keeps the adapter and drops the others."""
-    with pytest.raises(ValueError, match="DFlash"):
-        ModelSettings(lora_adapter="/a", dflash_enabled=True)
+def test_adapter_recipe_drops_conflicting_accelerators():
     resolved, names = resolve_lora_conflicts(
         {
-            "lora_adapter": "/a",
             "dflash_enabled": True,
             "prefill_helper_node_id": "m5",
             "max_tokens": 4,
@@ -1046,9 +1041,10 @@ def test_lora_adapter_conflicts_raise_and_profile_merges_drop_them(tmp_path):
     assert names == ["dflash_enabled", "prefill_helper_node_id"]
     settings = ModelSettings.from_dict(resolved)
     assert (settings.dflash_enabled, settings.prefill_helper_node_id) == (False, None)
-    assert (settings.lora_adapter, settings.max_tokens) == ("/a", 4)
+    assert settings.max_tokens == 4
 
-    # A hand-edited file keeps the model's other settings.
+
+def test_legacy_lora_path_leaves_base_settings_intact(tmp_path):
     (tmp_path / "model_settings.json").write_text(
         json.dumps(
             {
@@ -1058,15 +1054,16 @@ def test_lora_adapter_conflicts_raise_and_profile_merges_drop_them(tmp_path):
         )
     )
     loaded = ModelSettingsManager(tmp_path).get_settings("m")
-    assert (loaded.lora_adapter, loaded.dflash_enabled) == ("/a", False)
+    assert "lora_adapter" not in loaded.to_dict()
+    assert loaded.dflash_enabled is True
 
 
 def test_lora_adapter_runs_on_splash_but_not_on_other_external_engines():
-    splash = {"lora_adapter": "/a", "external_engine": "splash"}
+    splash = {"external_engine": "splash"}
     assert lora_adapter_conflict(splash) is None
     assert resolve_lora_conflicts(splash) == (splash, [])
 
-    other = {"lora_adapter": "/a", "external_engine": "transformers"}
+    other = {"external_engine": "transformers"}
     assert lora_adapter_conflict(other) == "an external engine"
     resolved, names = resolve_lora_conflicts(other)
     assert (resolved["external_engine"], names) == (None, ["external_engine"])
