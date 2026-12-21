@@ -13,6 +13,8 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import mlx.core as mx
+import mlx.nn as nn
+import numpy as np
 import pytest
 
 import omlx.engine_pool as engine_pool_module
@@ -34,12 +36,14 @@ from omlx.exceptions import (
     RequestAbortedError,
     is_metal_out_of_memory,
 )
+from omlx.lora_adapters import apply_adapter
 from omlx.model_discovery import discover_models
 from omlx.model_settings import ModelSettings, ModelSettingsManager
 from omlx.patches.mlx_vlm_qwen4_exp_compat.residency import (
     Qwen4ExpResidencyEstimate,
 )
 from omlx.scheduler import PrefillEvictionRequest, SchedulerConfig
+from omlx.weight_storage import change_storage
 from tests.test_cluster_engine_pool import _deployment
 
 
@@ -144,6 +148,60 @@ def test_adapter_base_candidates_exclude_cluster_only_entries(
     assert sorted(
         candidate.model_id for candidate in pool.adapter_base_candidates()
     ) == ["model-a", "model-b"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "first,second,packed", [("model-a", "pi", False), ("pi", "model-a", True)]
+)
+async def test_adapter_shares_base_storage_through_unload(
+    lora_pool, small_mock_model_dir, first, second, packed, monkeypatch
+):
+    pool, _ = lora_pool
+    folder = small_mock_model_dir / "model-a"
+    path = folder / "model.safetensors"
+    mx.save_safetensors(str(path), {"weight": mx.ones((16, 8))})
+    if packed:
+        change_storage(folder, "compress")
+    pool.discover_models(str(small_mock_model_dir))
+    total = sum(pool.get_entry(name).estimated_size for name in (first, second))
+    pool._get_final_ceiling = lambda: total - 1
+    monkeypatch.setattr(engine_pool_module, "_settled_phys_footprint", lambda: 0)
+    monkeypatch.setattr(mx, "get_active_memory", lambda: 0)
+
+    def load():
+        model = nn.Module()
+        layer = nn.Module()
+        layer.mlp = nn.Module()
+        layer.mlp.gate_proj = nn.Linear(8, 16, bias=False)
+        layer.mlp.gate_proj.load_weights(str(path))
+        model.layers = [layer]
+        return model
+
+    async def start(engine):
+        engine._model = engine._base_weights.run(load)
+        engine._tokenizer = MagicMock()
+        if engine._lora is not None:
+            apply_adapter(engine._model, engine._lora.source.path)
+
+    monkeypatch.setattr(BatchedEngine, "start", start)
+    await pool.get_engine(first)
+    await pool.get_engine(second)
+    plain = pool.get_entry("model-a").engine._model.layers[0].mlp.gate_proj
+    tuned = pool.get_entry("pi").engine._model.layers[0].mlp.gate_proj
+    assert np.shares_memory(np.asarray(plain.weight), np.asarray(tuned.base.weight))
+    x = mx.ones((1, 8))
+    assert plain(x).tolist() == [[8.0] * 16]
+    assert not mx.array_equal(plain(x), tuned(x)).item()
+    assert pool.current_model_memory == total - plain.weight.nbytes
+    expected = (tuned if second == "pi" else plain)(x).tolist()
+    del plain, tuned
+    await pool._unload_engine(first)
+    assert pool.current_model_memory == pool.get_entry(second).estimated_size
+    remaining = await pool.get_engine(second)
+    assert remaining._model.layers[0].mlp.gate_proj(x).tolist() == expected
+    await pool._unload_engine(second)
+    assert pool.current_model_memory == 0
 
 
 @pytest.mark.asyncio
@@ -5352,6 +5410,28 @@ class TestMemorySettleBarrier:
 
         # After barrier, it should be decremented
         assert pool._current_model_memory == original_memory - est_size
+
+    @pytest.mark.asyncio
+    async def test_shared_base_unload_settles_on_private_bytes(
+        self, pool_with_loaded_model, caplog
+    ):
+        pool = pool_with_loaded_model
+        gb = 1024**3
+        pool.get_entry("model-a").estimated_size = 60 * gb
+        pool._current_model_memory = 63 * gb
+        with (
+            patch.object(pool, "_shared_weight_bytes", return_value=57 * gb),
+            patch("omlx.engine_pool.mx.get_active_memory", return_value=57 * gb),
+            patch("asyncio.sleep", new_callable=AsyncMock),
+            caplog.at_level(logging.INFO, logger="omlx.engine_pool"),
+        ):
+            await pool._unload_engine("model-a")
+        assert pool.current_model_memory == 60 * gb
+        assert any(
+            message.startswith("Unloaded model: model-a,")
+            and message.endswith("(settled)")
+            for message in caplog.messages
+        )
 
     @pytest.mark.asyncio
     async def test_settle_large_model_proportional_tolerance(

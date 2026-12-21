@@ -27,6 +27,7 @@ from ..model_settings import (
     validate_ane_prefill,
 )
 from ..oqh.format import is_oqh_checkpoint
+from ..patches.compressed_weights import BaseWeights
 from ..patches.mlx_lm_mtp import drafter_target
 from ..reasoning_effort import apply_chat_template_with_reasoning_effort_fallback
 from ..specprefill.draft import attach_specprefill_draft
@@ -106,6 +107,7 @@ class BatchedEngine(BaseEngine):
         prefill_eviction_callback: Any | None = None,
         *,
         lora: "AdapterBinding | None" = None,
+        base_weights: BaseWeights | None = None,
     ):
         """
         Initialize the batched engine.
@@ -126,6 +128,7 @@ class BatchedEngine(BaseEngine):
         self._model_settings = model_settings
         self._prefill_eviction_callback = prefill_eviction_callback
         self._lora = lora
+        self._base_weights = base_weights
 
         self._model = None
         self._tokenizer = None
@@ -386,9 +389,10 @@ class BatchedEngine(BaseEngine):
             )
 
         loop = asyncio.get_running_loop()
-        model, tokenizer = await loop.run_in_executor(
-            get_mlx_executor(), _load_model_sync
-        )
+        loader = _load_model_sync
+        if self._base_weights is not None:
+            loader = functools.partial(self._base_weights.run, loader)
+        model, tokenizer = await loop.run_in_executor(get_mlx_executor(), loader)
         self._model, self._tokenizer = model, tokenizer
         # The scheduler repairs only its deep copy, and API tool parsing reads
         # this tokenizer. Repair it here only for MiMo-format templates (#4933).

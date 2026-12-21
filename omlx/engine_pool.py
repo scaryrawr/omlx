@@ -108,7 +108,7 @@ from .model_settings import (
     validate_ane_prefill,
 )
 from .oqh.format import is_oqh_checkpoint
-from .patches.compressed_weights import install_compressed_weights
+from .patches.compressed_weights import BaseWeights, install_compressed_weights
 from .patches.ernie5_5.loading import draft_head_bytes as ernie5_5_draft_head_bytes
 from .patches.inkling2 import INKLING2_MODEL_TYPES
 from .patches.inkling2.dspark import (
@@ -454,6 +454,7 @@ class EngineEntry:
     load_failure_message: str | None = None
     load_failure_at: float | None = None
     adapter: AdapterBinding | None = None
+    base_weights: BaseWeights | None = None
 
 
 class EnginePool:
@@ -631,6 +632,49 @@ class EnginePool:
         if registry is None or entry.engine_type not in _CLUSTER_ENGINE_TYPES:
             return None
         return registry.get_for_model(entry.model_path)
+
+    def _weight_peers(self, entry: EngineEntry):
+        for other in self._entries.values():
+            if (
+                other is not entry
+                and other.model_path == entry.model_path
+                and other.base_weights is not None
+                and other.engine is not None
+            ):
+                yield other
+
+    def _shared_weight_bytes(self, entry: EngineEntry) -> int:
+        if entry.base_weights is None:
+            return 0
+        buffers = entry.base_weights.buffers()
+        others = set()
+        for peer in self._weight_peers(entry):
+            others.update(peer.base_weights.buffers())
+        return sum(buffers[key] for key in buffers.keys() & others)
+
+    def _weight_variant(self, entry, settings, force_lm):
+        if (
+            entry.engine_type not in ("batched", "vlm")
+            or self._distributed_deployment_for_entry(entry) is not None
+            or entry.model_format == "gguf"
+            or getattr(settings, "external_engine", None)
+            or getattr(settings, "moe_expert_offload_enabled", False)
+        ):
+            return None
+        if entry.adapter is None and not any(
+            other.adapter is not None and other.model_path == entry.model_path
+            for other in self._entries.values()
+        ):
+            return None
+        signature = self._engine_runtime_signature(entry.model_id, settings)
+        return (
+            "batched" if force_lm else entry.engine_type,
+            tuple(
+                item
+                for item in signature or ()
+                if item[0] not in ("mtp_adaptive_max_depth", "mtp_fixed_depth")
+            ),
+        )
 
     def _entry_resident_size(self, entry: EngineEntry) -> int:
         """Return this process's planned weights, not the full cluster model."""
@@ -3367,7 +3411,7 @@ class EnginePool:
             # in-process footprint, so report why Splash cannot serve first.
             self._selected_external_target(entry, load_settings, entry.engine_type)
             self._uses_transformers(entry, load_settings, entry.engine_type)
-            admission_size = self._entry_runtime_resident_size(
+            full_size = self._entry_runtime_resident_size(
                 entry,
                 load_settings,
                 base_size=admission_size,
@@ -3384,11 +3428,20 @@ class EnginePool:
                 ceiling = self._fallback_admission_ceiling()
                 best_effort = ceiling > 0
             if ceiling > 0:
+                variant = self._weight_variant(entry, load_settings, force_lm)
                 soft_target = self._admission_soft_target()
                 evict_target = min(soft_target, ceiling) if soft_target > 0 else ceiling
                 evicted_any = unloaded_for_admission
                 ceiling_rechecks = 0
                 while True:
+                    reusable = {}
+                    for peer in self._weight_peers(entry):
+                        if (
+                            peer.base_weights.variant == variant
+                            and peer.model_id not in self._unloading_models
+                        ):
+                            reusable.update(peer.base_weights.buffers(current=True))
+                    admission_size = max(0, full_size - sum(reusable.values()))
                     # Consult the tracked accumulator alongside live memory:
                     # after a model settles or idles, mx.get_active_memory() and
                     # the process footprint can read well below the model's true
@@ -4328,6 +4381,9 @@ class EnginePool:
             if entry.runtime_settle_size is not None
             else resident_size
         )
+        shared = self._shared_weight_bytes(entry)
+        entry.base_weights = None
+        resident_size = max(0, resident_size - shared)
         if entry.config_model_type == "deepseek_v41" and isinstance(
             entry.engine, VLMBatchedEngine
         ):
@@ -4433,7 +4489,7 @@ class EnginePool:
         # cannot be reclaimed through the MLX allocator. Check the weights;
         # release the full admission charge only after this barrier.
         settle_tolerance = max(2 * 1024**3, int(settle_size * 0.05))
-        min_expected_freed = max(0, settle_size - settle_tolerance)
+        min_expected_freed = max(0, settle_size - settle_tolerance - shared)
         settled = False
         settle_indeterminate = False
         settle_stalled = False
@@ -4765,6 +4821,13 @@ class EnginePool:
                 validate_ane_prefill(model_settings.to_dict(), entry.config_model_type)
 
             deployment = self._distributed_deployment_for_entry(entry)
+            variant = self._weight_variant(entry, model_settings, force_lm)
+            if variant is not None:
+                entry.base_weights = BaseWeights(
+                    Path(entry.model_path),
+                    variant,
+                    [p.base_weights for p in self._weight_peers(entry)],
+                )
             base_resident_size = self._entry_resident_size(entry)
             if (
                 deployment is None
@@ -4939,6 +5002,7 @@ class EnginePool:
                         model_settings=model_settings,
                         prefill_eviction_callback=prefill_eviction_callback,
                         lora=entry.adapter,
+                        base_weights=entry.base_weights,
                     )
                 elif entry.engine_type == "audio_stt":
                     engine = STTEngine(model_name=entry.model_path)
@@ -4981,6 +5045,7 @@ class EnginePool:
                         model_settings=model_settings,
                         prefill_eviction_callback=prefill_eviction_callback,
                         lora=entry.adapter,
+                        base_weights=entry.base_weights,
                     )
 
             if isinstance(engine, ExternalEngine):
@@ -5032,6 +5097,7 @@ class EnginePool:
                         model_settings=model_settings,
                         prefill_eviction_callback=prefill_eviction_callback,
                         lora=entry.adapter,
+                        base_weights=entry.base_weights,
                     )
                     try:
                         await self._start_engine(engine)
@@ -5067,6 +5133,7 @@ class EnginePool:
                         model_settings=model_settings,
                         prefill_eviction_callback=prefill_eviction_callback,
                         lora=entry.adapter,
+                        base_weights=entry.base_weights,
                     )
                     try:
                         await self._start_engine(engine)
@@ -5145,6 +5212,12 @@ class EnginePool:
                 entry.runtime_settle_size = resident_size
             entry.engine = engine
             entry.last_access = time.time()
+            shared = self._shared_weight_bytes(entry)
+            if shared:
+                logger.info(
+                    "%s shares %s of base weights", model_id, format_size(shared)
+                )
+                resident_size = max(0, resident_size - shared)
             self._current_model_memory += resident_size
             load_completed = True
             self._clear_load_failure(entry)
@@ -5441,6 +5514,7 @@ class EnginePool:
             entry.loading_started_at = None
             entry.abort_loading = False
             if not load_completed:
+                entry.base_weights = None
                 entry.runtime_estimated_size = None
                 entry.runtime_settle_size = None
             self._wake_process_memory_enforcer()

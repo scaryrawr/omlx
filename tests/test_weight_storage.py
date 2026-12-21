@@ -9,7 +9,7 @@ import numpy as np
 import pytest
 
 from omlx.model_discovery import estimate_model_size
-from omlx.patches.compressed_weights import load
+from omlx.patches.compressed_weights import BaseWeights, load
 from omlx.patches.deepseek_v41.loading import _load_shard
 from omlx.weight_storage import (
     change_storage,
@@ -34,6 +34,28 @@ def checkpoint(tmp_path):
         metadata={"format": "mlx"},
     )
     return path
+
+
+def test_shared_shard_keeps_load_filters_and_detects_replacement(checkpoint):
+    folder = checkpoint.parent
+    first = BaseWeights(folder, ())
+    partial = first.run(lambda: _load_shard(checkpoint, ("mtp.",)))
+    second = BaseWeights(folder, (), [first])
+    full = second.run(lambda: _load_shard(checkpoint))
+    assert list(partial) == ["layer.weight"]
+    assert full["mtp.test"].tolist() == [2, 3, 4]
+    assert np.shares_memory(
+        np.asarray(partial["layer.weight"].view(mx.uint16)),
+        np.asarray(full["layer.weight"].view(mx.uint16)),
+    )
+    full["layer.weight"][0, 0] = 17
+    assert partial["layer.weight"][0, 0].item() == 0
+    replacement = folder / "new.safetensors"
+    mx.save_safetensors(str(replacement), {"layer.weight": mx.array([42])})
+    replacement.replace(checkpoint)
+    assert first.buffers(current=True) == {}
+    third = BaseWeights(folder, (), [first, second])
+    assert third.run(lambda: load(checkpoint))["layer.weight"].tolist() == [42]
 
 
 def test_model_round_trip_and_partial_load(checkpoint):

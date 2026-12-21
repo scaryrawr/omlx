@@ -69,6 +69,7 @@ from ..model_settings import (
 from ..models.vlm import VLMModelAdapter
 from ..oqh.format import is_oqh_checkpoint
 from ..patches import qwen35_packed_linear
+from ..patches.compressed_weights import BaseWeights
 from ..patches.effort_history import EffortHistory, EffortPlan
 from ..patches.ernie5_5 import loading as ernie5_5_loading
 from ..patches.ernie5_5.processing import TokenizedPrompt
@@ -2060,6 +2061,7 @@ class VLMBatchedEngine(BaseEngine):
         prefill_eviction_callback: Any | None = None,
         *,
         lora: "AdapterBinding | None" = None,
+        base_weights: BaseWeights | None = None,
     ):
         self._model_name = model_name
         self._trust_remote_code = trust_remote_code
@@ -2069,6 +2071,7 @@ class VLMBatchedEngine(BaseEngine):
         self._model_settings = model_settings
         self._prefill_eviction_callback = prefill_eviction_callback
         self._lora = lora
+        self._base_weights = base_weights
 
         self._vlm_model = None
         self._processor = None
@@ -2514,9 +2517,10 @@ class VLMBatchedEngine(BaseEngine):
                     return loaded
 
         loop = asyncio.get_running_loop()
-        model, processor = await loop.run_in_executor(
-            get_mlx_executor(), _load_vlm_sync
-        )
+        loader = _load_vlm_sync
+        if self._base_weights is not None:
+            loader = functools.partial(self._base_weights.run, loader)
+        model, processor = await loop.run_in_executor(get_mlx_executor(), loader)
         self._vlm_model, self._processor = model, processor
         if self.model_type == "qwen4_moe":
             install_segment_chat(self._processor)

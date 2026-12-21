@@ -22,7 +22,7 @@ from ...oqh.modules import from_tensors as oqh_module
 from ...oqh.trellis import WORDS, TrellisExperts, TrellisLinear
 from ...oqh.trellis import install as install_trellis
 from ...weight_storage import PackedReader, open_weights
-from ..compressed_weights import load_packed
+from ..compressed_weights import load_base_shard, load_packed
 from ..mlx_lm_mtp import get_mtp_depth
 from .a8 import MIN_TOKENS_FLOOR, tag_dense_a8
 from .config import ModelConfig
@@ -38,10 +38,14 @@ logger = logging.getLogger(__name__)
 
 
 class _ShardWithoutKeys:
-    def __init__(self, reader, skip):
+    def __init__(self, reader, skip, resident):
         size = struct.unpack("<Q", reader.read(8))[0]
         header = json.loads(reader.read(size))
-        kept = {k: v for k, v in header.items() if not k.startswith(skip)}
+        kept = {
+            k: v
+            for k, v in header.items()
+            if not k.startswith(skip) and k not in resident
+        }
         kept = json.dumps(kept, separators=(",", ":"), ensure_ascii=False).encode()
         self._head = struct.pack("<Q", size) + kept.ljust(size)
         reader.seek(0)
@@ -65,6 +69,12 @@ class _ShardWithoutKeys:
 
 
 def _load_shard(path, skip=()):
+    return load_base_shard(
+        Path(path), skip, lambda resident: _read_shard(path, skip, resident)
+    )
+
+
+def _read_shard(path, skip, resident):
     # The model retains a full Metal copy. Avoid filling the unified file cache
     # with a second copy of hundreds of GiB of ordinary checkpoint weights.
     with open_weights(Path(path)) as reader:
@@ -72,9 +82,13 @@ def _load_shard(path, skip=()):
         if nocache is not None:
             fcntl.fcntl(reader.fileno(), nocache, 1)
         if isinstance(reader, PackedReader):
-            values = load_packed(reader, skip=skip)
+            values = load_packed(reader, skip=skip, resident=resident)
         else:
-            values = mx.load(_ShardWithoutKeys(reader, skip) if skip else reader)
+            values = mx.load(
+                _ShardWithoutKeys(reader, skip, resident)
+                if skip or resident
+                else reader
+            )
         # File-object reads must finish before the descriptor is closed.
         mx.eval(values)
     # CPU file reads alone do not submit GPU work. Establish Metal residency
