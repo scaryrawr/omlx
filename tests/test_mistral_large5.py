@@ -38,8 +38,8 @@ from omlx.model_discovery import (
     VLM_MODEL_TYPES,
     VLM_NATIVE_TEXT_MODEL_TYPES,
     discover_models,
+    estimate_model_size,
 )
-from omlx.model_discovery import estimate_model_size
 from omlx.models.vlm import VLMModelAdapter
 from omlx.patches.mistral_large5 import loading
 from omlx.patches.mistral_large5 import sparse_mqa as mistral5_sparse_mqa
@@ -60,8 +60,8 @@ from omlx.patches.mistral_large5.gdp import (
 )
 from omlx.patches.mistral_large5.kernels import (
     clamped_relu2_fast,
-    mxfp4_switch_mlp,
     indexer_scores_d128,
+    mxfp4_switch_mlp,
     rms_norm_gated_64,
     route_topk,
     wide_read2_rms_norm,

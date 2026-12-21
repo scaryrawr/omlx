@@ -82,8 +82,8 @@ from ..model_discovery import (
     _is_hf_cache_mlx_compatible,
     _is_model_dir,
     _resolve_hf_cache_entry,
-    read_model_config,
     is_dflash_draft_config,
+    read_model_config,
 )
 from ..model_discovery import model_display_name as _model_display_name
 from ..model_profiles import (
