@@ -112,7 +112,7 @@ dependencies = [
     "cohere_melody>=0.9.0",
     "mlx-vlm @ git+https://github.com/Neywa-Labs/mlx-vlm@658fdab8e6a899402ebc9b534bb87f53c1d04615",
     # mlx-vlm requires mlx-audio>=0.6.2 in the shared runtime.
-    "mlx-audio @ git+https://github.com/Neywa-Labs/mlx-audio@a6fd88e302b25cbb65bba75fa95b62f9fe431e56",
+    "mlx-audio @ git+https://github.com/Neywa-Labs/mlx-audio@9a37a29a08b4ccefb21703cf2906a620b54863a9",
     "Pillow>=9.0.0",
     "markitdown[pdf,docx,pptx]==0.1.9",
     # lxml: 6.2.0 stops passing nsmap to BeautifulSoup's parser target, so markitdown fails on every DOCX
@@ -151,8 +151,8 @@ modelscope = [
     "modelscope>=1.28.0",
 ]
 audio = [
-    # mlx-audio from commit (a6fd88e, v0.6.11) with tts/stt/sts extras
-    "mlx-audio[tts,stt,sts] @ git+https://github.com/Neywa-Labs/mlx-audio@a6fd88e302b25cbb65bba75fa95b62f9fe431e56",
+    # mlx-audio from commit (9a37a29, v0.6.13) with tts/stt/sts extras
+    "mlx-audio[tts,stt,sts] @ git+https://github.com/Neywa-Labs/mlx-audio@9a37a29a08b4ccefb21703cf2906a620b54863a9",
     # Keep dependencies for existing audio models removed from upstream extras.
     "cn2an>=0.5.24",
     "jieba>=0.42.1",

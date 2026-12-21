@@ -782,7 +782,7 @@ def build_venvstacks():
 
 
 # mlx-audio git commit — aligned with pyproject.toml [audio] extra
-_MLX_AUDIO_GIT = "git+https://github.com/Neywa-Labs/mlx-audio@a6fd88e302b25cbb65bba75fa95b62f9fe431e56"
+_MLX_AUDIO_GIT = "git+https://github.com/Neywa-Labs/mlx-audio@9a37a29a08b4ccefb21703cf2906a620b54863a9"
 
 
 def _install_mlx_audio(export_dir: Path):
