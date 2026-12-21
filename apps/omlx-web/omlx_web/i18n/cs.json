@@ -1539,6 +1539,7 @@
   "modal.model_settings.external_engine_gguf": "Modely GGUF běží jen na externím enginu.",
   "modal.model_settings.external_engine_get_draft": "Stáhnout {repo_id}",
   "modal.model_settings.external_engine_select": "Engine",
+  "modal.model_settings.gpu_layers": "Vrstvy na GPU",
   "modal.model_settings.external_engine_select_hint": "Splash: Metal engine od incoai se spekulativním dekódováním DFlash2. Nastavte jej v Nastavení → Integrace.",
   "modal.model_settings.external_engine_section_note": "Tato nastavení se nepoužijí, dokud model obsluhuje externí engine.",
   "modal.model_settings.transformers_engine_hint": "Run this model with Hugging Face Transformers on PyTorch instead of MLX. Turn on the engine in Settings → Integrations first.",

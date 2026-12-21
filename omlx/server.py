@@ -272,6 +272,7 @@ from .engine import BaseEngine, BatchedEngine, GenerationOutput, VLMBatchedEngin
 from .engine.decision import DecisionEngine
 from .engine.distributed import DistributedInferenceError
 from .engine.embedding import EmbeddingEngine
+from .engine.llama_cpp import LlamaCppEngine
 from .engine.reranker import RerankerEngine
 from .engine.vlm import MINIMAX_M3_MODEL_TYPES, _apply_qwen4_moe_reasoning_mode
 from .engine_pool import (
@@ -5073,7 +5074,9 @@ async def create_completion(
         # Validate context window for each prompt
         prompt_token_ids_by_prompt = []
         for prompt in prompts:
-            prompt_token_ids = list(engine.tokenizer.encode(prompt))
+            prompt_token_ids = list(
+                await asyncio.to_thread(engine.tokenizer.encode, prompt)
+            )
             prompt_token_ids_by_prompt.append(prompt_token_ids)
             validate_context_window(len(prompt_token_ids), request.model)
 
@@ -5945,7 +5948,7 @@ async def create_chat_completion(
                 if tool_calls and output.finish_reason != "length"
                 else output.finish_reason
             )
-            reasoning_token_count = _estimate_reasoning_tokens(
+            reasoning_token_count = await _estimate_reasoning_tokens(
                 engine.tokenizer, cleaned_thinking, output.completion_tokens
             )
 
@@ -6058,12 +6061,14 @@ def _normalize_structured_outputs(
     return None
 
 
-def _estimate_reasoning_tokens(
+async def _estimate_reasoning_tokens(
     tokenizer, reasoning_text: str, completion_tokens: int
 ) -> int:
     if not reasoning_text:
         return 0
-    token_ids = tokenizer.encode(reasoning_text.strip(), add_special_tokens=False)
+    token_ids = await asyncio.to_thread(
+        tokenizer.encode, reasoning_text.strip(), add_special_tokens=False
+    )
     return min(len(token_ids), completion_tokens)
 
 
@@ -7839,7 +7844,7 @@ async def stream_chat_completion(
             total_time = end_time - start_time
             pt = last_output.prompt_tokens
             ct = last_output.completion_tokens
-            reasoning_token_count = _estimate_reasoning_tokens(
+            reasoning_token_count = await _estimate_reasoning_tokens(
                 engine.tokenizer, accumulated_reasoning, ct
             )
             usage_chunk = ChatCompletionChunk(
@@ -7976,6 +7981,13 @@ async def stream_anthropic_messages(
         prepared = kwargs.get("_prepared_prompt")
         if prepared is not None:
             estimated_input_tokens = len(prepared[1])
+        elif isinstance(engine, LlamaCppEngine):
+            estimated_input_tokens = await asyncio.to_thread(
+                engine.count_chat_tokens,
+                messages,
+                kwargs.get("tools"),
+                kwargs.get("chat_template_kwargs"),
+            )
         elif hasattr(engine, "tokenizer") and engine.tokenizer is not None:
             # Build the prompt using chat template
             template_kwargs = {"tokenize": False, "add_generation_prompt": True}
@@ -9119,12 +9131,14 @@ async def tokenize(
                     request, engine, resolved_model
                 )
                 token_strs = (
-                    _token_strings(tokenizer, token_ids)
+                    await asyncio.to_thread(_token_strings, tokenizer, token_ids)
                     if request.return_token_strs
                     else None
                 )
             else:
-                token_ids, token_strs = _encode_prompt(tokenizer, request)
+                token_ids, token_strs = await asyncio.to_thread(
+                    _encode_prompt, tokenizer, request
+                )
             max_model_len = get_max_context_window(request.model or resolved_model)
         return TokenizeResponse(
             count=len(token_ids),
@@ -9164,7 +9178,9 @@ async def detokenize(
             )
         else:
             tokenizer = engine.tokenizer
-            prompt = _decode_token_ids(tokenizer, request.tokens, len(tokenizer))
+            prompt = await asyncio.to_thread(
+                _decode_token_ids, tokenizer, request.tokens, len(tokenizer)
+            )
         return DetokenizeResponse(prompt=prompt)
     finally:
         await lease.release()
@@ -10060,7 +10076,7 @@ async def create_response(
                         )
                     )
 
-            reasoning_token_count = _estimate_reasoning_tokens(
+            reasoning_token_count = await _estimate_reasoning_tokens(
                 engine.tokenizer, reasoning_text, total_completion_tokens
             )
             usage = build_response_usage(
@@ -11049,7 +11065,7 @@ async def stream_responses_api(
             if item["type"] == "reasoning"
             for part in item.get("summary", [])
         )
-        reasoning_token_count = _estimate_reasoning_tokens(
+        reasoning_token_count = await _estimate_reasoning_tokens(
             engine.tokenizer, all_reasoning, completion_tokens
         )
         usage_data = {

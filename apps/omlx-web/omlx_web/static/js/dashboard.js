@@ -310,6 +310,7 @@
                     web_search_content_truncate: true,
                     web_search_content_max_chars: 20000,
                     splash_path: null,
+                    actual_path: null,
                     splash_kv_format: 'int8',
                     splash_activations: 'bf16',
                     splash_max_memory_gb: null,
@@ -339,6 +340,7 @@
             webSearchTest: { running: false, ok: null, message: '' },
             // Splash launcher path row: manual entry when not detected or changed
             splashPath: { editing: false, draft: '', error: '', saving: false },
+            actualPath: { error: '', saving: false },
             splashOptionsError: '',
             transformersError: '',
             transformersPolling: false,
@@ -436,6 +438,7 @@
                 a8_prefill_enabled: false,
                 a8_prefill_min_tokens: 128,
                 external_engine: '',
+                llama_options: {},
                 external_engines: [],
                 model_format: null,
                 trust_remote_code: false,
@@ -2528,6 +2531,7 @@
                     ctKwargEntries,
                     is_diffusion_model: isDiffusion,
                     external_engine: s.external_engine || '',
+                    llama_options: { ...s.llama_options },
                     external_engines: model?.external_engines || [],
                     model_format: model?.model_format || null,
                     trust_remote_code: s.trust_remote_code || false,
@@ -3889,6 +3893,12 @@
                     trust_remote_code: ms.trust_remote_code,
                     external_engine: ms.external_engine || null,
                 };
+
+                if (this.isGgufModel()) {
+                    payload.llama_options = Object.fromEntries(
+                        Object.entries(ms.llama_options).filter(([, value]) => value !== '' && value != null)
+                    );
+                }
                 // Sent only where the toggle shows, so a hidden setting stays unset.
                 if (ms.deepseek_v41_ced_prefill_supported) {
                     payload.deepseek_v41_ced_prefill_enabled = !!ms.deepseek_v41_ced_prefill_enabled;
@@ -5002,6 +5012,7 @@
                             web_search_content_truncate: this.globalSettings.integrations.web_search_content_truncate,
                             web_search_content_max_chars: this.globalSettings.integrations.web_search_content_max_chars,
                             splash_path: this.globalSettings.integrations.splash_path,
+                            actual_path: this.globalSettings.integrations.actual_path,
                             splash_kv_format: this.globalSettings.integrations.splash_kv_format,
                             splash_activations: this.globalSettings.integrations.splash_activations,
                             splash_max_memory_gb: this.globalSettings.integrations.splash_max_memory_gb,
@@ -5115,20 +5126,27 @@
             },
 
             async applySplashPath(path) {
-                this.splashPath.saving = true;
-                this.splashPath.error = '';
-                const previous = this.globalSettings.integrations.splash_path;
-                this.globalSettings.integrations.splash_path = (path || '').trim() || null;
+                await this.applyEnginePath('splash_path', this.splashPath, path);
+
+                if (!this.splashPath.error) this.splashPath.editing = false;
+            },
+
+            async applyEnginePath(key, state, path) {
+                state.saving = true;
+                state.error = '';
+                const previous = this.globalSettings.integrations[key];
+                this.globalSettings.integrations[key] = path.trim() || null;
                 const error = await this.saveIntegrationSettings();
+
                 if (error) {
-                    this.globalSettings.integrations.splash_path = previous;
-                    this.splashPath.error = error;
+                    this.globalSettings.integrations[key] = previous;
+                    state.error = error;
                 } else {
-                    this.splashPath.editing = false;
                     await this.loadGlobalSettings();
                     this.loadModels();
                 }
-                this.splashPath.saving = false;
+
+                state.saving = false;
             },
 
             get transformersStatus() {

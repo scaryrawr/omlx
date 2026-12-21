@@ -49,8 +49,9 @@ from ..api.markitdown import MARKITDOWN_MODEL_ID, markitdown_model_visible
 from ..api.media_options import MultimodalProcessorOptions
 from ..api.openai_models import _coerce_tool_call_arguments
 from ..api.utils import _try_parse_json
+from ..engine.external import EXTERNAL_ENGINES, ExternalEngine
+from ..engine.llama_cpp import LLAMA_BINARIES, find_llama_binary
 from ..engine.splash import (
-    EXTERNAL_ENGINES,
     SPLASH_INSTALL_HINT,
     SplashEngine,
     find_splash_binary,
@@ -532,8 +533,8 @@ class ModelSettingsRequest(BaseModel):
     specprefill_draft_model: str | None = None
     specprefill_keep_pct: float | None = None
     specprefill_threshold: int | None = None
-    # External engine (omlx/engine/splash.py); null runs the model in-process
     external_engine: str | None = None
+    llama_options: gguf.LlamaOptions | None = None
     # DFlash (block diffusion speculative decoding)
     dflash_enabled: bool | None = None
     dflash_draft_model: str | None = None
@@ -951,6 +952,7 @@ class GlobalSettingsRequest(BaseModel):
     web_search_content_max_chars: int | None = None
     # External engines: Splash. An empty path means automatic detection.
     splash_path: str | None = None
+    actual_path: str | None = None
     splash_kv_format: str | None = None
     splash_activations: str | None = None
     splash_max_memory_gb: float | None = None
@@ -1181,17 +1183,30 @@ def _external_engines_for_model(engine_pool, model_info: dict, settings) -> list
         if target is None
         else None
     )
-    return [
+    external = [
         {
-            "id": engine_id,
-            "label": label,
+            "id": "splash",
+            "label": EXTERNAL_ENGINES["splash"],
             "compatible": target is not None,
             "reason": reason,
             # The draft the engine needs that a download provides.
             "draft_repo": draft_repo,
         }
-        for engine_id, label in EXTERNAL_ENGINES.items()
-    ] + engines
+    ]
+    if model_info.get("model_format") != "gguf":
+        return external + engines
+    for engine_id in LLAMA_BINARIES:
+        binary, reason = engine_pool.llama_target(model_info["id"], engine_id)
+        external.append(
+            {
+                "id": engine_id,
+                "label": EXTERNAL_ENGINES[engine_id],
+                "compatible": bool(binary),
+                "reason": reason,
+                "draft_repo": None,
+            }
+        )
+    return external
 
 
 def _entry_is_diffusion_model(entry) -> bool:
@@ -3801,7 +3816,11 @@ async def update_model_settings(
         # Check only a change: a client may resend the stored value, and a
         # launcher or draft removed later must not block other fields.
         if engine_id is not None and engine_id != current_settings.external_engine:
-            if engine_id == TRANSFORMERS_ENGINE:
+            if engine_id in LLAMA_BINARIES:
+                _, reason = engine_pool.llama_target(model_id, engine_id)
+                if reason:
+                    raise HTTPException(status_code=400, detail=reason)
+            elif engine_id == TRANSFORMERS_ENGINE:
                 reason = transformers_engine_problem(
                     staged.engine_type,
                     _get_global_settings().integrations.transformers_engine_enabled,
@@ -3823,6 +3842,11 @@ async def update_model_settings(
                 if target is None:
                     raise HTTPException(status_code=400, detail=reason)
         current_settings.external_engine = engine_id
+    if "llama_options" in sent:
+        options = request.llama_options
+        current_settings.llama_options = (
+            options.model_dump(exclude_none=True) if options else None
+        )
     # DFlash settings
     if "dflash_enabled" in sent:
         new_dflash_enabled = (
@@ -4074,8 +4098,8 @@ async def update_model_settings(
     current_load_signature = engine_pool._engine_runtime_signature(
         model_id, current_settings
     )
-    persisted_splash_context_changed = "max_context_window" in sent and (
-        _persisted_splash_context_changed(
+    persisted_external_context_changed = "max_context_window" in sent and (
+        _persisted_external_context_changed(
             engine_pool,
             entry,
             model_id,
@@ -4086,7 +4110,7 @@ async def update_model_settings(
     if entry.load_failed and (
         prev_engine_type != entry.engine_type
         or prev_load_signature != current_load_signature
-        or persisted_splash_context_changed
+        or persisted_external_context_changed
     ):
         engine_pool._clear_load_failure(entry)
         logger.info(
@@ -4102,7 +4126,7 @@ async def update_model_settings(
         # catches Qwen ANE controls (and future signature additions) without
         # requiring a second hand-maintained field list here.
         or prev_load_signature != current_load_signature
-        or persisted_splash_context_changed
+        or persisted_external_context_changed
         # Only an unload releases a SpecPrefill draft that is no longer used.
         or (
             prev_specprefill_draft
@@ -4328,7 +4352,7 @@ def _validate_model_settings(entry, settings):
             raise HTTPException(status_code=400, detail=str(error)) from error
 
 
-def _persisted_splash_context_changed(
+def _persisted_external_context_changed(
     engine_pool,
     entry,
     model_id: str,
@@ -4336,8 +4360,8 @@ def _persisted_splash_context_changed(
     current: ModelSettings,
 ) -> bool:
     return previous.max_context_window != current.max_context_window and (
-        isinstance(entry.engine, SplashEngine)
-        or engine_pool.external_engine_id(model_id, current) == "splash"
+        isinstance(entry.engine, ExternalEngine)
+        or engine_pool.external_engine_id(model_id, current) in EXTERNAL_ENGINES
     )
 
 
@@ -4372,14 +4396,14 @@ async def _reload_after_persisted_settings_change(
     return auto_unloaded, auto_reloaded, reload_deferred
 
 
-async def _reconcile_persisted_splash_context(
+async def _reconcile_persisted_external_context(
     engine_pool,
     entry,
     model_id: str,
     previous: ModelSettings,
     current: ModelSettings,
 ) -> None:
-    changed = _persisted_splash_context_changed(
+    changed = _persisted_external_context_changed(
         engine_pool, entry, model_id, previous, current
     )
     if not changed:
@@ -4575,7 +4599,7 @@ async def apply_model_profile(
     if is_diffusion_model:
         _sanitize_diffusion_model_settings(applied)
         mgr.set_settings(model_id, applied)
-    await _reconcile_persisted_splash_context(
+    await _reconcile_persisted_external_context(
         _get_engine_pool(), entry, model_id, previous, applied
     )
     return {"model_id": model_id, "settings": applied.to_dict()}
@@ -4602,7 +4626,7 @@ async def apply_model_template(
         raise HTTPException(status_code=400, detail=str(error)) from error
     if applied is None:
         raise HTTPException(status_code=404, detail=f"Template not found: {name}")
-    await _reconcile_persisted_splash_context(
+    await _reconcile_persisted_external_context(
         _get_engine_pool(), entry, model_id, previous, applied
     )
     return {"model_id": model_id, "settings": applied.to_dict()}
@@ -5675,6 +5699,7 @@ def _global_settings_response(global_settings):
             "web_search_content_truncate": global_settings.integrations.web_search_content_truncate,
             "web_search_content_max_chars": global_settings.integrations.web_search_content_max_chars,
             "splash_path": global_settings.integrations.splash_path,
+            "actual_path": global_settings.integrations.actual_path,
             "splash_kv_format": global_settings.integrations.splash_kv_format,
             "splash_activations": global_settings.integrations.splash_activations,
             "splash_max_memory_gb": global_settings.integrations.splash_max_memory_gb,
@@ -6595,6 +6620,19 @@ async def update_global_settings(
         global_settings.integrations.openclaw_tools_profile = (
             request.integrations_openclaw_tools_profile
         )
+        integrations_changed = True
+    if "actual_path" in request.model_fields_set:
+        path = (request.actual_path or "").strip() or None
+        if (
+            path
+            and path != global_settings.integrations.actual_path
+            and not find_llama_binary("actual", path)
+        ):
+            raise HTTPException(
+                status_code=400,
+                detail="Expected an absolute path to an executable named actual-server",
+            )
+        global_settings.integrations.actual_path = path
         integrations_changed = True
     if "splash_path" in request.model_fields_set:
         splash_path = (request.splash_path or "").strip() or None

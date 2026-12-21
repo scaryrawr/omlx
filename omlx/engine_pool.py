@@ -40,9 +40,15 @@ from .custom_kernels.quant_matmul import fast as quant_fast
 from .engine import BaseEngine, BatchedEngine
 from .engine.decision import DecisionEngine
 from .engine.embedding import EmbeddingEngine
+from .engine.external import EXTERNAL_ENGINES, ExternalEngine
+from .engine.llama_cpp import (
+    LLAMA_BINARIES,
+    LlamaCppEngine,
+    LlamaPlan,
+    find_llama_binary,
+)
 from .engine.reranker import RerankerEngine
 from .engine.splash import (
-    EXTERNAL_ENGINES,
     SplashEngine,
     SplashOptions,
     SplashTarget,
@@ -487,9 +493,9 @@ class EnginePool:
         self._changed_adapter_ids: set[str] = set()
         self._lock = asyncio.Lock()
         self._current_model_memory = 0
-        # Splash engines between launch and load completion, which the memory
+        # External engines between launch and load completion, which the memory
         # guard must count before entry.engine is set.
-        self._starting_external: dict[str, SplashEngine] = {}
+        self._starting_external: dict[str, ExternalEngine] = {}
         self._deferred_mlx_cleanup = False
         # Scanned model roots, kept for org-qualified display/upload names.
         self._model_dirs: list[Path] = []
@@ -663,7 +669,12 @@ class EnginePool:
         base = self._entry_resident_size(entry) if base_size is None else base_size
         if self._distributed_deployment_for_entry(entry) is not None:
             return base
-        if self.external_engine_id(entry.model_id, runtime_settings):
+        external = self.external_engine_id(entry.model_id, runtime_settings)
+        if external in LLAMA_BINARIES:
+            return entry.estimated_size + self._llama_plan(
+                entry, runtime_settings
+            ).kv_bytes(entry.model_path)
+        if external == "splash":
             # Splash plans its own budget; none of the MLX reservations apply.
             target, _ = self.splash_target(entry.model_id, runtime_settings)
             if target is not None:
@@ -1369,6 +1380,8 @@ class EnginePool:
         # Security/load gates.
         add("trust_remote_code", bool(data.get("trust_remote_code", False)))
         add("external_engine", data.get("external_engine") or None)
+        if entry and entry.model_format == "gguf":
+            add("llama_options", data.get("llama_options") or None)
         add("mm_processor_kwargs", data.get("mm_processor_kwargs") or None)
         add("index_cache_freq", normalized_index_cache_freq())
         add("skip_vision_encoder", bool(data.get("skip_vision_encoder", False)))
@@ -2591,7 +2604,11 @@ class EnginePool:
             get_settings = getattr(self._settings_manager, "get_settings", None)
             if callable(get_settings):
                 settings = get_settings(model_id)
-        if self.external_engine_id(model_id, settings):
+        entry = self._entries.get(model_id)
+        selected = getattr(settings, "external_engine", None)
+        if selected == "splash" or (
+            not selected and entry and entry.model_format == "gguf"
+        ):
             await asyncio.to_thread(
                 find_splash_binary, get_global_settings().integrations.splash_path
             )
@@ -2601,8 +2618,42 @@ class EnginePool:
     ) -> str:
         """Why no external engine can serve ``model_id``; empty when one can."""
         await self._check_splash_launcher(model_id, model_settings)
+        selected = self.external_engine_id(model_id, model_settings)
+        if selected in LLAMA_BINARIES:
+            return self.llama_target(model_id, selected)[1]
         _, reason = self.splash_target(model_id, model_settings)
         return reason
+
+    def _llama_plan(
+        self, entry: EngineEntry, model_settings: object | None
+    ) -> LlamaPlan:
+        settings = get_global_settings()
+        native = entry.model_context_length or settings.sampling.max_context_window
+        context = getattr(model_settings, "max_context_window", None) or min(
+            native, settings.sampling.max_context_window_policy or native
+        )
+        options = dict(getattr(model_settings, "llama_options", None) or {})
+        parallel = options.pop("parallel", settings.scheduler.max_concurrent_requests)
+        return LlamaPlan(
+            context, parallel, {key: str(value) for key, value in options.items()}
+        )
+
+    def llama_target(self, model_id: str, engine_id: str) -> tuple[str | None, str]:
+        """Resolve the requested GGUF server without starting it."""
+        entry = self._entries.get(model_id)
+        if (
+            not entry
+            or entry.model_format != "gguf"
+            or entry.engine_type not in ("batched", "vlm")
+            or entry.adapter
+        ):
+            return None, f"{EXTERNAL_ENGINES[engine_id]} requires a GGUF language model"
+        binary = find_llama_binary(
+            engine_id, get_global_settings().integrations.actual_path
+        )
+        if not binary:
+            return None, f"{LLAMA_BINARIES[engine_id]} executable not found"
+        return binary, ""
 
     def external_engine_id(
         self, model_id: str, model_settings: object | None
@@ -2619,16 +2670,21 @@ class EnginePool:
             return engine_id
         entry = self._entries.get(model_id)
         if entry is not None and entry.model_format == "gguf":
-            return next(iter(EXTERNAL_ENGINES))
+            for candidate in LLAMA_BINARIES:
+                binary, _ = self.llama_target(model_id, candidate)
+                if binary:
+                    target, _ = self.splash_target(model_id, model_settings)
+                    return "splash" if target else candidate
+            return "splash"
         return None
 
-    def _selected_splash_target(
+    def _selected_external_target(
         self,
         entry: EngineEntry,
         model_settings: object | None,
         effective_type: str,
-    ) -> SplashTarget | None:
-        """The Splash target the model's settings select, else None.
+    ) -> SplashTarget | tuple[str, str] | None:
+        """The external target the model's settings select, else None.
 
         A model that cannot run on its selected engine fails to load with the
         reason instead of falling back to MLX, since the user asked for it.
@@ -2636,6 +2692,11 @@ class EnginePool:
         engine_id = self.external_engine_id(entry.model_id, model_settings)
         if not engine_id:
             return None
+        if engine_id in LLAMA_BINARIES:
+            binary, reason = self.llama_target(entry.model_id, engine_id)
+            if not binary:
+                raise ModelLoadingError(entry.model_id, reason)
+            return engine_id, binary
         if engine_id not in EXTERNAL_ENGINES:
             raise ModelLoadingError(
                 entry.model_id, f"Unknown external engine '{engine_id}'"
@@ -2676,11 +2737,28 @@ class EnginePool:
         entry: EngineEntry,
         model_settings: object | None,
         effective_type: str,
-    ) -> SplashEngine | None:
+    ) -> ExternalEngine | None:
         """The external engine the model's settings select, else None."""
-        target = self._selected_splash_target(entry, model_settings, effective_type)
+        target = self._selected_external_target(entry, model_settings, effective_type)
         if target is None:
             return None
+        if isinstance(target, tuple):
+            engine_id, binary = target
+            settings = get_global_settings()
+            plan = self._llama_plan(entry, model_settings)
+            return LlamaCppEngine(
+                engine_id,
+                binary,
+                entry.model_path,
+                entry.model_id,
+                settings.logging.get_log_dir(settings.base_path) / engine_id
+                if settings.logging.save_to_disk
+                else None,
+                plan,
+                entry.estimated_size,
+                effective_type == "vlm"
+                and not getattr(model_settings, "skip_vision_encoder", False),
+            )
         logger.info(
             "Serving %s through %s %s (%s)",
             entry.model_id,
@@ -2770,7 +2848,7 @@ class EnginePool:
         engines += list(self._starting_external.values())
         total = 0
         for engine in engines:
-            if not isinstance(engine, (SplashEngine, VideoEngine)):
+            if not isinstance(engine, (ExternalEngine, VideoEngine)):
                 continue
             try:
                 total += engine.process_memory_bytes()
@@ -3287,7 +3365,7 @@ class EnginePool:
             )
             # Without a Splash target the size below falls back to the files'
             # in-process footprint, so report why Splash cannot serve first.
-            self._selected_splash_target(entry, load_settings, entry.engine_type)
+            self._selected_external_target(entry, load_settings, entry.engine_type)
             self._uses_transformers(entry, load_settings, entry.engine_type)
             admission_size = self._entry_runtime_resident_size(
                 entry,
@@ -4243,7 +4321,7 @@ class EnginePool:
         distributed = self._distributed_deployment_for_entry(entry) is not None
         video = isinstance(entry.engine, VideoEngine)
         # External engines hold their memory in separate processes.
-        external = distributed or video or isinstance(entry.engine, SplashEngine)
+        external = distributed or video or isinstance(entry.engine, ExternalEngine)
         resident_size = self._entry_resident_size(entry)
         settle_size = (
             entry.runtime_settle_size
@@ -4556,8 +4634,8 @@ class EnginePool:
     @staticmethod
     async def _start_engine(engine) -> None:
         """Drain startup before stopping an engine whose acquisition was cancelled."""
-        if isinstance(engine, SplashEngine):
-            # Splash stops its subprocess when readiness is cancelled; do not
+        if isinstance(engine, ExternalEngine):
+            # The engine stops its subprocess when readiness is cancelled; do not
             # defer that cleanup until its startup timeout expires.
             await engine.start()
             return
@@ -4725,7 +4803,9 @@ class EnginePool:
             pass
 
             # An external engine replaces every in-process engine.
-            engine = self._external_engine_for(entry, model_settings, effective_type)
+            engine: EngineInstance | None = self._external_engine_for(
+                entry, model_settings, effective_type
+            )
             transformers = self._uses_transformers(
                 entry, model_settings, effective_type
             )
@@ -4903,7 +4983,7 @@ class EnginePool:
                         lora=entry.adapter,
                     )
 
-            if isinstance(engine, SplashEngine):
+            if isinstance(engine, ExternalEngine):
                 self._starting_external[model_id] = engine
             early_helper = hasattr(
                 type(engine), "prefill_helper"
@@ -4913,7 +4993,7 @@ class EnginePool:
                 if isinstance(engine, SplashEngine):
                     await self._fit_splash_context(entry, model_settings, engine)
             except Exception as start_error:
-                if isinstance(engine, SplashEngine):
+                if isinstance(engine, ExternalEngine):
                     await engine.stop()
                     raise
                 if transformers and (
@@ -5049,7 +5129,15 @@ class EnginePool:
                 )
 
             self._validate_llm_engine_ready(model_id, engine)
-            if isinstance(engine, SplashEngine) and engine.reserved_bytes() > 0:
+            if isinstance(engine, LlamaCppEngine):
+                ceiling = self._current_ceiling()
+                if 0 < ceiling < self._current_model_memory + engine.reserved_bytes():
+                    await engine.stop()
+                    raise ModelLoadingError(
+                        model_id,
+                        "GGUF server memory plan exceeds the model memory limit",
+                    )
+            if isinstance(engine, ExternalEngine) and engine.reserved_bytes() > 0:
                 # Splash may grow into the whole budget it planned, so the
                 # pool counts that instead of the weights estimate.
                 resident_size = engine.reserved_bytes()
@@ -5237,8 +5325,8 @@ class EnginePool:
 
             post_load_memory = max(mx.get_active_memory(), get_phys_footprint())
             observed_delta = max(0, post_load_memory - pre_load_memory)
-            if isinstance(engine, SplashEngine):
-                # The weights live in the Splash process, not this one.
+            if isinstance(engine, ExternalEngine):
+                # The weights live in the child process, not this one.
                 observed_delta = 0
             entry.actual_size = observed_delta or resident_size
 
@@ -5415,9 +5503,9 @@ class EnginePool:
             realtime_duplex = e.engine_type == "audio_sts" and e.realtime_duplex
             actual_size = e.actual_size
             external_engine = None
-            if isinstance(e.engine, SplashEngine):
-                # Report the live footprint of the Splash process group.
-                external_engine = "splash"
+            if isinstance(e.engine, ExternalEngine):
+                # Report the live footprint of the child process group.
+                external_engine = e.engine.engine_id
                 actual_size = e.engine.process_memory_bytes() or actual_size
             models.append(
                 {

@@ -30,6 +30,12 @@ apps/omlx-mac/Scripts/build.sh release --bare              # Swift shell without
 
 `make app` passes `--with-custom-kernel`. Add it yourself when you call `build.sh` directly and want the kernels in the bundle.
 
+## Optional Actual server
+
+With CMake and Git available, use `make app WITH_ACTUAL=1` to include the pinned Metal build of [Actual](../docs/GGUF.md). For a bundle without oMLX's custom kernels, run `apps/omlx-mac/Scripts/build.sh release --with-actual`. The default build omits the helper. `--bare` excludes the server runtime and cannot be combined with `--with-actual`.
+
+The build stages and signs `Contents/Helpers/actual-server` before signing the app. Its notices go in `Contents/Resources/Licenses/actual-server/`. The helper uses the app's macOS 15 deployment baseline, embeds the Metal library, and requires no Homebrew runtime libraries. Both the GUI-launched Python server and the bundled CLI resolve the helper relative to the embedded oMLX package, including after the app is moved.
+
 To work on the layers alone:
 
 ```bash

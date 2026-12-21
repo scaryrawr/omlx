@@ -1539,6 +1539,7 @@
   "modal.model_settings.external_engine_gguf": "GGUF 모델은 외부 엔진으로만 실행돼요.",
   "modal.model_settings.external_engine_get_draft": "{repo_id} 받기",
   "modal.model_settings.external_engine_select": "엔진",
+  "modal.model_settings.gpu_layers": "GPU 레이어",
   "modal.model_settings.external_engine_select_hint": "Splash: incoai의 Metal 엔진으로 DFlash2 speculative decoding을 씁니다. 설정 → Integrations에서 설정합니다.",
   "modal.model_settings.external_engine_section_note": "외부 엔진이 이 모델을 서빙하는 동안에는 이 설정이 적용되지 않습니다.",
   "modal.model_settings.transformers_engine_hint": "Run this model with Hugging Face Transformers on PyTorch instead of MLX. Turn on the engine in Settings → Integrations first.",

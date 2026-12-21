@@ -19,6 +19,7 @@ from typing import Any
 
 from .api.media_options import MultimodalProcessorOptions
 from .exceptions import InvalidRequestError
+from .gguf import LlamaOptions
 from .model_profiles import (
     MODEL_SPECIFIC_PROFILE_FIELDS,
     RENAMED_FIELDS,
@@ -724,9 +725,8 @@ class ModelSettings:
     is_hidden: bool = False  # Hidden from /v1/models (still shown, badged, in admin)
     is_favorite: bool = False  # Listed first in /v1/models and admin lists
 
-    # External engine serving this model instead of oMLX's MLX engines
-    # (omlx/engine/splash.py). None runs the model in-process.
     external_engine: str | None = None
+    llama_options: dict[str, int | str] | None = None
 
     # Security: opt-in per model. When True, mlx-lm/mlx-vlm/reranker
     # loaders are allowed to execute custom Python from the model repository
@@ -751,6 +751,13 @@ class ModelSettings:
     active_profile_name: str | None = None  # Name of the currently-applied profile
 
     def __post_init__(self) -> None:
+        if self.llama_options is not None:
+            self.llama_options = (
+                LlamaOptions.model_validate(self.llama_options).model_dump(
+                    exclude_none=True
+                )
+                or None
+            )
         if self.mm_processor_kwargs is not None:
             self.mm_processor_kwargs = MultimodalProcessorOptions.model_validate(
                 self.mm_processor_kwargs

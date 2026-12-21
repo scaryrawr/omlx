@@ -35,6 +35,7 @@
 #   apps/omlx-mac/Scripts/build.sh swift debug        # Debug Swift app rebuild; reuse existing _export/
 #   apps/omlx-mac/Scripts/build.sh swift-fast         # like swift, but skip embedded native signing
 #   apps/omlx-mac/Scripts/build.sh release --bare     # skip Python embed
+#   apps/omlx-mac/Scripts/build.sh release --with-actual
 #                                                       (no server, just the
 #                                                       AppView shell)
 #   apps/omlx-mac/Scripts/build.sh release --with-custom-kernel
@@ -85,17 +86,23 @@ if [ $# -gt 0 ]; then
 fi
 
 BARE=0
+WITH_ACTUAL=0
 WITH_CUSTOM_KERNEL="${OMLX_WITH_CUSTOM_KERNEL:-0}"
 REBUILD_DONOR=auto    # auto | force | never
 for arg in "$@"; do
     case "$arg" in
         --bare) BARE=1 ;;
+        --with-actual) WITH_ACTUAL=1 ;;
         --with-custom-kernel) WITH_CUSTOM_KERNEL=1 ;;
         --rebuild-donor) REBUILD_DONOR=force ;;
         --no-rebuild-donor) REBUILD_DONOR=never ;;
         *) echo "error: unknown flag '$arg'" >&2; exit 2 ;;
     esac
 done
+if [ "$BARE" -eq 1 ] && [ "$WITH_ACTUAL" -eq 1 ]; then
+    echo "error: --with-actual requires the embedded Python server" >&2
+    exit 2
+fi
 case "$(echo "$WITH_CUSTOM_KERNEL" | tr '[:upper:]' '[:lower:]')" in
     1|true|yes|on) WITH_CUSTOM_KERNEL=1 ;;
     *) WITH_CUSTOM_KERNEL=0 ;;
@@ -766,6 +773,18 @@ MIN_MACOS_VERSION="$("$PYTHON_BIN" "$PACKAGING_DIR/build.py" \
     "$PYTHON_DIR/framework-mlx-base/lib/python3.11/site-packages")" \
     || die "failed to sync LSMinimumSystemVersion."
 ok "  + LSMinimumSystemVersion ($MIN_MACOS_VERSION)"
+
+if [ "$WITH_ACTUAL" -eq 1 ]; then
+    log "Building Actual for GGUF inference…"
+    make -C "$REPO_ROOT" actual
+    ACTUAL_BUILD="$REPO_ROOT/build/actual"
+    HELPERS="$STAGED_APP/Contents/Helpers"
+    NOTICES="$RESOURCES_DIR/Licenses/actual-server"
+    mkdir -p "$HELPERS" "$NOTICES"
+    install -m 755 "$ACTUAL_BUILD/bin/actual-server" "$HELPERS/actual-server"
+    ditto "$ACTUAL_BUILD/notices" "$NOTICES"
+    codesign --force --sign - "$HELPERS/actual-server"
+fi
 
 # --- Re-sign ad-hoc -------------------------------------------------------
 #

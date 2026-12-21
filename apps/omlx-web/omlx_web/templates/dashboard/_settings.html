@@ -1469,6 +1469,7 @@
                                 </div>
                                 <div class="flex items-center gap-2">
                                     <span class="badge bg-neutral-200 text-neutral-600 border-neutral-300">Splash</span>
+                                    <span class="badge bg-neutral-200 text-neutral-600 border-neutral-300">Actual / llama.cpp</span>
                                     <span class="badge bg-neutral-200 text-neutral-600 border-neutral-300">Transformers</span>
                                 </div>
                             </div>
@@ -1476,6 +1477,20 @@
                                 <p class="text-xs text-neutral-500">{{ t('settings.integrations.external_engines.description') }}</p>
                             </div>
                             <div class="divide-y divide-neutral-100">
+                                <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 px-4 sm:px-6 py-4">
+                                    <label for="actual-path" class="text-sm text-neutral-700">Actual (actual-server)</label>
+                                    <div class="flex flex-wrap items-center gap-2 sm:justify-end">
+                                        <input id="actual-path" type="text" spellcheck="false" autocomplete="off"
+                                               :value="globalSettings.integrations.actual_path || ''" x-ref="actualPath"
+                                               @keydown.enter.prevent="applyEnginePath('actual_path', actualPath, $el.value)" placeholder="/opt/homebrew/bin/actual-server"
+                                               class="w-full sm:w-64 px-3 py-2 border border-neutral-200 rounded-lg font-mono text-xs">
+                                        <button type="button" @click="applyEnginePath('actual_path', actualPath, $refs.actualPath.value)" :disabled="actualPath.saving"
+                                                class="px-4 py-2 text-sm font-medium border border-neutral-200 rounded-full hover:bg-neutral-50">{{ t('settings.integrations.splash.apply') }}</button>
+                                        <button type="button" x-show="globalSettings.integrations.actual_path" @click="applyEnginePath('actual_path', actualPath, '')" :disabled="actualPath.saving"
+                                                class="px-4 py-2 text-sm font-medium border border-neutral-200 rounded-full hover:bg-neutral-50">{{ t('settings.integrations.splash.use_auto') }}</button>
+                                        <p role="alert" class="text-xs text-red-600" x-text="actualPath.error"></p>
+                                    </div>
+                                </div>
                                 <!-- Splash launcher: detected path, or a path to enter -->
                                 <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3 px-4 sm:px-6 py-4">
                                     <div class="min-w-0">

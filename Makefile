@@ -45,9 +45,27 @@ clean-kernels:
 web:
 	cd apps/omlx-web && $(PYTHON) build_css.py && $(PYTHON) normalize_i18n.py
 
+ACTUAL_REV := 174afd6852376db7ff06968df2dfa20706d50beb
+ACTUAL_SRC := build/actual-cpp-$(ACTUAL_REV)
+CMAKE ?= cmake
+
+.PHONY: actual
+actual: $(ACTUAL_SRC)/CMakeLists.txt
+	$(CMAKE) -S $(ACTUAL_SRC) -B build/actual -DCMAKE_BUILD_TYPE=Release \
+		-DGGML_METAL=ON -DBUILD_SHARED_LIBS=OFF -DLLAMA_BUILD_UI=OFF -DLLAMA_OPENSSL=OFF \
+		-DGGML_NATIVE=OFF -DCMAKE_OSX_DEPLOYMENT_TARGET=15.0
+	$(CMAKE) --build build/actual --target actual-server --parallel
+	mkdir -p build/actual/notices
+	cd $(ACTUAL_SRC) && tar -cf - LICENSE licenses vendor/*/LICENSE vendor/hash/*/LICENSE* vendor/toks/THIRD_PARTY_NOTICES.md | tar -xf - -C ../actual/notices
+
+$(ACTUAL_SRC)/CMakeLists.txt:
+	git init -q $(ACTUAL_SRC)
+	git -C $(ACTUAL_SRC) fetch --depth 1 https://github.com/actual-computer/actual-cpp.git $(ACTUAL_REV)
+	git -C $(ACTUAL_SRC) checkout --detach $(ACTUAL_REV)
+
 # Build a runnable macOS app bundle with freshly compiled native custom kernels.
 app:
-	apps/omlx-mac/Scripts/build.sh release --with-custom-kernel
+	apps/omlx-mac/Scripts/build.sh release --with-custom-kernel $(if $(filter 1,$(WITH_ACTUAL)),--with-actual)
 
 lint:
 	uv run ruff check .

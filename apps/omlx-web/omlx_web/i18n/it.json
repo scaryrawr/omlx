@@ -1539,6 +1539,7 @@
   "modal.model_settings.external_engine_gguf": "I modelli GGUF girano solo su un motore esterno.",
   "modal.model_settings.external_engine_get_draft": "Scarica {repo_id}",
   "modal.model_settings.external_engine_select": "Motore",
+  "modal.model_settings.gpu_layers": "Livelli su GPU",
   "modal.model_settings.external_engine_select_hint": "Splash: il motore Metal di incoai con decodifica speculativa DFlash2. Transformers (sperimentale): pesi Hugging Face su PyTorch, testo e immagini sui modelli con visione supportati. Configurali in Impostazioni → Integrazioni.",
   "modal.model_settings.external_engine_section_note": "Queste impostazioni non si applicano finché il modello è eseguito da un motore esterno.",
   "modal.model_settings.transformers_engine_hint": "Esegue questo modello con Hugging Face Transformers su PyTorch invece che su MLX. Attiva prima il motore in Impostazioni → Integrazioni.",

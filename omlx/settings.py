@@ -1060,6 +1060,7 @@ class IntegrationSettings:
     # External engines: Splash (omlx/engine/splash.py). An empty path means
     # oMLX looks for an installed launcher itself.
     splash_path: str | None = None
+    actual_path: str | None = None
     splash_kv_format: str = "int8"  # "int8" | "bf16" | "nvfp4"
     splash_activations: str = "bf16"  # "auto" | "bf16" (Splash 1.6.1+)
     splash_max_memory_gb: float | None = None  # None = what the ceiling leaves
@@ -1098,6 +1099,7 @@ class IntegrationSettings:
             "web_search_content_truncate": self.web_search_content_truncate,
             "web_search_content_max_chars": self.web_search_content_max_chars,
             "splash_path": self.splash_path,
+            "actual_path": self.actual_path,
             "splash_kv_format": self.splash_kv_format,
             "splash_activations": self.splash_activations,
             "splash_max_memory_gb": self.splash_max_memory_gb,
@@ -1144,6 +1146,7 @@ class IntegrationSettings:
                 "web_search_content_max_chars", 20000
             ),
             splash_path=data.get("splash_path") or None,
+            actual_path=data.get("actual_path") or None,
             splash_kv_format=data.get("splash_kv_format", "int8"),
             splash_activations=data.get("splash_activations", "bf16"),
             splash_max_memory_gb=data.get("splash_max_memory_gb"),

@@ -22,8 +22,9 @@ import shutil
 import struct
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import Any, BinaryIO, Literal
 
+from pydantic import BaseModel, ConfigDict, Field
 from tokenizers import (
     AddedToken,
     Regex,
@@ -36,6 +37,21 @@ from tokenizers import (
 from tokenizers import models as token_models
 
 logger = logging.getLogger(__name__)
+
+CacheType = Literal["f16", "bf16", "q8_0", "q4_0"]
+
+
+class LlamaOptions(BaseModel):
+    """Per-model launch options for Actual and llama.cpp."""
+
+    model_config = ConfigDict(extra="forbid")
+    parallel: int | None = Field(default=None, gt=0)
+    gpu_layers: int | None = Field(default=None, ge=0)
+    flash_attn: Literal["on", "off"] | None = None
+    cache_type_k: CacheType | None = None
+    cache_type_v: CacheType | None = None
+    spec_auto: Literal["on", "off"] | None = None
+
 
 GGUF_MAGIC = b"GGUF"
 SPLIT_RE = re.compile(
@@ -82,7 +98,7 @@ _HF_MODEL_TYPES = {
 CONFIG_FILE = "config.json"
 _CHAT_TEMPLATE_FILE = "chat_template.jinja"
 _GENERATION_CONFIG_FILE = "generation_config.json"
-_FOLDER_LAYOUT = 8
+_FOLDER_LAYOUT = 9
 
 # The qwen35 pre-tokenizer: Qwen2's letter class extended to combining
 # marks, then byte-level BPE.
@@ -127,8 +143,10 @@ _LAYER_ARRAYS = frozenset(
         "flint.attention.sliding_window_pattern",
         "inkling2.attention.head_count",
         "inkling2.attention.head_count_kv",
+        "inkling2.attention.sliding_window_pattern",
         "inkling2_loop.attention.head_count",
         "inkling2_loop.attention.head_count_kv",
+        "inkling2_loop.attention.sliding_window_pattern",
     }
 )
 
@@ -529,12 +547,25 @@ def derive_config(
         and len(pattern) >= layers
         and all(isinstance(slides, bool) for slides in pattern)
     ):
-        # Only the full layers' KV grows with the context (Flint).
         text["sliding_window"] = window
         text["layer_types"] = [
             "sliding_attention" if slides else "full_attention"
             for slides in pattern[:layers]
         ]
+        if inkling:
+            # The legacy layout already lists every visit. Looped GGUFs list each weight once.
+            visits = len(pattern)
+            sliding = sum(pattern)
+            if arch == "inkling2_loop":
+                start = field("loop.start")
+                end = field("loop.end")
+                passes = field("loop.count")
+                if start is not None and end is not None and passes is not None:
+                    core = pattern[start:end]
+                    visits += (passes - 1) * len(core)
+                    sliding += (passes - 1) * sum(core)
+            text["full_kv_layers"] = visits - sliding
+            text["sliding_kv_layers"] = sliding
     text["model_type"] = f"{hf_type}_text" if hf_type else arch
     config: dict[str, Any] = {"model_type": hf_type or arch, "text_config": text}
     if projector is not None:

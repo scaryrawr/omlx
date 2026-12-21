@@ -439,7 +439,7 @@ class BaseEngine(ABC):
         pass
 
     @abstractmethod
-    async def stream_generate(
+    def stream_generate(
         self,
         prompt: str | list[int],
         max_tokens: int = 256,
@@ -503,7 +503,7 @@ class BaseEngine(ABC):
         pass
 
     @abstractmethod
-    async def stream_chat(
+    def stream_chat(
         self,
         messages: list[dict[str, Any]],
         max_tokens: int = 256,

@@ -42,8 +42,10 @@ from omlx.api.openai_models import (
     ResponseFormatJsonSchema,
 )
 from omlx.api.responses_utils import ResponseStore
+from omlx.engine import external as external_mod
 from omlx.engine import splash as splash_mod
 from omlx.engine.base import GenerationOutput
+from omlx.engine.llama_cpp import LlamaCppEngine
 from omlx.engine.splash import (
     SplashBinary,
     SplashEngine,
@@ -53,7 +55,6 @@ from omlx.engine.splash import (
     resolve_splash_target,
     splash_effort,
     splash_memory_estimate,
-    splash_messages,
     splash_repo_id,
     stage_model,
 )
@@ -156,6 +157,10 @@ def _fake_launcher(path: Path, version: str = "1.3.1", body: str = "exit 0\n") -
 def launchers(tmp_path, monkeypatch):
     """Install fake launchers by name on an M3 Mac; nothing else is found."""
     installed: dict[str, Path] = {}
+    monkeypatch.setattr(
+        "omlx.engine_pool.find_llama_binary",
+        lambda engine_id, path: installed.get(engine_id),
+    )
     monkeypatch.setattr(splash_mod, "_find_launcher", installed.get)
     monkeypatch.setattr(splash_mod, "_is_m1_or_m2", lambda: False)
 
@@ -1231,7 +1236,7 @@ class TestRequestTranslation:
             },
         ]
 
-        converted = splash_messages(messages)
+        converted = external_mod.openai_messages(messages)
 
         call = converted[1]["tool_calls"][0]
         assert call["type"] == "function"
@@ -1782,8 +1787,8 @@ FAKE_SERVER = textwrap.dedent("""\
 
 @pytest.fixture
 def lifecycle(tmp_path, monkeypatch, launchers):
-    monkeypatch.setattr(splash_mod, "STARTUP_POLL_SECONDS", 0.05)
-    monkeypatch.setattr(splash_mod, "WATCHDOG_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(external_mod, "STARTUP_POLL_SECONDS", 0.05)
+    monkeypatch.setattr(external_mod, "WATCHDOG_POLL_SECONDS", 0.05)
     monkeypatch.setattr(
         SplashEngine,
         "_load_tokenizer",
@@ -1838,8 +1843,10 @@ class TestLifecycle:
     async def test_start_reaches_splash_past_a_proxy(
         self, tmp_path, lifecycle, monkeypatch
     ):
-        monkeypatch.setattr(splash_mod, "STARTUP_TIMEOUT_SECONDS", 5)
-        monkeypatch.setenv("HTTP_PROXY", f"http://127.0.0.1:{splash_mod._free_port()}")
+        monkeypatch.setattr(external_mod, "STARTUP_TIMEOUT_SECONDS", 5)
+        monkeypatch.setenv(
+            "HTTP_PROXY", f"http://127.0.0.1:{external_mod._free_port()}"
+        )
         script = tmp_path / "server.py"
         script.write_text(FAKE_SERVER)
         engine = lifecycle(f'exec "{sys.executable}" "{script}" "$@"\n')
@@ -1875,7 +1882,7 @@ class TestLifecycle:
     async def test_stop_waits_for_splash_and_kills_a_stuck_one(
         self, tmp_path, monkeypatch
     ):
-        monkeypatch.setattr(splash_mod, "STOP_TIMEOUT_SECONDS", 0.5)
+        monkeypatch.setattr(external_mod, "STOP_TIMEOUT_SECONDS", 0.5)
         ready = tmp_path / "ready"
         # A Splash stand-in that outlives SIGTERM; the watchdog shell does not.
         stuck = [
@@ -1889,7 +1896,7 @@ class TestLifecycle:
         ]
         engine = _engine(tmp_path)
         engine._process = subprocess.Popen(
-            splash_mod._watchdog_command(stuck), start_new_session=True
+            external_mod._watchdog_command(stuck), start_new_session=True
         )
         group = engine._process.pid
         for _ in range(500):
@@ -1919,7 +1926,7 @@ class TestLifecycle:
         ]
         engine = _engine(tmp_path)
         engine._process = subprocess.Popen(
-            splash_mod._watchdog_command(late), start_new_session=True
+            external_mod._watchdog_command(late), start_new_session=True
         )
         group = engine._process.pid
         try:
@@ -1953,7 +1960,7 @@ class TestLifecycle:
         if dead_parent == 0:
             os._exit(0)
         os.waitpid(dead_parent, 0)
-        command = splash_mod._watchdog_command(["/bin/sleep", "60"])
+        command = external_mod._watchdog_command(["/bin/sleep", "60"])
         command[command.index(str(os.getpid()))] = str(dead_parent)
         process = subprocess.Popen(command, start_new_session=True)
         try:
@@ -2001,6 +2008,37 @@ def _pool(tmp_path, with_draft=True) -> tuple[EnginePool, EngineEntry]:
 
 
 class TestEnginePool:
+    async def test_gguf_auto_selection_respects_explicit_choice(
+        self, tmp_path, launchers, global_settings
+    ):
+        pool, entry = _pool(tmp_path)
+        launchers("actual")
+        with pytest.raises(ModelLoadingError, match="requires a GGUF"):
+            pool._external_engine_for(
+                entry, ModelSettings(external_engine="actual"), "vlm"
+            )
+        entry.model_format = "gguf"
+        assert pool.external_engine_id(entry.model_id, None) == "actual"
+        assert await pool.external_engine_problem(entry.model_id, None) == ""
+        with pytest.raises(
+            ModelLoadingError, match="llama-server executable not found"
+        ):
+            pool._external_engine_for(
+                entry, ModelSettings(external_engine="llama_cpp"), "vlm"
+            )
+        launchers("splash")
+        assert pool.external_engine_id(entry.model_id, None) == "splash"
+        chosen = await _put_model(
+            pool,
+            ModelSettings(),
+            external_engine="actual",
+            llama_options={"parallel": 2},
+        )
+        assert chosen.llama_options == {"parallel": 2}
+        assert isinstance(
+            pool._external_engine_for(entry, chosen, "vlm"), LlamaCppEngine
+        )
+
     async def test_cancelled_start_stops_splash_without_waiting_for_readiness(
         self, tmp_path, lifecycle, monkeypatch
     ):
@@ -2400,6 +2438,16 @@ async def _put_model(pool, settings: ModelSettings, **fields) -> ModelSettings:
 
 
 class TestAdminAPI:
+    async def test_custom_actual_path(self, tmp_path, global_settings):
+        path = tmp_path / "bin" / "actual-server"
+        with pytest.raises(HTTPException, match="actual-server"):
+            await _post_global(global_settings, actual_path=str(path))
+        _fake_launcher(path)
+        await _post_global(global_settings, actual_path=f" {path} ")
+        assert global_settings.to_dict()["integrations"]["actual_path"] == str(path)
+        await _post_global(global_settings, actual_path="")
+        assert global_settings.integrations.actual_path is None
+
     async def test_splash_path_is_checked_only_when_it_changes(
         self, tmp_path, launchers
     ):
@@ -2814,7 +2862,9 @@ class TestMemoryEstimate:
             options=SplashOptions(),
         )
         engine._process = MagicMock(pid=4200, **{"poll.return_value": None})
-        monkeypatch.setattr(splash_mod, "list_process_group_pids", lambda pgid: [4200])
+        monkeypatch.setattr(
+            external_mod, "list_process_group_pids", lambda pgid: [4200]
+        )
         monkeypatch.setattr(splash_mod, "get_phys_footprint", lambda pid: 0)
         parts = sum(path.stat().st_size for path in source.iterdir())
         assert engine.process_memory_bytes() == parts + streamed
@@ -2847,7 +2897,9 @@ class TestMemoryEstimate:
             options=SplashOptions(),
         )
         engine._process = MagicMock(pid=4200, **{"poll.return_value": None})
-        monkeypatch.setattr(splash_mod, "list_process_group_pids", lambda pgid: [4200])
+        monkeypatch.setattr(
+            external_mod, "list_process_group_pids", lambda pgid: [4200]
+        )
         monkeypatch.setattr(splash_mod, "get_phys_footprint", lambda pid: 0)
         weights = (model / "model.safetensors").stat().st_size
         assert engine.process_memory_bytes() == weights + streamed
@@ -2867,7 +2919,7 @@ class TestProcessMemory:
         assert engine.process_memory_bytes() == 0
         engine._process = MagicMock(pid=4200, **{"poll.return_value": None})
         monkeypatch.setattr(
-            splash_mod, "list_process_group_pids", lambda pgid: [4200, 4201]
+            external_mod, "list_process_group_pids", lambda pgid: [4200, 4201]
         )
         monkeypatch.setattr(splash_mod, "get_phys_footprint", lambda pid: 100)
 
