@@ -2610,5 +2610,13 @@
   "modal.model_settings.adapter_base_hint": "Choose the local base weights used when loading this adapter. Saved independently of profiles and other model settings.",
   "modal.model_settings.dflash_weight_bits": "Weight Bits",
   "models.oq.about_architecture_rules_body": "keep MoE routers in fp16, protect shared experts and output-critical tensors, leave vision/audio encoders unquantized, and preserve SSM state tensors.",
-  "models.oq.about_table_path": "Path"
+  "models.oq.about_table_path": "Path",
+  "models.storage.title": "Stockage des poids",
+  "models.storage.compress": "Compresser",
+  "models.storage.decompress": "Décompresser",
+  "models.storage.verify": "Vérifier",
+  "models.storage.saved": "Espace gagné : {size}",
+  "models.storage.done": "Opération terminée. Sommes de contrôle vérifiées.",
+  "models.storage.no_savings": "Aucun fragment admissible ne permet un gain de 5 %.",
+  "models.storage.help": "Déchargez d’abord le modèle et ses adaptateurs. La compression sans perte conserve les noms de fichiers, mais leur lecture nécessite oMLX. Décompressez avant un export ou une utilisation avec d’autres outils. Certains fragments restent non compressés."
 }

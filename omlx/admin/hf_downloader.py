@@ -46,6 +46,7 @@ from huggingface_hub.utils._xet import abort_xet_session
 
 from .. import gguf
 from ..oqh import format as oqh_format
+from ..weight_storage import require_standard_weights
 
 try:
     from httpx2 import RequestError as HubRequestError
@@ -1904,6 +1905,7 @@ class HFDownloader(_QueuePersistenceMixin):
             )
         files = _normalize_files(files)
 
+        require_standard_weights(self._model_dir / repo_id)
         # One download per repo folder; Hub resolves repo IDs case-insensitively.
         for task in self._tasks.values():
             if task.repo_id.lower() == repo_id.lower() and task.status in (

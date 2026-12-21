@@ -9,6 +9,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from ...weight_storage import open_weights, original_size
+
 _MODEL_OVERHEAD_FACTOR = 1.05
 _NGRAM_EMBEDDING_MARKER = ".ngram_embedding."
 
@@ -35,13 +37,13 @@ class Qwen4ExpResidencyEstimate:
 
 
 def _safetensors_header(path: Path) -> dict:
-    with path.open("rb") as file:
+    with open_weights(path) as file:
         raw_size = file.read(8)
         if len(raw_size) != 8:
             return {}
         header_size = struct.unpack("<Q", raw_size)[0]
         # A malformed file can declare a header far larger than itself.
-        if header_size > path.stat().st_size - 8:
+        if header_size > original_size(path) - 8:
             return {}
         return json.loads(file.read(header_size))
 
@@ -108,7 +110,7 @@ def qwen4_exp_residency_estimate(
     checkpoint_files = {path.resolve() for path in ple_path.glob("*.safetensors")}
     signature = tuple(
         sorted(
-            (str(path), stat.st_size, stat.st_mtime_ns)
+            (str(path), original_size(path), stat.st_mtime_ns)
             for path in checkpoint_files
             for stat in (path.stat(),)
         )

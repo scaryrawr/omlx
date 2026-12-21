@@ -31,6 +31,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 import requests
+import safetensors
 from fastapi import APIRouter, Depends, HTTPException, Request, Response
 from fastapi.responses import JSONResponse, RedirectResponse
 from packaging.version import InvalidVersion, Version
@@ -154,6 +155,12 @@ from ..websearch import (
     run_web_search_test,
 )
 from ..websearch import SUPPORTED_PROVIDERS as SUPPORTED_WEB_SEARCH_PROVIDERS
+from ..weight_storage import (
+    active_operations,
+    change_storage,
+    storage_info,
+    supports_compression,
+)
 from . import model_recommender
 from .auth import (
     REMEMBER_ME_MAX_AGE,
@@ -9206,9 +9213,18 @@ async def list_hf_models(is_admin: bool = Depends(require_admin)):
             return
         seen_names.add(model_name)
         total_size = sum(f.stat().st_size for f in model_path.rglob("*") if f.is_file())
+        storage = None
+        if source_type == "local" and supports_compression(model_path):
+            info = storage_info(model_path)
+            if info["shards"]:
+                storage = {
+                    **info,
+                    "saved": format_size(info["original"] - info["stored"]),
+                }
         models.append(
             {
                 "name": model_name,
+                "storage": storage,
                 "path": str(model_path),
                 "display_name": _model_display_name(
                     model_name,
@@ -9347,6 +9363,65 @@ def _is_listed_model_folder(path: Path) -> bool:
     return _is_model_dir(path) or gguf.is_gguf_folder(path) or is_adapter_dir(path)
 
 
+@router.post("/api/models/{model_id}/storage/{action}")
+async def model_storage(
+    model_id: str,
+    action: Literal["compress", "decompress", "verify"],
+    is_admin: bool = Depends(require_admin),
+):
+    """Manage a discovered local checkpoint without accepting filesystem paths."""
+    pool = _get_engine_pool() if _get_engine_pool else None
+    if pool is None:
+        raise HTTPException(503, "Engine pool not initialized")
+    entry = pool.get_entry(model_id)
+    if entry is None:
+        raise HTTPException(404, f"Model not found: {model_id}")
+    path = Path(entry.model_path)
+    if (
+        entry.adapter is not None
+        or entry.source_type != "local"
+        or entry.model_format == "gguf"
+        or not supports_compression(path)
+        or not any(
+            path.resolve().is_relative_to(root.resolve()) for root in pool._model_dirs
+        )
+    ):
+        raise HTTPException(400, "Select a local MLX checkpoint.")
+    async with pool._lock:
+        for manager in (_hf_downloader, _hf_uploader, _oq_manager):
+            if manager is None:
+                continue
+            for job in manager.get_tasks():
+                if job["status"] in ("completed", "failed", "cancelled"):
+                    continue
+                source = (
+                    Path(manager.model_dir) / job["repo_id"]
+                    if "model_path" not in job
+                    else Path(job["model_path"])
+                )
+                if source.resolve() == path.resolve():
+                    raise HTTPException(
+                        409,
+                        "Wait for the active model transfer or conversion to finish.",
+                    )
+        if active_operations or any(
+            Path(other.model_path).resolve() == path.resolve()
+            and (other.engine is not None or other.is_loading)
+            for other in pool._entries.values()
+        ):
+            raise HTTPException(
+                409,
+                "Unload the model and its adapters and finish other storage operations first.",
+            )
+        active_operations.add(path)
+    task = asyncio.create_task(asyncio.to_thread(change_storage, path, action))
+    task.add_done_callback(lambda _: active_operations.discard(path))
+    try:
+        return await asyncio.shield(task)
+    except (OSError, ValueError, safetensors.SafetensorError) as exc:
+        raise HTTPException(400, str(exc)) from exc
+
+
 @router.delete("/api/hf/models/{model_name}")
 async def delete_hf_model(
     model_name: str,
@@ -9361,6 +9436,12 @@ async def delete_hf_model(
 
     model_dirs = global_settings.get_effective_model_dirs()
     entry = engine_pool.get_entry(model_name) if engine_pool is not None else None
+    if (
+        active_operations
+        and entry is not None
+        and Path(entry.model_path) in active_operations
+    ):
+        raise HTTPException(409, "Wait for the storage operation to finish.")
     if entry is not None and entry.model_format == "gguf":
         await _delete_gguf_model(entry, model_dirs, engine_pool)
         _refresh_pool_after_delete(model_name, engine_pool, global_settings)

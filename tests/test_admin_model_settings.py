@@ -7,6 +7,7 @@ import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
+import mlx.core as mx
 import pydantic
 import pytest
 from fastapi import HTTPException
@@ -89,6 +90,36 @@ async def _update_settings(
 
     manager.set_settings.assert_called_once_with("ling", settings)
     return result
+
+
+@pytest.mark.asyncio
+async def test_storage_only_changes_idle_local_models(tmp_path, monkeypatch):
+    pool, entry = _failed_pool()
+    folder = tmp_path / entry.model_id
+    folder.mkdir()
+    (folder / "config.json").write_text("{}")
+    path = folder / "model.safetensors"
+    mx.save_safetensors(str(path), {"weight": mx.zeros((256, 256))})
+    original = path.read_bytes()
+    entry.model_path = str(folder)
+    pool._model_dirs = [tmp_path]
+    monkeypatch.setattr(admin_routes, "_get_engine_pool", lambda: pool)
+    adapter = copy.copy(entry)
+    adapter.adapter = object()
+    adapter.engine = object()
+    pool._entries["adapter"] = adapter
+    with pytest.raises(HTTPException) as busy:
+        await admin_routes.model_storage("ling", "compress", is_admin=True)
+    assert busy.value.status_code == 409
+    adapter.engine = None
+    with pytest.raises(HTTPException) as invalid:
+        await admin_routes.model_storage("adapter", "compress", is_admin=True)
+    assert invalid.value.status_code == 400
+    assert path.read_bytes() == original
+    result = await admin_routes.model_storage("ling", "compress", is_admin=True)
+    assert result["packed"] == 1
+    await admin_routes.model_storage("ling", "decompress", is_admin=True)
+    assert path.read_bytes() == original
 
 
 def test_base_settings_refuse_a_lora_path():

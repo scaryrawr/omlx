@@ -121,6 +121,7 @@ from ..utils.video import (
     probe_video,
     write_video_data_uri,
 )
+from ..weight_storage import tensor_keys
 from .base import (
     BaseEngine,
     GenerationOutput,
@@ -775,7 +776,6 @@ def _is_audio_weight_key(key: str) -> bool:
 
 def _has_audio_weights(model_dir: Path) -> bool:
     """Return True iff checkpoint shards or MiMo's sidecar contain audio weights."""
-    import safetensors
 
     weight_files = list(model_dir.glob("*.safetensors"))
     sidecar = _resolve_optiq_vision_sidecar(model_dir)
@@ -787,10 +787,8 @@ def _has_audio_weights(model_dir: Path) -> bool:
 
     for sf in weight_files:
         try:
-            with safetensors.safe_open(str(sf), framework="np") as f:
-                # safetensors.safe_open exposes keys() but is not a Mapping.
-                if any(_is_audio_weight_key(k) for k in f.keys()):
-                    return True
+            if any(_is_audio_weight_key(k) for k in tensor_keys(sf)):
+                return True
         except Exception:
             # Corrupt or unreadable shard — treat as no audio info, let
             # downstream loader produce its own error.
@@ -818,7 +816,6 @@ def _is_vision_tower_key(key: str) -> bool:
 
 def _has_vision_tower_weights(model_dir: Path) -> bool:
     """Return True iff any safetensors shard contains vision_tower weights."""
-    import safetensors
 
     weight_files = list(model_dir.glob("*.safetensors"))
     sidecar = _resolve_optiq_vision_sidecar(model_dir)
@@ -826,10 +823,8 @@ def _has_vision_tower_weights(model_dir: Path) -> bool:
         weight_files.append(sidecar)
 
     for sf in weight_files:
-        with safetensors.safe_open(str(sf), framework="np") as f:
-            # safetensors.safe_open exposes keys() but is not a Mapping.
-            if any(_is_vision_tower_key(k) for k in f.keys()):
-                return True
+        if any(_is_vision_tower_key(k) for k in tensor_keys(sf)):
+            return True
     return False
 
 

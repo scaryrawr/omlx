@@ -102,6 +102,7 @@ from .model_settings import (
     validate_ane_prefill,
 )
 from .oqh.format import is_oqh_checkpoint
+from .patches.compressed_weights import install_compressed_weights
 from .patches.ernie5_5.loading import draft_head_bytes as ernie5_5_draft_head_bytes
 from .patches.inkling2 import INKLING2_MODEL_TYPES
 from .patches.inkling2.dspark import (
@@ -129,6 +130,7 @@ from .utils.model_loading import (
 )
 from .utils.optional_deps import MLX_VLM_MISSING_MESSAGE, is_mlx_vlm_available
 from .utils.proc_memory import get_phys_footprint
+from .weight_storage import active_operations, require_standard_weights
 
 logger = logging.getLogger(__name__)
 
@@ -1685,6 +1687,7 @@ class EnginePool:
         from .lora_adapter import discover_adapters
         from .model_discovery import discover_models_from_dirs
 
+        install_compressed_weights()
         if isinstance(model_dirs, str):
             self._model_dirs = [Path(model_dirs)]
         elif model_dirs is not None:
@@ -1845,6 +1848,8 @@ class EnginePool:
         return model_type == "diffusion_gemma"
 
     def _raise_if_entry_unavailable(self, entry: EngineEntry) -> None:
+        if active_operations and Path(entry.model_path) in active_operations:
+            raise ModelBusyError(entry.model_id, "change weight storage")
         if entry.model_id in self._changed_adapter_ids:
             raise ModelLoadingError(
                 entry.model_id,
@@ -4609,6 +4614,13 @@ class EnginePool:
         model_settings = runtime_settings
         if model_settings is None and self._settings_manager is not None:
             model_settings = self._settings_manager.get_settings(model_id)
+
+        if (
+            getattr(model_settings, "external_engine", None)
+            or getattr(model_settings, "moe_expert_offload_enabled", False)
+            or self._distributed_deployment_for_entry(entry) is not None
+        ):
+            require_standard_weights(Path(entry.model_path))
 
         if entry.adapter is not None:
             force_lm = force_lm and self._has_mlx_lm_path(entry)

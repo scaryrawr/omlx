@@ -2610,5 +2610,13 @@
   "modal.model_settings.adapter_base_hint": "Choose the local base weights used when loading this adapter. Saved independently of profiles and other model settings.",
   "modal.model_settings.dflash_weight_bits": "Bity vah",
   "models.oq.about_architecture_rules_body": "zachovává routery MoE v fp16, chrání sdílené experty a tenzory kritické pro výstup, ponechává kodeky vidění/audia bez kvantizace a zachovává tenzory stavu SSM.",
-  "models.oq.about_table_path": "Cesta"
+  "models.oq.about_table_path": "Cesta",
+  "models.storage.title": "Uložení vah",
+  "models.storage.compress": "Komprimovat",
+  "models.storage.decompress": "Dekomprimovat",
+  "models.storage.verify": "Ověřit",
+  "models.storage.saved": "Ušetřeno: {size}",
+  "models.storage.done": "Hotovo. Kontrolní součty ověřeny.",
+  "models.storage.no_savings": "Žádná vhodná část neušetřila alespoň 5 %.",
+  "models.storage.help": "Nejprve uvolněte model a jeho adaptéry z paměti. Bezeztrátová komprese zachová názvy souborů, ale ke čtení je potřeba oMLX. Před exportem nebo použitím jiných nástrojů soubory dekomprimujte. Některé části zůstanou bez komprese."
 }

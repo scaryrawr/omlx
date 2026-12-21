@@ -2610,5 +2610,13 @@
   "modal.model_settings.adapter_base_hint": "Choose the local base weights used when loading this adapter. Saved independently of profiles and other model settings.",
   "modal.model_settings.dflash_weight_bits": "Weight Bits",
   "models.oq.about_architecture_rules_body": "keep MoE routers in fp16, protect shared experts and output-critical tensors, leave vision/audio encoders unquantized, and preserve SSM state tensors.",
-  "models.oq.about_table_path": "Path"
+  "models.oq.about_table_path": "Path",
+  "models.storage.title": "重みの保存",
+  "models.storage.compress": "圧縮",
+  "models.storage.decompress": "展開",
+  "models.storage.verify": "検証",
+  "models.storage.saved": "{size} 節約",
+  "models.storage.done": "完了しました。チェックサムを検証しました。",
+  "models.storage.no_savings": "5% 以上削減できる対象ファイルはありません。",
+  "models.storage.help": "まずモデルとアダプターをアンロードしてください。可逆圧縮ではファイル名は変わりませんが、読み込みには oMLX が必要です。エクスポートや他のツールでの使用前に展開してください。一部のファイルは圧縮されません。"
 }

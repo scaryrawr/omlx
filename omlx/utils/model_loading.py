@@ -29,6 +29,7 @@ from ..patches.mlx_vlm_minimax_m3_compat import adopt_expert_global_scales
 from ..patches.qwen35_yarn import apply_qwen35_yarn_patch, set_context_window
 from ..patches.raon1_mini import normalize_raon1_mini_model_file
 from ..patches.trusted_remote_code import apply_trusted_remote_code_patch
+from ..weight_storage import open_weights, original_size, tensor_keys
 
 try:
     import mlx_vlm.utils as mlx_vlm_utils
@@ -1534,19 +1535,12 @@ def _checkpoint_weight_prefix(
     shards = sorted(p.glob("*.safetensors"))
     if not shards:
         return None
-    try:
-        import safetensors
-    except Exception as e:
-        logger.debug("safetensors import failed for mtp weight scan: %s", e)
-        return None
-
     for shard in shards:
         try:
-            with safetensors.safe_open(str(shard), framework="numpy") as f:
-                keys = tuple(f.keys())
-                for prefix in prefixes:
-                    if any(key.startswith(prefix) for key in keys):
-                        return prefix
+            keys = tensor_keys(shard)
+            for prefix in prefixes:
+                if any(key.startswith(prefix) for key in keys):
+                    return prefix
         except Exception as e:
             logger.debug("Failed to read %s header for mtp weight scan: %s", shard, e)
     return None
@@ -1982,11 +1976,11 @@ def checkpoint_has_bf16_leaves(model_path: str) -> bool:
         return False
     for shard in shards:
         try:
-            with open(shard, "rb") as handle:
+            with open_weights(shard) as handle:
                 header_len = int.from_bytes(handle.read(8), "little")
                 # A non-safetensors file, such as a git-lfs pointer, reads as a
                 # huge length.
-                if header_len > shard.stat().st_size:
+                if header_len > original_size(shard):
                     continue
                 header = json.loads(handle.read(header_len))
         except (OSError, ValueError):

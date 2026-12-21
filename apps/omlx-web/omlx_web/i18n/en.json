@@ -2610,5 +2610,13 @@
   "modal.model_settings.adapter_base_hint": "Choose the local base weights used when loading this adapter. Saved independently of profiles and other model settings.",
   "modal.model_settings.dflash_weight_bits": "Weight Bits",
   "models.oq.about_architecture_rules_body": "keep MoE routers in fp16, protect shared experts and output-critical tensors, leave vision/audio encoders unquantized, and preserve SSM state tensors.",
-  "models.oq.about_table_path": "Path"
+  "models.oq.about_table_path": "Path",
+  "models.storage.title": "Weight storage",
+  "models.storage.compress": "Compress",
+  "models.storage.decompress": "Decompress",
+  "models.storage.verify": "Verify",
+  "models.storage.saved": "Saved {size}",
+  "models.storage.done": "Operation complete. Checksums verified.",
+  "models.storage.no_savings": "No eligible shard saved at least 5%.",
+  "models.storage.help": "Unload the model and its adapters first. Lossless compression keeps the same filenames but requires oMLX to read the weights. Decompress before exporting or using other tools. Some shards stay uncompressed."
 }

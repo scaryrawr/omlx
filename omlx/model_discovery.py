@@ -48,6 +48,7 @@ from .patches.inkling2 import INKLING2_MODEL_TYPES
 from .patches.mistral_large5 import config as mistral_large5
 from .utils.safetensors_shards import select_safetensors_weight_files
 from .video_registry import detect_video_family, load_video_spec
+from .weight_storage import open_weights, original_size, tensor_keys
 
 if TYPE_CHECKING:
     from .lora_adapter import AdapterBinding
@@ -1651,7 +1652,7 @@ def estimate_model_size(model_path: Path) -> int:
     else:
         safetensors_files = select_safetensors_weight_files(model_path)
     for f in safetensors_files:
-        total_size += f.stat().st_size
+        total_size += original_size(f)
 
     # Fallback: .bin files (older PyTorch format)
     if total_size == 0:
@@ -1665,7 +1666,7 @@ def estimate_model_size(model_path: Path) -> int:
     # Also check in subdirectories (some models store weights in subfolders)
     if total_size == 0:
         for f in model_path.glob("**/*.safetensors"):
-            total_size += f.stat().st_size
+            total_size += original_size(f)
 
     if total_size == 0:
         raise ValueError(f"No model weights found in {model_path}")
@@ -1784,7 +1785,7 @@ def _vision_weight_bytes(model_path: Path) -> int:
     total = 0
     for shard in model_path.glob("*.safetensors"):
         try:
-            with open(shard, "rb") as f:
+            with open_weights(shard) as f:
                 (header_len,) = struct.unpack("<Q", f.read(8))
                 if header_len > 512 * 1024 * 1024:  # corrupt / not safetensors
                     continue
@@ -2412,13 +2413,12 @@ def _detect_audio_input(
     incomplete = False
     for path in files:
         try:
-            with safetensors.safe_open(str(path), framework="np") as weights:
-                if any(
-                    key.removeprefix("model.").startswith(prefixes)
-                    for key in weights.keys()
-                ):
-                    return True
-        except (OSError, safetensors.SafetensorError) as exc:
+            if any(
+                key.removeprefix("model.").startswith(prefixes)
+                for key in tensor_keys(path)
+            ):
+                return True
+        except (OSError, ValueError, safetensors.SafetensorError) as exc:
             logger.warning("Cannot inspect audio input weights in %s: %s", path, exc)
             incomplete = True
     # These Gemma loaders strip orphaned audio config when its weights are absent.

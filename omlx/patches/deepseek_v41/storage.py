@@ -15,13 +15,15 @@ import os
 import struct
 import time
 from concurrent.futures import ThreadPoolExecutor, wait
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from threading import RLock
 
 import mlx.core as mx
 import mlx.nn as nn
 import numpy as np
+
+from ...weight_storage import PackedReader, open_weights
 
 RESIDENT_READ_BYTES = 8 * 1024 * 1024
 ENGRAM_FP8_WEIGHT_DTYPES = frozenset(("F8_E4M3", "F8_E4M3FN"))
@@ -140,27 +142,26 @@ def _resident_buffer(shape, dtype):
 class TensorFile:
     def __init__(self, path):
         self._lock = RLock()
-        self._file = Path(path).open("rb")  # noqa: SIM115 -- owned until close()
-        try:
+        with ExitStack() as resources:
+            self._file = resources.enter_context(open_weights(Path(path)))
             length = struct.unpack("<Q", self._file.read(8))[0]
             self.header = json.loads(self._file.read(length))
             self._start = length + 8
-            self._mapping = mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
-            self._file_size = os.fstat(self._file.fileno()).st_size
+            self._file_size = self._file.seek(0, os.SEEK_END)
+            self._mapping = None
             self._seen_pages = None
             self._last_rearm = 0.0
             # Per tensor: weights can leave the file cache while scales stay.
             self._row_reads_until = {}
             # Engram hashes select sparse rows throughout the table. Whole-tensor
             # resident reads use readinto below and do not use this mapping.
-            if hasattr(self._mapping, "madvise"):
-                self._mapping.madvise(mmap.MADV_RANDOM)
-        except Exception:
-            mapping = getattr(self, "_mapping", None)
-            if mapping is not None:
-                mapping.close()
-            self._file.close()
-            raise
+            if not isinstance(self._file, PackedReader):
+                self._mapping = resources.enter_context(
+                    mmap.mmap(self._file.fileno(), 0, access=mmap.ACCESS_READ)
+                )
+                if hasattr(self._mapping, "madvise"):
+                    self._mapping.madvise(mmap.MADV_RANDOM)
+            self._resources = resources.pop_all()
 
     def advise_rows(self, key, rows):
         """Start reading the pages of ``rows`` of ``key`` in the background."""
@@ -175,7 +176,7 @@ class TensorFile:
 
     def read(self, key, rows=None, *, metal_backed=False):
         with self._lock:
-            if self._mapping is None:
+            if self._resources is None:
                 raise RuntimeError("Engram tensor file is closed")
             entry = self.header[key]
             dtype = entry["dtype"]
@@ -185,19 +186,15 @@ class TensorFile:
             start, end = entry["data_offsets"]
             if end - start != math.prod(entry["shape"]) * dt.itemsize:
                 raise ValueError(f"Invalid tensor byte length: {key}")
-            view = np.ndarray(
-                entry["shape"],
-                dtype=dt,
-                buffer=self._mapping,
-                offset=self._start + start,
-            )
+            if start < 0 or self._start + end > self._file_size:
+                raise ValueError(f"Truncated tensor data: {key}")
             if rows is None:
                 # Avoid faulting a whole mmap alongside its resident copy.
                 # Read directly into the destination with bounded I/O requests.
                 result = (
-                    _resident_buffer(view.shape, dt)
-                    if metal_backed and view.size
-                    else np.empty(view.shape, dtype=dt)
+                    _resident_buffer(tuple(entry["shape"]), dt)
+                    if metal_backed and end > start
+                    else np.empty(entry["shape"], dtype=dt)
                 )
                 if not result.size:
                     return result, dtype
@@ -220,6 +217,14 @@ class TensorFile:
                     if nocache is not None:
                         fcntl.fcntl(self._file.fileno(), nocache, 0)
                 return result, dtype
+            if self._mapping is None:
+                raise ValueError(f"Decompress the memory-mapped table containing {key}")
+            view = np.ndarray(
+                entry["shape"],
+                dtype=dt,
+                buffer=self._mapping,
+                offset=self._start + start,
+            )
             if rows is not None:
                 rows = np.asarray(rows, dtype=np.intp)
                 if rows.size and (rows.min() < 0 or rows.max() >= view.shape[0]):
@@ -325,10 +330,10 @@ class TensorFile:
         with self._lock:
             self._seen_pages = None
             self._row_reads_until.clear()
-            if self._mapping is not None:
-                self._mapping.close()
+            if self._resources is not None:
+                self._resources.close()
+                self._resources = None
                 self._mapping = None
-            self._file.close()
 
 
 def decode_array(raw, dtype):

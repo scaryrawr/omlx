@@ -21,6 +21,7 @@ from typing import Any
 
 from ..model_discovery import _VISION_WEIGHT_PREFIXES
 from ..oqh import format as oqh_format
+from ..utils.safetensors_shards import engram_tables
 from .node_role import ROLES
 from .performance import ExecutionProfileName, NodePerformanceProfile
 from .staging import DEFAULT_REMOTE_PYTHON, is_local_host, run_remote_python
@@ -1465,31 +1466,6 @@ def _model_weight_files(
     return files, side
 
 
-def _engram_tables(config: dict[str, Any]) -> tuple[frozenset[str], tuple[str, ...]]:
-    """DeepSeek V4.1 Engram table tensors and the files that hold them.
-
-    oMLX's converter writes the tables to their own file, outside the index.
-    """
-
-    spec = config.get("omlx_deepseek_v41")
-    tables = spec.get("engram_tables") if isinstance(spec, dict) else None
-    names: set[str] = set()
-    files: set[str] = set()
-    for table in (tables or {}).values():
-        if not isinstance(table, dict):
-            continue
-        for key, into in (
-            ("weight_key", names),
-            ("scale_key", names),
-            ("bias_key", names),
-            ("weight_file", files),
-            ("scale_file", files),
-        ):
-            if isinstance(table.get(key), str):
-                into.add(table[key])
-    return frozenset(names), tuple(sorted(files))
-
-
 def inspect_safetensors_layout(model_path: str | Path) -> ModelLayout:
     """Read only safetensors headers and total weights by transformer layer."""
 
@@ -1509,7 +1485,7 @@ def inspect_safetensors_layout(model_path: str | Path) -> ModelLayout:
     split_units = _tensor_split_units(config)
     unloaded = _VISION_WEIGHT_PREFIXES + _cluster_unloaded_prefixes(config)
     mtp_prefixes = _cluster_mtp_prefixes(config)
-    engram_names, engram_files = _engram_tables(config)
+    engram_names, engram_files = engram_tables(config)
     weight_files, table_files = _model_weight_files(root, engram_files)
     for weight_file in (*weight_files, *table_files):
         # A table file outside the index may hold other source tensors too.

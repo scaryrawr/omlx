@@ -2610,5 +2610,13 @@
   "modal.model_settings.adapter_base_hint": "Choose the local base weights used when loading this adapter. Saved independently of profiles and other model settings.",
   "modal.model_settings.dflash_weight_bits": "Weight Bits",
   "models.oq.about_architecture_rules_body": "keep MoE routers in fp16, protect shared experts and output-critical tensors, leave vision/audio encoders unquantized, and preserve SSM state tensors.",
-  "models.oq.about_table_path": "Path"
+  "models.oq.about_table_path": "Path",
+  "models.storage.title": "權重儲存",
+  "models.storage.compress": "壓縮",
+  "models.storage.decompress": "解壓縮",
+  "models.storage.verify": "驗證",
+  "models.storage.saved": "已節省 {size}",
+  "models.storage.done": "操作完成，已驗證校驗碼。",
+  "models.storage.no_savings": "沒有可節省至少 5% 空間的適用分片。",
+  "models.storage.help": "請先卸載模型及其配接器。無損壓縮保留檔案名稱，但需要 oMLX 才能讀取。匯出或使用其他工具前請先解壓縮。部分分片會保持未壓縮狀態。"
 }

@@ -32,6 +32,7 @@ from ..model_discovery import _decode_hf_cache_model_id, _has_vision_subconfig
 from ..model_settings import is_qwen4_exp_model_type
 from ..oq import source_config
 from ..oqh import format as oqh_format
+from ..weight_storage import require_standard_weights
 
 logger = logging.getLogger(__name__)
 
@@ -433,6 +434,7 @@ class OQManager:
         if not _has_source_config(source):
             raise ValueError(f"Model not found: {model_path}")
 
+        require_standard_weights(source)
         config = source_config(source)
         if config.get("model_type") == "deepseek_v41":
             _validate_v41_oq_settings(oq_level, dtype, group_size)

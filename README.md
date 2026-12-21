@@ -250,6 +250,23 @@ Configure sampling parameters, chat template kwargs, TTL, model alias, model typ
   <img src="docs/images/omlx_ChatTemplateKwargs.png" alt="oMLX Chat Template Kwargs" width="480">
 </p>
 
+### Lossless model storage
+
+In **Models → Manager**, unload a local model and any adapters using it. Open the archive icon (**Weight storage**) to compress, verify or decompress its weights. The model list shows disk space saved. Loading still requires the original RAM budget. Compressed weights are decoded in memory on load, so startup times may change.
+
+**Compatibility:** This fork keeps shard filenames and replaces the contents with an oMLX-specific format. Decompress before using standard safetensors tools, another engine, cluster inference, MoE expert offload, quantization, updates, upload or an older server. Keep a backup of irreplaceable weights. Shared Hugging Face cache snapshots, LoRA adapters, native consolidated shards and GGUFs are outside the conversion path.
+
+The CLI works offline. Stop the service or unload the model before modifying its files:
+
+```sh
+omlx storage info /path/to/model
+omlx storage compress /path/to/model
+omlx storage verify /path/to/model
+omlx storage decompress /path/to/model
+```
+
+The converter byte-shuffles independent 2 MiB blocks and uses Zstandard level 1. It stores incompressible blocks verbatim and replaces a shard only if it saves more than 5%. It detects n-gram and Engram tables from the configuration, index and tensor names and leaves their entire shards available for memory mapping. No offload setting is required. Each conversion temporarily needs space for one shard. It verifies the reconstructed SHA-256 before atomic replacement. Interrupted runs can be resumed by repeating the command. Verification checks compressed data against its original SHA-256 and validates the headers of uncompressed shards.
+
 ### LoRA adapters
 
 Download a Hugging Face PEFT LoRA adapter such as [harness-hub/LFM3-1.7B-pi](https://huggingface.co/harness-hub/LFM3-1.7B-pi), or place `adapter_config.json` and `adapter_model.safetensors` together in a folder under your model directories. Each adapter appears as its own model, named after its folder, without writing a merged copy of the base weights.

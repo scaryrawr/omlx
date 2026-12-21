@@ -7,6 +7,8 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from ...weight_storage import open_weights, original_size
+
 
 @dataclass(frozen=True)
 class EngramResidencyEstimate:
@@ -26,7 +28,7 @@ class EngramResidencyEstimate:
 @lru_cache(maxsize=128)
 def header_with_offset(filename, size, mtime_ns):
     """A shard's safetensors header and the file offset of its tensor data."""
-    with open(filename, "rb") as file:
+    with open_weights(Path(filename)) as file:
         raw = file.read(8)
         if len(raw) != 8:
             raise ValueError("Truncated safetensors header")
@@ -47,7 +49,11 @@ def checkpoint_signature(model_path):
     files.extend(path.glob("*.safetensors"))
     files.extend((path / "engram").glob("*.safetensors"))
     return tuple(
-        (str(f), st.st_size, st.st_mtime_ns)
+        (
+            str(f),
+            original_size(f) if f.suffix == ".safetensors" else st.st_size,
+            st.st_mtime_ns,
+        )
         for f in sorted(files)
         for st in (f.stat(),)
     )

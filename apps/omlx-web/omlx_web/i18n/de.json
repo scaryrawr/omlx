@@ -2610,5 +2610,13 @@
   "modal.model_settings.adapter_base_hint": "Choose the local base weights used when loading this adapter. Saved independently of profiles and other model settings.",
   "modal.model_settings.dflash_weight_bits": "Bits pro Gewicht",
   "models.oq.about_architecture_rules_body": "halten MoE-Router in fp16, schützen gemeinsame Experten und ausgabekritische Tensoren, lassen Bild-/Audio-Encoder unquantisiert und erhalten SSM-Zustandstensoren.",
-  "models.oq.about_table_path": "Pfad"
+  "models.oq.about_table_path": "Pfad",
+  "models.storage.title": "Gewichtsspeicher",
+  "models.storage.compress": "Komprimieren",
+  "models.storage.decompress": "Entpacken",
+  "models.storage.verify": "Prüfen",
+  "models.storage.saved": "{size} gespart",
+  "models.storage.done": "Vorgang abgeschlossen. Prüfsummen geprüft.",
+  "models.storage.no_savings": "Kein geeigneter Teil sparte mindestens 5 %.",
+  "models.storage.help": "Entladen Sie zuerst das Modell und seine Adapter. Die verlustfreie Komprimierung behält die Dateinamen bei, erfordert aber oMLX zum Lesen. Vor dem Export oder der Verwendung anderer Tools entpacken. Einige Teile bleiben unkomprimiert."
 }

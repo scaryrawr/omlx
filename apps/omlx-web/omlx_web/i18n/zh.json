@@ -2610,5 +2610,13 @@
   "modal.model_settings.adapter_base_hint": "Choose the local base weights used when loading this adapter. Saved independently of profiles and other model settings.",
   "modal.model_settings.dflash_weight_bits": "权重位宽",
   "models.oq.about_architecture_rules_body": "保持 MoE 路由器为 fp16，保护共享专家和输出关键张量，保持视觉/音频编码器未量化，并保留 SSM 状态张量。",
-  "models.oq.about_table_path": "路径"
+  "models.oq.about_table_path": "路径",
+  "models.storage.title": "权重存储",
+  "models.storage.compress": "压缩",
+  "models.storage.decompress": "解压",
+  "models.storage.verify": "验证",
+  "models.storage.saved": "已节省 {size}",
+  "models.storage.done": "操作完成，校验和已验证。",
+  "models.storage.no_savings": "没有可节省至少 5% 空间的适用分片。",
+  "models.storage.help": "请先卸载模型及其适配器。无损压缩保留文件名，但需要 oMLX 才能读取。导出或使用其他工具前请先解压。部分分片会保持未压缩状态。"
 }

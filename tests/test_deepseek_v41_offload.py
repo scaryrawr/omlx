@@ -16,6 +16,7 @@ from omlx.patches.deepseek_v41.convert import convert
 from omlx.patches.deepseek_v41.loading import load
 from omlx.patches.deepseek_v41.residency import deepseek_v41_residency_estimate
 from omlx.patches.deepseek_v41.storage import DiskEngramEmbedding, EngramPrefetch
+from omlx.weight_storage import change_storage
 
 
 def table(tmp_path):
@@ -787,6 +788,26 @@ def test_resident_read_rejects_unexpected_eof(tmp_path, monkeypatch, failed_key)
         if hasattr(storage.fcntl, "F_NOCACHE"):
             assert toggles and toggles == [1, 0] * (len(toggles) // 2)
     finally:
+        disk.close()
+
+
+def test_packed_resident_tensor_with_offloaded_table(tmp_path):
+    (tmp_path / "config.json").write_text('{"model_type":"deepseek_v41"}')
+    weight = tmp_path / "model-1.safetensors"
+    table_path = tmp_path / "model-2.safetensors"
+    rows = np.arange(128 * 32, dtype=np.float32).reshape(128, 32)
+    raw_safetensors(weight, {"projection": (np.ones_like(rows), "F32")})
+    raw_safetensors(table_path, {"layers.0.engram.embed.weight": (rows, "F32")})
+    assert change_storage(tmp_path, "compress")["packed"] == 1
+    reader = storage.TensorFile(weight)
+    disk = storage.TensorFile(table_path)
+    try:
+        np.testing.assert_array_equal(reader.read("projection")[0], np.ones_like(rows))
+        np.testing.assert_array_equal(
+            disk.read("layers.0.engram.embed.weight", [4, 9, 4])[0], rows[[4, 9, 4]]
+        )
+    finally:
+        reader.close()
         disk.close()
 
 

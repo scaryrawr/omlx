@@ -6,10 +6,32 @@ from __future__ import annotations
 import logging
 import re
 from pathlib import Path
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
 _MODEL_SHARD_RE = re.compile(r"^model-(\d+)-of-(\d+)\.safetensors$")
+
+
+def engram_tables(config: dict[str, Any]) -> tuple[frozenset[str], tuple[str, ...]]:
+    """DeepSeek V4.1 table names and files, including out-of-index sidecars."""
+    spec = config.get("omlx_deepseek_v41")
+    tables = spec.get("engram_tables") if isinstance(spec, dict) else None
+    names: set[str] = set()
+    files: set[str] = set()
+    for table in (tables or {}).values():
+        if not isinstance(table, dict):
+            continue
+        for key, into in (
+            ("weight_key", names),
+            ("scale_key", names),
+            ("bias_key", names),
+            ("weight_file", files),
+            ("scale_file", files),
+        ):
+            if isinstance(table.get(key), str):
+                into.add(table[key])
+    return frozenset(names), tuple(sorted(files))
 
 
 def select_safetensors_weight_files(model_path: Path) -> list[Path]:

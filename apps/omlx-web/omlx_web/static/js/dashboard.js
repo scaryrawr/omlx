@@ -631,6 +631,9 @@
             hfTokenInvalid: false,
             _hfRefreshTimer: null,
             hfDeleteConfirm: null,
+            storageModel: null,
+            storageBusy: false,
+            storageMessage: '',
             // Lowercased repo ID -> {files, size} from the last update check.
             hfUpdates: {},
             hfUpdatesChecking: false,
@@ -8632,6 +8635,35 @@
                     }
                 } catch (err) {
                     console.error('Failed to remove task:', err);
+                }
+            },
+
+            openStorage(model) {
+                this.storageModel = model;
+                this.storageMessage = '';
+                this.$refs.weightStorage.showModal();
+            },
+            async changeStorage(action) {
+                if (this.storageBusy) return;
+
+                const name = this.storageModel.name;
+                this.storageBusy = true;
+                this.storageMessage = '';
+
+                try {
+                    const response = await fetch(`/admin/api/models/${encodeURIComponent(name)}/storage/${action}`, {method: 'POST'});
+                    const data = await response.json();
+
+                    if (!response.ok) throw new Error(this.formatApiError(data.detail) || response.statusText);
+
+                    this.storageMessage = window.t(action === 'compress' && !data.packed
+                        ? 'models.storage.no_savings' : 'models.storage.done');
+                } catch (error) {
+                    this.storageMessage = error.message;
+                } finally {
+                    await this.loadHFModels();
+                    this.storageModel = this.hfModels.find(model => model.name === name) || this.storageModel;
+                    this.storageBusy = false;
                 }
             },
 

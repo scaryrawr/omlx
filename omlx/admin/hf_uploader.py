@@ -31,6 +31,7 @@ from ..oq import (
 from ..oqh import format as oqh_format
 from ..patches.inkling2.dspark import bundled_inkling2_dspark_path
 from ..patches.minimax_m3_dspark import bundled_dspark_path
+from ..weight_storage import require_standard_weights
 
 logger = logging.getLogger(__name__)
 
@@ -776,6 +777,7 @@ class HFUploader:
                 f"Not a valid model directory (no config.json): {model_path}"
             )
 
+        require_standard_weights(source)
         repo_id = repo_id.strip()
         if "/" not in repo_id or len(repo_id.split("/")) != 2:
             raise ValueError(

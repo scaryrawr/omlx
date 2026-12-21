@@ -59,6 +59,7 @@ Send `X-oMLX-Cache: off` on the same endpoints to skip both reading and writing 
 | `GET /admin/api/adapters/{adapter_id}/base` | Read the saved override, resolved base, local base candidates, and whether the base can be changed |
 | `PUT /admin/api/adapters/{adapter_id}/base` | Set a base override with `{"base_model_id": "<model id>"}` or clear it with `{"base_model_id": null}` |
 | `POST /admin/api/models/{model_id}/load`, `.../unload` | Load or unload a model |
+| `POST /admin/api/models/{model_id}/storage/{action}` | `compress`, `verify` or `decompress` an unloaded local MLX checkpoint. Returns `stored` and `original` bytes, `packed` shard count and `shards` examined. Unload adapters that use the model first. |
 | `POST /admin/api/models/{model_id}/requests/{request_id}/abort` | Stop one waiting, prefilling, or generating request and keep the model loaded |
 | `POST /admin/api/reload` | Rescan the model directories |
 | `PUT /admin/api/models/{model_id}/settings` | Update per-model settings (sampling, context, aliases, acceleration) |

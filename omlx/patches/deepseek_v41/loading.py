@@ -21,6 +21,8 @@ from ...oqh import format as oqh_format
 from ...oqh.modules import from_tensors as oqh_module
 from ...oqh.trellis import WORDS, TrellisExperts, TrellisLinear
 from ...oqh.trellis import install as install_trellis
+from ...weight_storage import PackedReader, open_weights
+from ..compressed_weights import load_packed
 from ..mlx_lm_mtp import get_mtp_depth
 from .a8 import MIN_TOKENS_FLOOR, tag_dense_a8
 from .config import ModelConfig
@@ -65,11 +67,14 @@ class _ShardWithoutKeys:
 def _load_shard(path, skip=()):
     # The model retains a full Metal copy. Avoid filling the unified file cache
     # with a second copy of hundreds of GiB of ordinary checkpoint weights.
-    with Path(path).open("rb") as reader:
+    with open_weights(Path(path)) as reader:
         nocache = getattr(fcntl, "F_NOCACHE", None)
         if nocache is not None:
             fcntl.fcntl(reader.fileno(), nocache, 1)
-        values = mx.load(_ShardWithoutKeys(reader, skip) if skip else reader)
+        if isinstance(reader, PackedReader):
+            values = load_packed(reader, skip=skip)
+        else:
+            values = mx.load(_ShardWithoutKeys(reader, skip) if skip else reader)
         # File-object reads must finish before the descriptor is closed.
         mx.eval(values)
     # CPU file reads alone do not submit GPU work. Establish Metal residency

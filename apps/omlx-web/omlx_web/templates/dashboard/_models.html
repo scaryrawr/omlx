@@ -124,7 +124,7 @@
                                         {{ t('settings.models.table.status') }}
                                         <span x-show="managerSortBy === 'loaded'" x-text="managerSortOrder === 'asc' ? '▲' : '▼'" class="text-caption"></span>
                                     </div>
-                                    <div class="w-20 text-center"></div>
+                                    <div class="w-24 text-center"></div>
                                 </div>
 
                                 <!-- Table Body -->
@@ -185,14 +185,25 @@
                                                       x-text="model.model_format === 'lora' ? 'lora' : (managerModelInfo(model.name)?.model_type || 'llm')"></span>
                                             </div>
                                             <!-- Size -->
-                                            <div class="hidden sm:block w-24 text-center text-xs text-neutral-500 tabular-nums" x-text="model.size_formatted"></div>
+                                            <div class="hidden sm:block w-24 text-center text-xs text-neutral-500 tabular-nums">
+                                                <span x-text="model.size_formatted"></span>
+                                                <span class="block text-emerald-600" x-show="model.storage?.packed" x-text="model.storage?.packed ? '−' + model.storage.saved : ''"></span>
+                                            </div>
                                             <div class="hidden sm:block w-20 flex-shrink-0">
                                                 <template x-if="managerModelInfo(model.name)">
                                                     {{ ui.model_status('managerModelInfo(model.name)') }}
                                                 </template>
                                             </div>
                                             <!-- Actions: as wide as the header column so rows without settings align -->
-                                            <div class="flex items-center justify-end gap-1 shrink-0 min-w-20">
+                                            <div class="flex items-center justify-end gap-1 shrink-0 min-w-24">
+                                                <template x-if="model.storage && managerModelInfo(model.name)">
+                                                    <button type="button" @click="openStorage(model)" aria-haspopup="dialog"
+                                                            class="p-1.5 rounded-lg hover:bg-neutral-100"
+                                                            :class="model.storage.packed ? 'text-emerald-600' : 'text-neutral-400 hover:text-neutral-700'"
+                                                            :title="window.t('models.storage.title')" :aria-label="window.t('models.storage.title') + ': ' + model.name">
+                                                        <i data-lucide="archive" class="w-4 h-4"></i>
+                                                    </button>
+                                                </template>
                                                 <template x-if="managerModelInfo(model.name)">
                                                     <button @click="openModelSettingsFromManager(model.name)"
                                                             class="p-1.5 text-neutral-400 hover:text-neutral-700 hover:bg-neutral-100 rounded-lg transition-all"
@@ -228,6 +239,26 @@
                             </div>
                         </div>
                     </div>
+
+                    <dialog x-ref="weightStorage" aria-labelledby="weight-storage-title" @cancel="if (storageBusy) $event.preventDefault()"
+                            class="m-auto rounded-2xl p-6 max-w-lg bg-white text-neutral-900 shadow-xl backdrop:bg-black/50">
+                        <h3 id="weight-storage-title" class="text-lg font-semibold">{{ t('models.storage.title') }}</h3>
+                        <p class="mt-1 text-sm break-words" x-text="storageModel?.name"></p>
+                        <p class="mt-3 text-sm text-neutral-500">{{ t('models.storage.help') }}</p>
+                        <p class="mt-3 text-sm tabular-nums" x-text="storageModel?.size_formatted"></p>
+                        <p class="text-sm text-emerald-600" x-show="storageModel?.storage?.packed"
+                           x-text="window.t('models.storage.saved').replace('{size}', storageModel?.storage?.saved || '')"></p>
+                        <progress x-show="storageBusy" class="mt-4 w-full" aria-label="{{ t('models.storage.title') }}"></progress>
+                        <p class="text-sm mt-3 break-words" role="status" x-text="storageMessage"></p>
+                        <div class="mt-5 flex flex-wrap items-center justify-end gap-2">
+                            <button type="button" class="px-3 py-2 text-sm" :disabled="storageBusy" @click="$refs.weightStorage.close()">{{ t('cluster.common.close') }}</button>
+                            <button type="button" class="px-3 py-2 text-sm rounded-lg border border-neutral-200 disabled:opacity-50"
+                                    x-show="storageModel?.storage?.packed" :disabled="storageBusy" @click="changeStorage('verify')">{{ t('models.storage.verify') }}</button>
+                            <button type="button" class="px-3 py-2 text-sm rounded-lg bg-neutral-900 text-white disabled:opacity-50" :disabled="storageBusy"
+                                    @click="changeStorage(storageModel.storage.packed ? 'decompress' : 'compress')"
+                                    x-text="window.t(storageModel?.storage?.packed ? 'models.storage.decompress' : 'models.storage.compress')"></button>
+                        </div>
+                    </dialog>
 
                     <!-- ==================== DOWNLOADER TAB ==================== -->
                     <div x-show="modelsTab === 'downloader'" x-cloak>

@@ -27,6 +27,7 @@ from pathlib import Path
 
 from ._version import __version__
 from .torch_runtime import latest_transformers, torch_runtime
+from .weight_storage import change_storage, storage_info
 
 
 def _positive_float(value: str) -> float:
@@ -1454,6 +1455,17 @@ Examples:
     )
     subparsers = parser.add_subparsers(dest="command", help="Commands")
 
+    storage = subparsers.add_parser(
+        "storage", help="Manage lossless local MLX weight compression"
+    )
+    storage.add_argument("action", choices=("info", "compress", "verify", "decompress"))
+    storage.add_argument(
+        "folders",
+        nargs="+",
+        type=Path,
+        help="Local model directories (unload before changing storage)",
+    )
+
     for name, help_text in (
         ("start", "Start oMLX as a managed background server"),
         ("stop", "Stop the managed background oMLX server"),
@@ -1967,7 +1979,22 @@ Example directory structure:
     else:
         if extra_args:
             parser.error(f"unrecognized arguments: {' '.join(extra_args)}")
-        if args.command == "serve":
+        if args.command == "storage":
+            for folder in args.folders:
+                try:
+                    info = (
+                        storage_info(folder)
+                        if args.action == "info"
+                        else change_storage(folder, args.action)
+                    )
+                except (ValueError, OSError) as exc:
+                    parser.error(str(exc))
+                print(
+                    f"{folder}: {info['packed']}/{info['shards']} compressed, "
+                    f"{info['stored']:,} of {info['original']:,} bytes ({args.action} complete)",
+                    flush=True,
+                )
+        elif args.command == "serve":
             if (
                 getattr(args, "memory_guard", None) == "off"
                 and getattr(args, "memory_guard_gb", None) is not None
