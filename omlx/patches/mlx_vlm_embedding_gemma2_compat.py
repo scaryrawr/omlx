@@ -17,7 +17,10 @@ def _resolve_subprocessors(
     subprocessors = cls._get_arguments_from_pretrained(
         pretrained_model_name_or_path, processor_dict, **kwargs
     )
-    processor_dict.update(zip(cls.get_attributes(), subprocessors))
+    # mlx-vlm returns all four components even when Transformers has removed
+    # video_processor from the modality mapping used by get_attributes().
+    names = ("feature_extractor", "image_processor", "tokenizer", "video_processor")
+    processor_dict.update(zip(names, subprocessors, strict=True))
     return processor_dict, kwargs
 
 
