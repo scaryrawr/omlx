@@ -1422,7 +1422,7 @@ def test_muse_a8_patch_installs_both_wrappers(monkeypatch):
     assert Attention._omlx_oq_a8_original_call is attn_before
 
 
-def test_muse_a8_patch_waits_for_vendored_module(monkeypatch):
+def test_muse_a8_patch_waits_for_model_load(monkeypatch):
     from omlx.patches import mlx_vlm_muse_glimmer_compat as muse_compat
     from omlx.patches import qwen35_oq_a8 as dispatch
 

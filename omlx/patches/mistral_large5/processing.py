@@ -1,53 +1,20 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tokenizer and Pixtral multimodal processor loading for Mistral Large 5."""
 
-import base64
 import json
-import re
 from pathlib import Path
 from typing import Any
 
 from mlx_vlm.models.base import load_chat_template
 from mlx_vlm.models.mistral3.processing_mistral3 import Mistral3Processor
 from mlx_vlm.models.pixtral.image_processing_pixtral import PixtralImageProcessor
-from tokenizers import (
-    AddedToken,
-    Regex,
-    Tokenizer,
-    decoders,
-    pre_tokenizers,
-    processors,
-)
-from tokenizers.models import BPE
-from tokenizers.pre_tokenizers import ByteLevel, Split
+from mlx_vlm.tools.parsers import mistral
+from tokenizers import AddedToken, Tokenizer
 from transformers import AutoTokenizer, PreTrainedTokenizerFast
+from transformers.integrations.mistral import MistralConverter
 
 from ..effort_history import EffortHistory, EffortPlan
 from .config import ModelConfig
-
-THINK_START = "[THINK]"
-THINK_END = "[/THINK]"
-TOOL_CALL_START = "[TOOL_CALLS]"
-ARGS_MARKER = "[ARGS]"
-
-_TOOL_CALL_RE = re.compile(
-    r"\[TOOL_CALLS\]([^\[]+?)\[ARGS\](.*?)(?=\[TOOL_CALLS\]|$)", re.DOTALL
-)
-
-
-def parse_mistral5_tool_calls(text: str) -> list[dict[str, Any]]:
-    """Parse Mistral v13/v15 [TOOL_CALLS]name[ARGS]{...} payloads."""
-    calls: list[dict[str, Any]] = []
-    for match in _TOOL_CALL_RE.finditer(text):
-        name = match.group(1).strip()
-        raw_args = match.group(2).strip()
-        try:
-            args = json.loads(raw_args) if raw_args else {}
-        except json.JSONDecodeError:
-            args = raw_args
-        calls.append({"name": name, "arguments": args})
-    return calls
-
 
 CHAT_TEMPLATE = """\
 {{- bos_token -}}
@@ -202,83 +169,19 @@ class MistralEffortHistory(EffortHistory):
         )
 
 
-def _bytes_to_unicode() -> dict[int, str]:
-    bs = (
-        list(range(ord("!"), ord("~") + 1))
-        + list(range(ord("¡"), ord("¬") + 1))
-        + list(range(ord("®"), ord("ÿ") + 1))
-    )
-    cs = bs[:]
-    n = 0
-    for b in range(256):
-        if b not in bs:
-            bs.append(b)
-            cs.append(256 + n)
-            n += 1
-    return dict(zip(bs, [chr(c) for c in cs]))
-
-
 def tekken_tokenizer(tekken_path: Path) -> Tokenizer:
     """Build a bit-exact HuggingFace fast tokenizer from a Mistral Tekken v15 json."""
     data = json.loads(tekken_path.read_text(encoding="utf-8"))
-    cfg = data["config"]
-    num_special = int(cfg["default_num_special_tokens"])
-    vocab_size = int(cfg["default_vocab_size"])
-    inner_vocab_size = vocab_size - num_special
-    pattern = cfg["pattern"]
-
-    bpe_ranks: dict[bytes, int] = {}
-    for item in data["vocab"][:inner_vocab_size]:
-        bpe_ranks[base64.b64decode(item["token_bytes"])] = int(item["rank"])
-
-    byte_encoder = _bytes_to_unicode()
-
-    def b2s(b: bytes) -> str:
-        return "".join(byte_encoder[x] for x in b)
-
-    vocab: dict[str, int] = {}
-    special_tokens = list(data["special_tokens"])
-    for idx in range(len(special_tokens), num_special):
-        special_tokens.append(
-            {"rank": idx, "token_str": f"<SPECIAL_{idx}>", "is_control": True}
-        )
-    for sp in special_tokens:
-        vocab[sp["token_str"]] = int(sp["rank"])
-
-    merges: list[tuple[bytes, bytes, int]] = []
-    for tok_bytes, rank in bpe_ranks.items():
-        vocab[b2s(tok_bytes)] = num_special + rank
-        if len(tok_bytes) == 1:
-            continue
-        local = []
-        for split_idx in range(1, len(tok_bytes)):
-            left, right = tok_bytes[:split_idx], tok_bytes[split_idx:]
-            if left in bpe_ranks and right in bpe_ranks:
-                local.append((left, right, rank))
-        local.sort(key=lambda item: (bpe_ranks[item[0]], bpe_ranks[item[1]]))
-        merges.extend(local)
-    merges.sort(key=lambda item: item[2])
-    merges_str = [(b2s(left), b2s(right)) for left, right, _ in merges]
-
-    tok = Tokenizer(BPE(vocab, merges_str, fuse_unk=False))
-    tok.model.ignore_merges = True
-    tok.pre_tokenizer = pre_tokenizers.Sequence(
-        [
-            Split(Regex(pattern), behavior="isolated", invert=False),
-            ByteLevel(add_prefix_space=False, use_regex=False),
-        ]
-    )
-    tok.decoder = decoders.ByteLevel()
-    tok.post_processor = processors.ByteLevel(trim_offsets=False)
-    tok.add_tokens(
-        [
-            AddedToken(
-                sp["token_str"], normalized=False, special=bool(sp["is_control"])
-            )
-            for sp in special_tokens
-        ]
-    )
-    return tok
+    # Transformers marks every reserved token special. Tekken v15 keeps
+    # non-control tokens such as [THINK] visible during decoding.
+    visible = [t["token_str"] for t in data["special_tokens"] if not t["is_control"]]
+    converter = MistralConverter(vocab_file=str(tekken_path))
+    converter.additional_special_tokens = [
+        t for t in converter.additional_special_tokens if t.content not in visible
+    ]
+    tokenizer = converter.converted()
+    tokenizer.add_tokens([AddedToken(token, normalized=False) for token in visible])
+    return tokenizer
 
 
 def write_tokenizer_files(
@@ -374,9 +277,9 @@ def load_tokenizer(path: Path, *, trust_remote_code: bool = False) -> Any:
         )
     load_chat_template(tokenizer, str(path))
     tokenizer.has_tool_calling = True
-    tokenizer.tool_call_start = TOOL_CALL_START
-    tokenizer.tool_call_end = ""
-    tokenizer.tool_parser = parse_mistral5_tool_calls
+    tokenizer.tool_call_start = mistral.tool_call_start
+    tokenizer.tool_call_end = mistral.tool_call_end
+    tokenizer.tool_parser = mistral.parse_tool_call
     return tokenizer
 
 

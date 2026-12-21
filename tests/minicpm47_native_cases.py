@@ -760,7 +760,7 @@ def test_real_omlx_generation_batch_with_native_dspark(temperature):
     assert all(output.uid == uid for output in responses)
     assert responses[-1].finish_reason == "length"
     assert all(output.finish_reason is None for output in responses[:-1])
-    assert not adapter._minicpm_speculative_transactions
+    assert not adapter._speculative_transactions
     if temperature == 0:
         reference_cache = target.language_model.make_cache()
         tokens = mx.array([[2, 3, 4, 5]])
@@ -809,7 +809,7 @@ def test_real_generation_sampler_failure_aborts_verify_and_cancellation_releases
     ):
         for _ in range(12):
             generator.next()
-    assert not adapter._minicpm_speculative_transactions
+    assert not adapter._speculative_transactions
     assert len(snapshots) == 1
     cache, before = snapshots[0]
     for entry, expected in zip(cache, before, strict=True):
@@ -820,7 +820,7 @@ def test_real_generation_sampler_failure_aborts_verify_and_cancellation_releases
                 np.testing.assert_array_equal(np.array(value), reference)
     generator.remove([uid])
     assert uid not in drafter._rows
-    assert not adapter._minicpm_speculative_transactions
+    assert not adapter._speculative_transactions
     generator.close()
 
 
@@ -871,7 +871,7 @@ def test_real_omlx_dspark_greedy_batch_with_different_full_histories():
             tokens = mx.array([[token]])
         assert [output.token for output in responses[uid]] == expected
         assert responses[uid][-1].finish_reason == "length"
-    assert not adapter._minicpm_speculative_transactions
+    assert not adapter._speculative_transactions
     generator.close()
     assert not drafter._rows
 

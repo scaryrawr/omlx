@@ -110,7 +110,7 @@ dependencies = [
     "openai-harmony",
     # Cohere Command/Cohere2 output parser for reasoning and tool calls
     "cohere_melody>=0.9.0",
-    "mlx-vlm @ git+https://github.com/Neywa-Labs/mlx-vlm@658fdab8e6a899402ebc9b534bb87f53c1d04615",
+    "mlx-vlm @ git+https://github.com/Neywa-Labs/mlx-vlm@d33c382e7e939a33ff1d6d7ed5eafbac2bd40c1f",
     # mlx-vlm requires mlx-audio>=0.6.2 in the shared runtime.
     "mlx-audio @ git+https://github.com/Neywa-Labs/mlx-audio@9a37a29a08b4ccefb21703cf2906a620b54863a9",
     "Pillow>=9.0.0",

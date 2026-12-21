@@ -1118,7 +1118,7 @@ def test_muse_glimmer_q4_attention_wrapper_matches_bf16_reference(monkeypatch):
     )
 
     inputs = mx.random.normal((1, 64, 128)).astype(mx.bfloat16)
-    patched = patched_call(attn, inputs, mask=None, cache=None)
+    patched = patched_call(attn, inputs, mask=None, cache=None, verify_block=False)
     reference = original_call(attn, inputs, mask=None, cache=None)
     mx.eval(patched, reference)
 
@@ -1148,12 +1148,10 @@ def _install_muse_qmm_spy(monkeypatch):
     return calls
 
 
-def test_muse_glimmer_q4_patch_leaves_module_to_vendored_load(monkeypatch):
+def test_muse_glimmer_q4_patch_waits_for_model_load(monkeypatch):
     from omlx.patches import mlx_vlm_muse_glimmer_compat as muse_compat
     from omlx.patches import qwen35_q4_mlp as q4patch
 
-    # Other VLMs start before any Muse load; upstream muse_glimmer must not
-    # be cached ahead of the vendored module.
     monkeypatch.setattr(muse_compat, "_APPLIED", False)
     monkeypatch.setattr(q4patch, "_MUSE_PATCHED", False)
     monkeypatch.setattr(q4patch, "_has_native_qmm", lambda: True)

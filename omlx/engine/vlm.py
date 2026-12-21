@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 
 import mlx.core as mx
 import numpy as np
+from mlx_vlm.models.muse_glimmer import MuseGlimmerVideoProcessor
 from mlx_vlm.utils import get_model_type
 
 from ..api.media_options import merge_mm_processor_kwargs
@@ -115,7 +116,6 @@ from ..utils.sampling import seed_request_stream
 from ..utils.video import (
     NATIVE_VIDEO_MAX_FRAMES,
     NATIVE_VIDEO_MODEL_TYPES,
-    GlimmerVideoProcessor,
     attach_native_video_processor,
     estimate_native_video_tokens,
     expand_video_parts,
@@ -3185,9 +3185,6 @@ class VLMBatchedEngine(BaseEngine):
 
                 apply_qwen35_q4_mlp_patch()
                 apply_qwen35_q4_prefill_linear_patch(self._vlm_model)
-                # Muse Glimmer rides the same native qmm tile (MLP plus the
-                # q/gate/o attention projections); no-op unless the muse
-                # compat patch installed the vendored module.
                 apply_muse_glimmer_q4_prefill_patch()
             except Exception:
                 logger.debug("Qwen q4 MLP prefill patch not applied", exc_info=True)
@@ -3398,7 +3395,7 @@ class VLMBatchedEngine(BaseEngine):
     def prepare_dflash_target(self) -> Any:
         """Return the model a DFlash drafter binds to, ready for captures.
 
-        Language models without speculative rollback (Muse Glimmer) gain
+        Language models without speculative rollback gain
         layer captures and rollback here, before the drafter binds.
         """
         language_model = self._vlm_model.language_model
@@ -3635,8 +3632,7 @@ class VLMBatchedEngine(BaseEngine):
                 )
             )
         except Exception as e:
-            # The upstream formatter has no video placeholders; falling back
-            # would send frames the prompt never references.
+            # Some upstream formatters omit the video placeholders.
             if num_videos or model_type == "minicpmv4_7":
                 raise
             logger.debug(
@@ -3750,12 +3746,19 @@ class VLMBatchedEngine(BaseEngine):
         are part of the identity along with the clip contents.
         """
         processor = getattr(self._processor, "video_processor", None)
-        sampling = ":".join(
-            str(getattr(processor, name, None))
-            for name in ("fps", "min_frames", "max_frames", "min_pixels", "max_pixels")
-        )
-        if isinstance(processor, GlimmerVideoProcessor):
-            sampling += ":glimmer:" + processor.cache_key
+        if isinstance(processor, MuseGlimmerVideoProcessor):
+            sampling = json.dumps(processor.to_dict(), sort_keys=True)
+        else:
+            sampling = ":".join(
+                str(getattr(processor, name, None))
+                for name in (
+                    "fps",
+                    "min_frames",
+                    "max_frames",
+                    "min_pixels",
+                    "max_pixels",
+                )
+            )
         return hashlib.sha256(
             f"video:{sampling}:{','.join(video_hashes)}".encode()
         ).hexdigest()
@@ -4770,11 +4773,14 @@ class VLMBatchedEngine(BaseEngine):
         ):
             return features
         try:
-            # The vision tower encodes a video grid exactly like an image grid.
-            features = self._compute_vision_features(
-                extra_model_inputs["pixel_values_videos"],
-                {"image_grid_thw": extra_model_inputs.get("video_grid_thw")},
-            )
+            pixels = extra_model_inputs["pixel_values_videos"]
+            grid = extra_model_inputs.get("video_grid_thw")
+            if self.model_type == "muse_glimmer":
+                features = self._vlm_model._encode_vision(pixels, grid, is_video=True)
+            else:
+                features = self._compute_vision_features(
+                    pixels, {"image_grid_thw": grid}
+                )
         except Exception:
             logger.debug(
                 "Video feature computation failed, using full pipeline", exc_info=True
@@ -5025,13 +5031,6 @@ class VLMBatchedEngine(BaseEngine):
         # Images with cached features and grids skip the image processor.
         fast_cached_features = None
         inputs = None
-        if videos and model_type == "muse_glimmer":
-            prompt, pixels, grids = self._processor.video_processor.prepare(
-                prompt, [Path(path) for path in videos]
-            )
-            inputs = prepare_inputs(self._processor, prompts=[prompt])
-            inputs["pixel_values_videos"] = mx.array(pixels)
-            inputs["video_grid_thw"] = mx.array(grids)
         if num_audios == 0 and num_videos == 0 and not nemotron:
             fast = self._try_build_cached_vision_inputs(prompt, images)
             if fast is not None:
@@ -5094,6 +5093,15 @@ class VLMBatchedEngine(BaseEngine):
                 None,
             )
             texts = [item for item in prompts if isinstance(item, str)]
+            if (
+                model_type == "muse_glimmer"
+                and num_videos
+                and prompt.count("<|video|>") != num_videos
+            ):
+                raise InvalidRequestError(
+                    "Video placeholder count does not match attached clips.",
+                    field="messages",
+                )
             if (
                 num_images
                 and isinstance(image_token, str)
@@ -5320,6 +5328,9 @@ class VLMBatchedEngine(BaseEngine):
                 )
                 if video_features is not None:
                     call_kwargs["cached_image_features"] = video_features
+                    if model_type == "muse_glimmer":
+                        # Glimmer treats video pixels alongside cached features as a second modality.
+                        del call_kwargs["pixel_values_videos"]
 
             if (
                 num_images > 0

@@ -578,7 +578,9 @@ def oq_a8_muse_projections(
 
 
 def _make_patched_muse_attention(orig_call):
-    def patched(self, x, mask=None, cache=None):
+    def patched(self, x, mask=None, cache=None, verify_block=False):
+        if verify_block:
+            return orig_call(self, x, mask=mask, cache=cache, verify_block=True)
         config = getattr(self, _CONFIG_ATTR, None)
         if (
             config is None

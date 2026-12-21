@@ -1,15 +1,15 @@
 # SPDX-License-Identifier: Apache-2.0
 """Block-drafter hooks for plain-attention target models.
 
-Qwen3, Qwen3-MoE, Laguna and MiMo V2 (mlx-lm) and Muse Glimmer (mlx-vlm)
+Qwen3, Qwen3-MoE, Laguna and MiMo V2 (mlx-lm)
 checkpoints draft with DFlash on the batched engines. Their forward returns
 logits only, so this patch lets one forward also return chosen decoder-layer
 outputs (prefill seeding and verify), feeds the drafter from ordinary
 one-token steps, and rolls a rejected verify back by trimming the KV caches.
 
 Layer outputs are recorded by wrapping the decoder layer class and running
-the model's own forward, so its logits transform (Muse's output scale and
-softcap) and any replacement of the inner model keep working. Speculation
+the model's own forward, so its logits transform and any replacement of
+the inner model keep working. Speculation
 stays single-row: rows that accept different counts would need a ragged KV
 rollback.
 """

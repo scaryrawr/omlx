@@ -167,7 +167,7 @@ class VLMModelAdapter(nn.Module):
         # rows stay on standard decode because prompt-history priming skips
         # inputs_embeds forwards.
         self._native_mtp_disabled_uids: set[int] = set()
-        self._minicpm_speculative_transactions: list[Any] = []
+        self._speculative_transactions: list[Any] = []
         self._nemotron_mtp_head = None
 
     def enable_nemotron_mtp(self, head, *, depth: int) -> None:
@@ -199,8 +199,8 @@ class VLMModelAdapter(nn.Module):
 
     def abort_speculative_forward(self) -> None:
         """Restore any uncommitted native verify after a failed decode step."""
-        transactions = self._minicpm_speculative_transactions
-        self._minicpm_speculative_transactions = []
+        transactions = self._speculative_transactions
+        self._speculative_transactions = []
         if transactions:
             from mlx_vlm.speculative.cache_state import abort_speculative_round
 
@@ -334,6 +334,11 @@ class VLMModelAdapter(nn.Module):
         ):
             return self._vlm_model.config.model_type
         return "vlm"
+
+    @property
+    def uses_native_layer_captures(self) -> bool:
+        """Whether the verifier returns selected layers in model order."""
+        return self.model_type in ("minicpmv4_7", "muse_glimmer")
 
     @property
     def affine8_kv_attention(self) -> bool:
@@ -797,16 +802,27 @@ class VLMModelAdapter(nn.Module):
         )
         if native_prompt_capture:
             kwargs["return_hidden"] = True
-        minicpm_captures = None
-        minicpm_final_hidden = bool(kwargs.get("return_hidden", False))
-        if self.model_type == "minicpmv4_7" and return_hidden:
-            minicpm_captures = list(kwargs.get("capture_layer_ids") or [])
-            native_captures = set(minicpm_captures)
-            if minicpm_final_hidden:
+        requested_captures = None
+        step_drafter = None
+        include_final_hidden = bool(kwargs.get("return_hidden", False))
+        if return_hidden and self.uses_native_layer_captures:
+            requested_captures = list(kwargs.get("capture_layer_ids") or [])
+        elif self.model_type == "muse_glimmer":
+            drafter = getattr(self._language_model, "_omlx_drafter", None)
+            if (
+                drafter is not None
+                and drafter.scope_uids
+                and input_ids.shape == (len(drafter.scope_uids), 1)
+            ):
+                step_drafter = drafter
+                requested_captures = drafter.target_layer_ids
+        if requested_captures is not None:
+            native_captures = set(requested_captures)
+            if include_final_hidden:
                 native_captures.add(len(self.layers) - 1)
             kwargs["capture_layer_ids"] = sorted(native_captures)
-            # Native return_hidden appends normalized hidden; oMLX's MTP head
-            # consumes the final layer's pre-norm capture instead.
+            # oMLX expects the last layer before normalization, even when the
+            # verifier also offers a normalized return_hidden output.
             kwargs["return_hidden"] = False
         if skip_lm_head and self.model_type in _SKIP_LOGITS_MODEL_TYPES:
             kwargs["skip_logits"] = True
@@ -923,18 +939,20 @@ class VLMModelAdapter(nn.Module):
                 result = self._language_model(input_ids, cache=cache, **kwargs)
 
         if (
-            self.model_type == "minicpmv4_7"
+            self.uses_native_layer_captures
             and getattr(result, "gdn_states", None) is not None
         ):
-            self._minicpm_speculative_transactions.append(result.gdn_states)
-        if minicpm_captures is not None:
+            self._speculative_transactions.append(result.gdn_states)
+        if requested_captures is not None:
             try:
                 by_layer = dict(
                     zip(kwargs["capture_layer_ids"], result.hidden_states, strict=True)
                 )
-                result.hidden_states = [by_layer[layer] for layer in minicpm_captures]
-                if minicpm_final_hidden:
+                result.hidden_states = [by_layer[layer] for layer in requested_captures]
+                if include_final_hidden:
                     result.hidden_states.append(by_layer[len(self.layers) - 1])
+                if step_drafter is not None:
+                    step_drafter.observe(step_drafter.scope_uids, result.hidden_states)
             except BaseException:
                 from mlx_vlm.speculative.cache_state import abort_speculative_round
 

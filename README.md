@@ -708,8 +708,7 @@ served chat model. Support uses the existing chat, Anthropic Messages and
 Responses APIs; no audio or image/video generation capability is implied.
 
 The model and torch-free processor come from official **mlx-vlm**, pinned
-to [commit `4319ef2`](https://github.com/Blaizzy/mlx-vlm/commit/4319ef2c837b7226b758c3dd69edda51b7079785)
-(v0.7.10). The former full
+in [pyproject.toml](pyproject.toml). The former full
 vendored implementation and source-hash installation bridge have been removed.
 This pin requires Python >=3.10, MLX >=0.32.4 and Transformers >=5.14;
 oMLX retains its existing MLX pin and Transformers upper bound.

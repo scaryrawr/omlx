@@ -4398,25 +4398,80 @@ class TestNativeVideo:
         assert identity != engine._video_cache_identity(["a" * 64])
 
     def test_glimmer_cache_tracks_frame_budget_and_normalization(self):
+        from mlx_vlm.models.muse_glimmer import MuseGlimmerVideoProcessor
+
         engine = _make_loaded_engine(model_type="muse_glimmer")
         keys = set()
-        for options in ({}, {"max_video_frame_tokens": 256}, {"image_mean": [0.4] * 3}):
-            video = vlm_module.GlimmerVideoProcessor(options)
+        for options in (
+            {},
+            {"max_video_frame_tokens": 144},
+            {"image_mean": [0.4] * 3},
+            {"video_compression_ratio": 4},
+        ):
+            video = MuseGlimmerVideoProcessor(**options)
             engine._processor = SimpleNamespace(video_processor=video)
             keys.add(engine._video_cache_identity(["a" * 64]))
-        assert len(keys) == 3
+        assert len(keys) == 4
 
     def test_glimmer_video_in_context_budget(self):
+        from mlx_vlm.models.muse_glimmer import MuseGlimmerVideoProcessor
+
         tokenizer = MagicMock()
         tokenizer.encode.return_value = [1, 2]
         engine = _make_loaded_engine(model_type="muse_glimmer", tokenizer=tokenizer)
         engine._native_video = True
-        engine._processor.video_processor = vlm_module.GlimmerVideoProcessor({})
+        engine._processor.video_processor = MuseGlimmerVideoProcessor()
         engine._apply_chat_template = MagicMock(return_value="prompt")
         messages = [{"role": "user", "content": [_video_part(), _video_part()]}]
         with patch("omlx.engine.vlm.estimate_native_video_tokens", return_value=500):
             prepared = engine.prepare_chat_prompt(messages)
         assert len(prepared.token_ids) + prepared.image_tokens == 1002
+
+    def test_glimmer_video_cache_replays_pooled_features(self):
+        from mlx_vlm.models.muse_glimmer import Model, MuseGlimmerVideoProcessor
+
+        from tests.test_mlx_vlm_muse_glimmer_compat import _tiny_config
+
+        config = _tiny_config()
+        config.vision_config.video_compression_ratio = 4
+        engine = _make_loaded_engine(model_type="muse_glimmer")
+        engine._vlm_model = Model(config)
+        engine._vision_cache = _DictVisionCache()
+        engine._vision_cache_enabled = True
+        engine._processor.video_processor = MuseGlimmerVideoProcessor(
+            video_compression_ratio=4
+        )
+        engine._processor.video_token = "<|video|>"
+        inputs = {
+            "input_ids": mx.array([[1, 6, 6, 2]]),
+            "pixel_values_videos": mx.random.normal((32, 24)),
+            "video_grid_thw": mx.array([[2, 4, 4]]),
+        }
+        expected = engine._vlm_model.get_input_embeddings(**inputs).inputs_embeds
+        with (
+            patch.object(
+                engine, "_render_vlm_prompt", return_value=("<|video|>", [], [], None)
+            ),
+            patch("mlx_vlm.utils.prepare_inputs", return_value=inputs),
+        ):
+            for _ in range(2):
+                result = engine._prepare_vision_inputs(
+                    [], [], videos=["clip"], video_hashes=["hash"]
+                )
+                assert mx.array_equal(result[1], expected).item()
+        assert engine._vision_cache.get(result[3], engine._model_name).shape == (2, 16)
+
+    def test_glimmer_rejects_missing_video_placeholder(self):
+        from omlx.exceptions import InvalidRequestError
+
+        engine = _make_loaded_engine(model_type="muse_glimmer")
+        with (
+            patch.object(
+                engine, "_render_vlm_prompt", return_value=("missing", [], [], None)
+            ),
+            pytest.raises(InvalidRequestError, match="Video placeholder count"),
+        ):
+            engine._prepare_vision_inputs([], [], videos=["clip"])
 
     @pytest.mark.skipif(not HAS_MLX, reason="MLX not available")
     def test_video_cache_ranges_start_at_each_clip(self):

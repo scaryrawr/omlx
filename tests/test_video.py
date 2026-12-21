@@ -2,6 +2,7 @@ import base64
 import hashlib
 import json
 from types import SimpleNamespace
+from unittest.mock import MagicMock
 
 import numpy as np
 import pytest
@@ -9,9 +10,6 @@ from PIL import Image
 
 from omlx.api.openai_models import ContentPart
 from omlx.exceptions import InvalidRequestError
-from omlx.patches.mlx_vlm_muse_glimmer_compat import (
-    apply_mlx_vlm_muse_glimmer_compat_patch,
-)
 from omlx.utils.image import extract_images_from_messages
 from omlx.utils.video import (
     NATIVE_VIDEO_MAX_FRAMES,
@@ -241,25 +239,21 @@ def test_attach_ignores_processors_without_qwen_video_placeholders():
 
 
 def test_glimmer_video_pairs_and_timestamps(tmp_path):
-    apply_mlx_vlm_muse_glimmer_compat_patch()
     from mlx_vlm.models.muse_glimmer.processing_muse_glimmer import (
         MuseGlimmerImageProcessor,
         MuseGlimmerProcessor,
+        MuseGlimmerVideoProcessor,
     )
+    from mlx_vlm.utils import prepare_inputs
 
     cv2 = pytest.importorskip("cv2")
-    processor = MuseGlimmerProcessor.__new__(MuseGlimmerProcessor)
-    processor.image_processor = MuseGlimmerImageProcessor()
-    (tmp_path / "processor_config.json").write_text(
-        json.dumps(
-            {
-                "video_processor": {
-                    "fps": 2.0,
-                    "num_frames": 600,
-                    "max_video_frame_tokens": 256,
-                }
-            }
-        )
+    tokenizer = MagicMock(return_value={"input_ids": [[1]]})
+    processor = MuseGlimmerProcessor(
+        image_processor=MuseGlimmerImageProcessor(),
+        tokenizer=tokenizer,
+        video_processor=MuseGlimmerVideoProcessor(
+            fps=2.0, num_frames=600, max_video_frame_tokens=256
+        ),
     )
     assert attach_native_video_processor(processor, tmp_path)
     video = processor.video_processor
@@ -271,7 +265,10 @@ def test_glimmer_video_pairs_and_timestamps(tmp_path):
     finally:
         writer.release()
 
-    prompt, pixels, grid = video.prepare("a<|video|>b", [path])
+    inputs = prepare_inputs(processor, prompts=["a<|video|>b"], videos=[str(path)])
+    prompt = tokenizer.call_args.args[0][0]
+    pixels = np.asarray(inputs["pixel_values_videos"])
+    grid = inputs["video_grid_thw"].tolist()
     assert prompt == (
         "a<|vid_start|>Time: 0.0s<|video|><|video|><|vid_frame_separator|>"
         "Time: 1.0s<|video|><|video|><|vid_end|>b"
@@ -284,8 +281,10 @@ def test_glimmer_video_pairs_and_timestamps(tmp_path):
     )
     assert native_video_token_count(probe_video(path), video) == 28
     assert native_video_token_count(VideoInfo(18000, 30, 448, 448), video) == 32 * 268
-    with pytest.raises(InvalidRequestError, match="placeholder"):
-        video.prepare("missing", [path])
+    with pytest.raises(ValueError, match="placeholder"):
+        prepare_inputs(processor, prompts=["missing"], videos=[str(path)])
+    video.video_compression_ratio = 4
+    assert native_video_token_count(VideoInfo(8, 4, 112, 56), video) == 28
 
 
 @pytest.mark.parametrize(

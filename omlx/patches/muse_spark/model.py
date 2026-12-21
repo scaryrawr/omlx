@@ -4,9 +4,8 @@
 mlx-lm implements Muse Spark with its vision tower and reads the HF, ModelOpt
 NVFP4 and mlx-lm checkpoint layouts. ``Model`` adds to mlx-lm's class:
 
-* the mlx-vlm interface the VLM engine calls: ``language_model``,
-  ``get_input_embeddings``, and ``encode_image`` for the patchified
-  ``pixel_values`` and ``image_grid_thw`` of the Muse Glimmer image processor
+* the mlx-vlm interface the VLM engine calls: ``language_model`` and
+  ``get_input_embeddings``
 * the layout that oQ and oMLX-based conversions wrote before oMLX served
   mlx-lm's model: ``switch_mlp`` experts, separate q, k, v and gate
   projections, and a quantized lm_head
@@ -17,6 +16,7 @@ same ``<|patch|>`` tokens as mlx-lm's own processor.
 
 from __future__ import annotations
 
+import importlib
 import json
 import struct
 from pathlib import Path
@@ -25,8 +25,6 @@ from types import SimpleNamespace
 import mlx.core as mx
 from mlx_lm.models import muse_spark
 from mlx_lm.utils import load_config, load_model
-
-from ..mlx_vlm_muse_spark_compat import apply_mlx_vlm_muse_spark_compat_patch
 
 try:
     from mlx_vlm.models.base import InputEmbeddingsFeatures
@@ -159,24 +157,6 @@ class Model(muse_spark.Model):
             weights = _from_legacy(weights, self.args.text.hidden_size)
         return super().sanitize(weights)
 
-    def encode_image(self, pixel_values, image_grid_thw=None, **kwargs):
-        if image_grid_thw is not None:
-            pixel_values = self._images(pixel_values, image_grid_thw)
-        return super().encode_image(pixel_values)
-
-    def _images(self, patches: mx.array, grid) -> list[mx.array]:
-        """The (C, H, W) images of the image processor's patch rows."""
-        vision = self.args.vision
-        p, t, c = vision.patch_size, vision.patch_temporal, vision.num_channels
-        images, start = [], 0
-        for _, gh, gw in mx.array(grid).tolist():
-            rows = patches[start : start + gh * gw].reshape(gh, gw, t, c, p, p)
-            start += gh * gw
-            # Each temporal slot holds the same frame.
-            image = rows[:, :, 0].transpose(2, 0, 3, 1, 4)
-            images.append(image.reshape(c, gh * p, gw * p))
-        return images
-
     def get_input_embeddings(self, input_ids=None, pixel_values=None, **kwargs):
         for name in _UNSUPPORTED_INPUTS:
             if kwargs.get(name) is not None:
@@ -188,7 +168,7 @@ class Model(muse_spark.Model):
 
         features = kwargs.get("cached_image_features")
         if features is None:
-            features = self.encode_image(pixel_values, kwargs.get("image_grid_thw"))
+            features = self.encode_image(pixel_values)
         mask = input_ids == self.args.image_token_id
         count = int(mask.sum().item())
         if count != features.shape[0]:
@@ -240,10 +220,10 @@ def load_kwargs(path: str | Path, *, text_only: bool = False) -> dict:
 
 def load(model_path: str | Path, *, lazy: bool = False):
     """Load a Muse Spark checkpoint with mlx-lm and its mlx-vlm processor."""
-    # Registers the processor with AutoProcessor and the chat prompt format.
-    apply_mlx_vlm_muse_spark_compat_patch()
     path = get_model_path(str(model_path))
     model, config = load_model(path, lazy=lazy, **load_kwargs(path))
+    # Importing the native architecture registers its processor with AutoProcessor.
+    importlib.import_module("mlx_vlm.models.muse_spark")
     text = config.get("text_config") or {}
     model.config = SimpleNamespace(
         model_type=model.model_type,

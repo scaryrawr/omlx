@@ -80,7 +80,7 @@ from omlx.patches.mistral_large5.moe import (
 from omlx.patches.mistral_large5.processing import (
     CHAT_TEMPLATE,
     MistralEffortHistory,
-    parse_mistral5_tool_calls,
+    tekken_tokenizer,
 )
 from omlx.patches.mistral_large5.vision import MistralLarge5PatchMerger
 from omlx.patches.mlx_lm_mtp import batch_generator as mtp_batch_generator
@@ -423,13 +423,17 @@ def test_vision_cache_reuses_images_in_growing_tool_history(monkeypatch) -> None
         engine._vision_cache.close()
 
 
-def test_tool_parser_and_discovery_registration() -> None:
+def test_tool_parser_and_discovery_registration(tmp_path) -> None:
     assert "mistral_large5" in VLM_MODEL_TYPES
     assert "mistral_large5" in VLM_NATIVE_TEXT_MODEL_TYPES
 
-    parsed = parse_mistral5_tool_calls(
+    source = tmp_path / "release"
+    _write_release(source)
+    _, processor = loading.load(source)
+    parsed = processor.tokenizer.tool_parser(
         '[TOOL_CALLS]get_weather[ARGS]{"city": "Paris"}'
-        '[TOOL_CALLS]get_time[ARGS]{"tz": "CET"}'
+        '[TOOL_CALLS]get_time[ARGS]{"tz": "CET"}',
+        None,
     )
     assert parsed == [
         {"name": "get_weather", "arguments": {"city": "Paris"}},
@@ -1712,6 +1716,17 @@ def test_flash_rounds_expert_partitions_in_target_and_draft(
             result = layer.mlp.switch_mlp(x, ids, scores, weighted_sum=True)
             assert result.dtype == mx.bfloat16
             assert mx.array_equal(result, mx.full(x.shape, 0.375, x.dtype)).item()
+
+
+def test_tekken_non_control_tokens_survive_special_token_filtering(tmp_path):
+    source = tmp_path / "release"
+    _write_release(source)
+    path = source / "tekken.json"
+    data = json.loads(path.read_text())
+    data["special_tokens"][-1].update(token_str="[THINK]", is_control=False)
+    path.write_text(json.dumps(data))
+    tokenizer = tekken_tokenizer(path)
+    assert tokenizer.decode([1, len(_RELEASE_SPECIALS) - 1, 2]) == "[THINK]"
 
 
 def test_native_release_streaming_token_bytes(tmp_path) -> None:

@@ -5611,12 +5611,6 @@ def _build_model_sanitizer(
                     )
 
                     apply_mlx_vlm_bailing_moe_v3_vl_compat_patch()
-                if model_type == "muse_glimmer":
-                    from omlx.patches.mlx_vlm_muse_glimmer_compat import (
-                        apply_mlx_vlm_muse_glimmer_compat_patch,
-                    )
-
-                    apply_mlx_vlm_muse_glimmer_compat_patch()
                 if model_type in _HY_V4_MODEL_TYPES:
                     from omlx.patches.hy_v4 import apply_patch as apply_hy_v4_patch
 

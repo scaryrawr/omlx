@@ -2460,10 +2460,10 @@ def _call_backbone_impl(
     # deepseek_v4 (see _exact_verify_host) run every projection and attention
     # row with one-row decode arithmetic, so greedy MTP output equals MTP-off.
     exact_verify = bool(n_confirmed and _exact_verify_host(model) is not None)
-    minicpm_verify = bool(
-        n_confirmed and getattr(model, "model_type", None) == "minicpmv4_7"
+    native_verify = bool(
+        n_confirmed and getattr(model, "uses_native_layer_captures", False) is True
     )
-    if minicpm_verify:
+    if native_verify:
         kwargs["speculative_verify"] = True
     _rollback_mod.set_undo_armed(True)
     # The affine verify qmm kernel is a Qwen-specific optimization. Keep the
@@ -2486,7 +2486,7 @@ def _call_backbone_impl(
             verify_logits = None
         if (
             n_confirmed
-            and not minicpm_verify
+            and not native_verify
             and not capture_layer_ids
             and callable(verify_logits)
         ):

@@ -4,6 +4,7 @@
 import base64
 import binascii
 import hashlib
+import importlib
 import json
 import logging
 import math
@@ -13,7 +14,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import numpy as np
 from PIL import Image
 
 from ..exceptions import InvalidRequestError
@@ -290,106 +290,6 @@ def probe_video(path: Path) -> VideoInfo:
     return info
 
 
-class GlimmerVideoProcessor:
-    """Pack consecutive samples into temporal patches for Muse Glimmer."""
-
-    def __init__(self, settings: dict):
-        self.cache_key = json.dumps(settings, sort_keys=True, separators=(",", ":"))
-        self.fps = settings.get("fps", 2.0)
-        self.max_frames = min(settings.get("num_frames", 96), NATIVE_VIDEO_MAX_FRAMES)
-        self.max_video_frame_tokens = settings.get("max_video_frame_tokens", 144)
-        self.timestamp_format = settings.get(
-            "frame_timestamp_format", "Time: {timestamp:.1f}s"
-        )
-        self.patch_size = settings.get("patch_size", 14)
-        self.merge_size = settings.get("merge_size", 2)
-        self.temporal_patch_size = settings.get("temporal_patch_size", 2)
-        self.scale = settings.get("rescale_factor", 1 / 255)
-        self.mean = np.asarray(settings.get("image_mean", [0.5] * 3), dtype=np.float32)
-        self.std = np.asarray(settings.get("image_std", [0.5] * 3), dtype=np.float32)
-
-    def layout(self, info: VideoInfo) -> tuple[int, int, int]:
-        """Return the temporal and spatial patch counts before merging."""
-        from mlx_vlm.models.muse_glimmer.processing_muse_glimmer import smart_resize
-
-        step = self.temporal_patch_size
-        fps = info.fps if info.fps > 0 else 24.0
-        frames = min(
-            int(info.frame_count * self.fps / fps), self.max_frames, info.frame_count
-        )
-        groups = max(1, frames // step)
-        patch = self.patch_size
-        h, w = smart_resize(
-            info.height,
-            info.width,
-            patch * self.merge_size,
-            self.max_video_frame_tokens,
-        )
-        if h * w > self.max_video_frame_tokens * (patch * self.merge_size) ** 2:
-            raise InvalidRequestError("Unsupported video dimensions.", field="messages")
-        return groups, h // patch, w // patch
-
-    def prepare(
-        self, prompt: str, paths: list[Path]
-    ) -> tuple[str, np.ndarray, list[list[int]]]:
-        """Expand clip markers in order and return packed pixels and grids."""
-        parts = prompt.split("<|video|>")
-        if len(parts) != len(paths) + 1:
-            raise InvalidRequestError(
-                "Video placeholder count does not match attached clips.",
-                field="messages",
-            )
-        cv2 = require_opencv()
-        rendered = [parts[0]]
-        patches = []
-        grids = []
-        step, patch = self.temporal_patch_size, self.patch_size
-        for path, tail in zip(paths, parts[1:]):
-            info = probe_video(path)
-            groups, height, width = self.layout(info)
-            grids.append([groups, height, width])
-            indices = np.linspace(0, info.frame_count - 1, groups * step, dtype=int)
-            tokens = "<|video|>" * (height * width // self.merge_size**2)
-            rendered.append("<|vid_start|>")
-            rows = np.empty((groups, height, width, step, 3, patch, patch), np.float32)
-            capture = cv2.VideoCapture(str(path))
-            try:
-                for i, index in enumerate(indices):
-                    group, offset = divmod(i, step)
-                    if offset == 0:
-                        if group:
-                            rendered.append("<|vid_frame_separator|>")
-                        timestamp = index / (info.fps if info.fps > 0 else 24.0)
-                        rendered.append(
-                            self.timestamp_format.format(timestamp=timestamp)
-                        )
-                        rendered.append(tokens)
-                    if not capture.set(cv2.CAP_PROP_POS_FRAMES, int(index)):
-                        raise InvalidRequestError(
-                            "Could not seek to a sampled video frame.", field="messages"
-                        )
-                    ok, frame = capture.read()
-                    if not ok:
-                        raise InvalidRequestError(
-                            "Could not decode a sampled video frame.", field="messages"
-                        )
-                    image = Image.fromarray(cv2.cvtColor(frame, cv2.COLOR_BGR2RGB))
-                    image = image.resize(
-                        (width * patch, height * patch), Image.Resampling.LANCZOS
-                    )
-                    rgb = np.asarray(image, dtype=np.float32) * self.scale
-                    normalized = (rgb - self.mean) / self.std
-                    rows[group, :, :, offset] = normalized.reshape(
-                        height, patch, width, patch, 3
-                    ).transpose(0, 2, 4, 1, 3)
-            finally:
-                capture.release()
-            patches.append(rows.reshape(-1, step * 3 * patch * patch))
-            rendered.extend(("<|vid_end|>", tail))
-        pixels = patches[0] if len(patches) == 1 else np.concatenate(patches)
-        return "".join(rendered), pixels, grids
-
-
 def _read_video_preprocessor_config(model_path: str | Path | None) -> dict[str, Any]:
     if model_path is None:
         return {}
@@ -426,14 +326,11 @@ def attach_native_video_processor(
     from the checkpoint's video config or else the official Qwen3-VL one.
     Returns True when the processor can take video input afterwards.
     """
-    if type(processor).__name__ == "MuseGlimmerProcessor" and model_path:
-        config_path = Path(model_path) / "processor_config.json"
-        if not config_path.is_file():
+    if type(processor).__name__ == "MuseGlimmerProcessor":
+        video = processor.video_processor
+        if video is None:
             return False
-        settings = json.loads(config_path.read_text()).get("video_processor")
-        if not settings:
-            return False
-        processor.video_processor = GlimmerVideoProcessor(settings)
+        video.num_frames = min(video.num_frames, NATIVE_VIDEO_MAX_FRAMES)
         return True
     try:
         from mlx_vlm.models.qwen3_vl.processing_qwen3_vl import (
@@ -480,9 +377,24 @@ def native_video_token_count(info: VideoInfo, video_processor: Any) -> int:
     what preprocessing produces. Each temporal patch also carries a
     ``<t.t seconds>`` marker and vision start/end tokens, bounded here by 12.
     """
-    if isinstance(video_processor, GlimmerVideoProcessor):
-        groups, height, width = video_processor.layout(info)
-        return groups * (height * width // video_processor.merge_size**2 + 12)
+    if type(video_processor).__name__ == "MuseGlimmerVideoProcessor":
+        glimmer = importlib.import_module("mlx_vlm.models.muse_glimmer.config")
+        sizing = importlib.import_module("mlx_vlm.models.muse_spark.image_processing")
+        frames = video_processor.sample_frames(
+            SimpleNamespace(total_num_frames=info.frame_count, fps=info.fps or 1.0)
+        )
+        groups = math.ceil(len(frames) / video_processor.temporal_patch_size)
+        pool = glimmer.video_pool_factor(video_processor.video_compression_ratio)
+        side = video_processor.patch_size * video_processor.merge_size * pool
+        _, (rows, cols) = sizing._find_resize_target(
+            info.height,
+            info.width,
+            patch_h=side,
+            patch_w=side,
+            min_tokens=1,
+            max_tokens=video_processor.max_video_frame_tokens,
+        )
+        return groups * (int(rows) * int(cols) + 12)
 
     from mlx_vlm.models.qwen3_vl.processing_qwen3_vl import _smart_resize_video
     from mlx_vlm.utils import resolve_video_sampling

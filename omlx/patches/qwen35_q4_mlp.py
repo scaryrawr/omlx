@@ -898,7 +898,9 @@ def _make_patched_muse_attention(
     min_tokens: int,
     q8_min_tokens: int,
 ):
-    def patched(self, x, mask=None, cache=None):
+    def patched(self, x, mask=None, cache=None, verify_block=False):
+        if verify_block:
+            return orig_call(self, x, mask=mask, cache=cache, verify_block=True)
         # Decode fast path first (issue #2132: per-call gate overhead).
         if x.ndim < 3 or x.shape[-2] < min_tokens:
             return orig_call(self, x, mask=mask, cache=cache)
@@ -916,10 +918,6 @@ def _make_patched_muse_attention(
         ):
             return orig_call(self, x, mask=mask, cache=cache)
 
-        # Mirrors the vendored muse_glimmer Attention.__call__ body with the
-        # projections routed through the native qmm tile. The vendor file
-        # lives in this repo (patches/mlx_vlm_muse_glimmer_compat), so body
-        # drift is caught by wrapper parity and native BF16 tolerance tests.
         from mlx_vlm.models.muse_glimmer import language as muse_language
 
         batch, length, _ = x.shape
@@ -977,8 +975,6 @@ def apply_muse_glimmer_q4_prefill_patch() -> bool:
     global _MUSE_PATCHED
     if _MUSE_PATCHED:
         return True
-    # Importing the module first would cache upstream muse_glimmer and hide
-    # the vendored one from a later Muse load.
     if not muse_glimmer_compat_applied():
         return False
     if not _has_native_qmm():

@@ -361,9 +361,9 @@ _NUMERICS_REVISIONS = {
     "mlx_lm.models.phimoe": "mlx-lm-0d4d3d04",
     "mlx_lm.models.plamo3": "mlx-lm-0d4d3d04",
     "mlx_lm.models.ministral3": "mlx-lm-0d4d3d04",
-    # mlx-lm's Muse Spark keeps the residual stream in FP32; oMLX's own model
-    # served Muse Spark before and kept it in BF16.
-    "mlx_lm.models.muse_spark": "upstream-1",
+    # Muse Spark now uses its own resize grid and Phi-3-V pads HD crops.
+    "mlx_lm.models.muse_spark": "mlx-vlm-d33c382",
+    "mlx_vlm.models.phi3_v.vision": "mlx-vlm-d33c382",
     # mlx-vlm 138d761 changes the DeepSeek-OCR SAM and CLIP encoders (also
     # used by DeepSeek-OCR 2 and Unlimited-OCR), the MiniCPM-V 4.6/4.7 vision
     # tower, and per-expert NVFP4 MoE matmuls (gather_qmm global_scale).
@@ -383,7 +383,7 @@ _NUMERICS_REVISIONS = {
     # image grids and preserves prompt positions on cache resume.
     "mlx_vlm.models.qwen3_vl_moe.vision": "mlx-vlm-658fdab",
     "mlx_vlm.models.paddleocr_vl.vision": "mlx-vlm-658fdab",
-    # oMLX's Muse Glimmer swaps the position grid axes of non-square images.
+    # Muse Glimmer uses the checkpoint's position grid order for non-square images.
     "mlx_vlm.models.muse_glimmer.vision": "glimmer-position-ij-1",
     # Hy4 Flash blocks stored after a restore before #5534 hold wrong ranges.
     "omlx.patches.hy_v4.flash": "hy4-flash-ranges-1",

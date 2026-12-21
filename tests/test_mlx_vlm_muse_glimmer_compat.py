@@ -11,6 +11,7 @@ contract (dict tool arguments, to=self reasoning, reasoning_strength).
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -228,6 +229,42 @@ def test_sliding_window_decode_past_window(applied):
     assert bool(mx.isfinite(step.logits).all().item())
 
 
+def test_glimmer_dflash_rejection_preserves_captures_and_next_logits(applied):
+    from mlx_vlm.models.muse_glimmer import Model
+
+    from omlx.models.vlm import VLMModelAdapter
+    from omlx.patches.mlx_lm_mtp import batch_generator as bg
+
+    mx.random.seed(13)
+    adapter = VLMModelAdapter(Model(_tiny_config()))
+    cache, reference = adapter.make_cache(), adapter.make_cache()
+    prompt = mx.array([[1, 2, 3, 4, 5, 6, 7]])
+    for state in (cache, reference):
+        mx.eval(adapter(prompt, cache=state))
+    block = mx.array([[8, 9, 10, 11]])
+    _, hidden, transaction, captures = bg._call_backbone_captured(
+        adapter, block, cache, n_confirmed=1, capture_layer_ids=[1, 0]
+    )
+    assert mx.array_equal(hidden, captures[0]).item()
+    assert bg._chain_rollback(adapter, cache, 1, 3, transaction)
+    adapter.abort_speculative_forward()
+    committed = adapter(block[:, :2], cache=reference, capture_layer_ids=[0])
+    assert mx.allclose(captures[1][:, :2], committed.hidden_states[0]).item()
+    token = mx.array([[12]])
+    expected = adapter(token, cache=reference, capture_layer_ids=[1, 0])
+    observed = []
+    adapter._language_model._omlx_drafter = SimpleNamespace(
+        scope_uids=(7,),
+        target_layer_ids=[1, 0],
+        observe=lambda uids, states: observed.append((uids, states)),
+    )
+    assert mx.allclose(adapter(token, cache=cache), expected.logits).item()
+    [(uids, states)] = observed
+    assert uids == (7,)
+    for actual, wanted in zip(states, expected.hidden_states, strict=True):
+        assert mx.allclose(actual, wanted).item()
+
+
 def test_multimodal_forward_and_masked_scatter(applied):
     from mlx_vlm.models.base import masked_scatter_mlx
     from mlx_vlm.models.muse_glimmer import Model
@@ -354,9 +391,6 @@ def test_sanitize_maps_checkpoint_prefixes(applied):
     assert "vision_tower.ln_pre.weight" in weights
     assert "language_model.lm_head.weight" in weights
 
-
-# Muse Spark runs on mlx-lm's model (omlx.patches.muse_spark.model). The
-# vendored mlx-vlm package adds its processor, built on the Glimmer one.
 
 _SPARK_NVFP4_LAYER = 1
 
@@ -535,20 +569,8 @@ def _spark_save(path, config, weights):
     (path / "config.json").write_text(json.dumps(config))
 
 
-@pytest.fixture(scope="module")
-def spark_applied(applied):
-    from omlx.patches.mlx_vlm_muse_spark_compat import (
-        apply_mlx_vlm_muse_spark_compat_patch,
-        is_applied,
-    )
-
-    apply_mlx_vlm_muse_spark_compat_patch()
-    assert is_applied()
-    return True
-
-
 @pytest.fixture
-def spark_load(spark_applied, monkeypatch):
+def spark_load(monkeypatch):
     """The VLM engine's Muse Spark loader, without a tokenizer to load."""
     from omlx.patches.muse_spark import model as spark_model
 
@@ -558,7 +580,7 @@ def spark_load(spark_applied, monkeypatch):
     return lambda path: spark_model.load(path)[0]
 
 
-def test_muse_spark_modules_resolve(spark_applied):
+def test_muse_spark_modules_resolve():
     import importlib
 
     import mlx_lm.utils as lm_utils
@@ -566,14 +588,17 @@ def test_muse_spark_modules_resolve(spark_applied):
 
     model_class, _ = lm_utils._get_classes({"model_type": "muse_spark"})
     assert model_class.__module__ == "mlx_lm.models.muse_spark"
-    # The vendored mlx-vlm package holds the processor only.
     module = importlib.import_module("mlx_vlm.models.muse_spark")
-    assert hasattr(module, "MuseSparkProcessor") and not hasattr(module, "Model")
-    assert "muse_spark" in MODEL_CONFIG
+    assert "omlx/patches" not in str(module.__file__)
+    assert (
+        module.MuseSparkProcessor.__module__
+        == "mlx_vlm.models.muse_spark.processing_muse_spark"
+    )
+    assert MODEL_CONFIG["muse_spark"] == MODEL_CONFIG["muse_glimmer"]
 
 
 @pytest.mark.parametrize("for_vlm", [False, True])
-def test_preload_keeps_mlx_lm_muse_spark(spark_applied, tmp_path, for_vlm):
+def test_preload_keeps_mlx_lm_muse_spark(tmp_path, for_vlm):
     import importlib
 
     from omlx.utils.model_loading import maybe_apply_pre_load_patches
@@ -743,8 +768,7 @@ def test_muse_spark_loads_earlier_layouts(spark_load, tmp_path, oq_layout, quant
     images = {}
     if oq_layout:
         # A 2x2 patch grid merges into the one image token.
-        images["pixel_values"] = mx.random.normal((4, 2 * 3 * 2 * 2))
-        images["image_grid_thw"] = mx.array([[1, 2, 2]])
+        images["pixel_values"] = [mx.random.normal((3, 4, 4))]
     embeds = reference.get_input_embeddings(ids, **images).inputs_embeds
     actual = model.get_input_embeddings(ids, **images).inputs_embeds
     assert mx.array_equal(actual, embeds).item()
@@ -754,7 +778,7 @@ def test_muse_spark_loads_earlier_layouts(spark_load, tmp_path, oq_layout, quant
     assert error.item() < (0.01 if mixed else 1e-4)
 
 
-def test_muse_spark_gate_up_fusion_is_bit_exact(spark_applied):
+def test_muse_spark_gate_up_fusion_is_bit_exact():
     import mlx.nn as nn
     from mlx_lm.models import muse_spark
 
@@ -785,16 +809,14 @@ def test_muse_spark_gate_up_fusion_is_bit_exact(spark_applied):
 def test_muse_spark_serving_uses_mlx_lm_model(spark_load, tmp_path):
     """The VLM engine serves mlx-lm's model through the mlx-vlm interface.
 
-    The Muse Glimmer image processor's patch rows give the same embeddings as
+    The native Muse Spark processor gives the same embeddings as
     mlx-lm's own processor and ``embed_inputs``.
     """
     import numpy as np
     from mlx.utils import tree_flatten
     from mlx_lm.models import muse_spark
     from mlx_lm.processors.muse_spark import Processor
-    from mlx_vlm.models.muse_glimmer.processing_muse_glimmer import (
-        MuseGlimmerImageProcessor,
-    )
+    from mlx_vlm.models.muse_spark.image_processing import ImageProcessor
 
     from omlx.models.vlm import VLMModelAdapter
 
@@ -810,19 +832,18 @@ def test_muse_spark_serving_uses_mlx_lm_model(spark_load, tmp_path):
     # A non-square image whose sides are whole merged patches (no resize).
     image = np.random.default_rng(0).integers(0, 256, (12, 20, 3), dtype=np.uint8)
     pixels, tokens = Processor.from_config(config).preprocess_image(image)
-    rows = MuseGlimmerImageProcessor(patch_size=2, merge_size=2)(image)
-    patches = mx.array(rows["pixel_values"])
-    grid = mx.array(rows["image_grid_thw"])
+    expanded, images = ImageProcessor.from_config(config)("<|patch|>", images=[image])
+    assert expanded.count("<|patch|>") == tokens
     ids = mx.array([[1, 2] + [7] * tokens + [3]])
 
     expected = model.embed_inputs(ids, pixel_values=[pixels])
-    embeds = model.get_input_embeddings(ids, patches, image_grid_thw=grid)
+    embeds = model.get_input_embeddings(ids, images)
     assert mx.allclose(embeds.inputs_embeds, expected, atol=1e-5).item()
-    features = model.encode_image(patches, image_grid_thw=grid)
-    cached = model.get_input_embeddings(ids, patches, cached_image_features=features)
+    features = model.encode_image(images)
+    cached = model.get_input_embeddings(ids, images, cached_image_features=features)
     assert mx.array_equal(cached.inputs_embeds, embeds.inputs_embeds).item()
     with pytest.raises(ValueError, match="pixel_values_videos"):
-        model.get_input_embeddings(ids, pixel_values_videos=patches)
+        model.get_input_embeddings(ids, pixel_values_videos=images)
 
     adapter = VLMModelAdapter(model)
     assert adapter.args is model.args.text
@@ -865,7 +886,7 @@ def _spark_oq_source(path, nvfp4=False, mlx_lm_layout=False):
     return experts
 
 
-def test_muse_spark_oq_writes_upstream_layout(spark_applied, tmp_path):
+def test_muse_spark_oq_writes_upstream_layout(tmp_path):
     import json
 
     import mlx.nn as nn
@@ -912,7 +933,7 @@ def test_muse_spark_oq_writes_upstream_layout(spark_applied, tmp_path):
         assert mx.array_equal(value, other[key]).item(), key
 
 
-def test_muse_spark_oq_passes_nvfp4_experts_through(spark_applied, tmp_path):
+def test_muse_spark_oq_passes_nvfp4_experts_through(tmp_path):
     from mlx_lm.utils import load_model
 
     from omlx.oq import quantize_oq_streaming
