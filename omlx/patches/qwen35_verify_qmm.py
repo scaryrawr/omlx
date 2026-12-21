@@ -1893,11 +1893,25 @@ def skinny_eligible(M: int, K: int, N: int, bits: int, group_size: int, dtype) -
     return int(M) > _NAX_MMA_MAX_ROWS or mma_eligible(M, K, N, bits, group_size, dtype)
 
 
+def stock_qmv_nax(K: int, N: int, bits: int) -> bool:
+    """True for the affine shapes stock MLX serves with ``qmv_nax`` at 6 to 16 rows
+    (mlx ``use_qmv_mma``)."""
+    return (
+        is_nax_available()
+        and int(bits) != 2
+        and int(K) >= 1024
+        and int(K) % 128 == 0
+        and int(N) % 32 == 0
+    )
+
+
 def _verify_route(
     rows: int, K: int, N: int, bits: int, group_size: int, dtype, mode: str = "affine"
 ):
     """Kernel an armed verify projection runs ("m1", "m1_mma", "sg8", "skinny",
     "mma" or "vk"), or None for the stock qmm."""
+    if mode == "affine" and 6 <= int(rows) <= 16 and stock_qmv_nax(K, N, bits):
+        return None
     if mode == "affine":
         m1 = _m1_route(rows, K, N, bits, group_size, dtype)
         if m1:
@@ -2006,6 +2020,8 @@ def apply_verify_qmm_patch() -> bool:
         rows = batch * length
         N = self.scales.shape[0]
         mode = getattr(self, "mode", "affine")
+        if mode == "affine" and 6 <= rows <= 16 and stock_qmv_nax(K, N, self.bits):
+            return orig_call(self, x)
         if tensor_rows_route(self, rows, x.dtype):
             route = "skinny"
         else:

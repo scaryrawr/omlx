@@ -130,6 +130,7 @@ VLM_MODEL_TYPES = {
     "dots_ocr",
     "glm_ocr",
     "paddleocr_vl",
+    "nemotron_parse_v3_5",
     "minimax_m3_vl",
     "minicpmv",
     "minicpmv4_7",
@@ -234,6 +235,20 @@ def is_helper_model_config(config: dict) -> bool:
         if any(token in arch_lower for token in _HELPER_ARCH_TOKENS):
             return True
     return False
+
+
+def is_dflash_draft_config(config: dict) -> bool:
+    """True when a config.json marks a DFlash-family draft checkpoint."""
+    if not isinstance(config, dict):
+        return False
+    if "dflash_config" in config:
+        return True
+    architectures = config.get("architectures") or []
+    if isinstance(architectures, str):
+        architectures = [architectures]
+    elif not isinstance(architectures, list | tuple | set):
+        architectures = []
+    return any("dflash" in str(arch).lower() for arch in architectures)
 
 
 # Known VLM architectures
@@ -1307,6 +1322,7 @@ def detect_model_type(model_path: Path) -> ModelType:
             "lfm3_audio",
             "qwen3_omni_moe",
             "fish_omni",
+            "nemotron_parse_v3_5",
         }:
             logger.info(f"{model_type} detected as VLM (mlx-vlm native model)")
             return "vlm"

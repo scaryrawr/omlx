@@ -78,15 +78,22 @@ def _chat_part(part: Any) -> Any:
     return {"type": "image_url", "image_url": image_url}
 
 
-def _check_media(messages: list[dict[str, Any]]) -> None:
+def _check_media(
+    messages: list[dict[str, Any]], *, allow_video: bool = False
+) -> None:
+    unsupported = _UNSUPPORTED_MEDIA_TYPES
+    allowed = "text and image"
+    if allow_video:
+        unsupported -= {"video_url"}
+        allowed = "text, image and video"
     for message in messages:
         content = message.get("content")
         if not isinstance(content, list):
             continue
         for part in content:
-            if isinstance(part, dict) and part.get("type") in _UNSUPPORTED_MEDIA_TYPES:
+            if isinstance(part, dict) and part.get("type") in unsupported:
                 raise InvalidRequestError(
-                    "External models take text and image input only, "
+                    f"External models take {allowed} input only, "
                     f"not {part['type']!r} content"
                 )
 
@@ -388,6 +395,9 @@ class ExternalEngine(BaseEngine):
     def _request_finished(self) -> None:
         pass
 
+    def _check_chat_media(self, messages: list[dict[str, Any]]) -> None:
+        _check_media(messages)
+
     async def start(self) -> None:
         if self._process is not None:
             if self._process.poll() is None:
@@ -641,7 +651,7 @@ class ExternalEngine(BaseEngine):
             presence_penalty,
             kwargs,
         )
-        _check_media(messages)
+        self._check_chat_media(messages)
         body["messages"] = openai_messages(messages)
         if tools:
             body["tools"] = tools

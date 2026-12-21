@@ -114,6 +114,7 @@ from ..utils.sampling import seed_request_stream
 from ..utils.video import (
     NATIVE_VIDEO_MAX_FRAMES,
     NATIVE_VIDEO_MODEL_TYPES,
+    GlimmerVideoProcessor,
     attach_native_video_processor,
     estimate_native_video_tokens,
     expand_video_parts,
@@ -3749,6 +3750,8 @@ class VLMBatchedEngine(BaseEngine):
             str(getattr(processor, name, None))
             for name in ("fps", "min_frames", "max_frames", "min_pixels", "max_pixels")
         )
+        if isinstance(processor, GlimmerVideoProcessor):
+            sampling += ":glimmer:" + processor.cache_key
         return hashlib.sha256(
             f"video:{sampling}:{','.join(video_hashes)}".encode()
         ).hexdigest()
@@ -5018,6 +5021,13 @@ class VLMBatchedEngine(BaseEngine):
         # Images with cached features and grids skip the image processor.
         fast_cached_features = None
         inputs = None
+        if videos and model_type == "muse_glimmer":
+            prompt, pixels, grids = self._processor.video_processor.prepare(
+                prompt, [Path(path) for path in videos]
+            )
+            inputs = prepare_inputs(self._processor, prompts=[prompt])
+            inputs["pixel_values_videos"] = mx.array(pixels)
+            inputs["video_grid_thw"] = mx.array(grids)
         if num_audios == 0 and num_videos == 0 and not nemotron:
             fast = self._try_build_cached_vision_inputs(prompt, images)
             if fast is not None:
@@ -6301,8 +6311,10 @@ class VLMBatchedEngine(BaseEngine):
         )
         num_tokens += image_tokens
         video_tokens = 0
-        if videos:
-            video_processor = getattr(self._processor, "video_processor", None)
+        if videos and isinstance(prepared, _VLMMediaPrompt):
+            video_tokens = prepared.image_tokens
+        elif videos:
+            video_processor = self._processor.video_processor
             video_tokens = sum(
                 estimate_native_video_tokens(uri, video_processor) for uri in videos
             )
@@ -7173,7 +7185,7 @@ class VLMBatchedEngine(BaseEngine):
         ``_prepare_vision_inputs`` does, and ``_process_chat_messages`` hands
         the ids to generation. A request with media gets the text-only
         approximation for the preflight and thinking detection, plus the image
-        tokens the context check adds when the processor fixes their count.
+        and video tokens added by the context check.
         """
         # Extract text-only version for token counting through the same media
         # split as the real request, so video parts are not rejected here
@@ -7235,6 +7247,11 @@ class VLMBatchedEngine(BaseEngine):
                 messages, self._processor, images=images, upper_bound=0
             )
         )
+        if videos:
+            image_tokens += sum(
+                estimate_native_video_tokens(uri, self._processor.video_processor)
+                for uri in videos
+            )
         if plan:
             return _EffortPreparedPrompt(
                 prompt, token_ids, image_tokens, for_generation, plan

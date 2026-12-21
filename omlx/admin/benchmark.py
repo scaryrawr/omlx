@@ -22,6 +22,7 @@ from typing import Any
 
 from pydantic import BaseModel, field_validator
 
+from .._version import __version__
 from ..custom_kernels.quant_matmul import fast as quant_fast
 from ..model_discovery import model_display_name
 from ..model_settings import (
@@ -1718,6 +1719,9 @@ class _ChatBenchmark:
 
 OMLX_AI_API_URL = "https://omlx.ai/api/benchmarks"
 OMLX_AI_BEST_URL = f"{OMLX_AI_API_URL}/best"
+OMLX_AI_HEADERS = {
+    "User-Agent": f"oMLX/{__version__} (+https://github.com/jundot/omlx)"
+}
 
 # The leaderboard accepts model_name up to 150 characters.
 _MAX_MODEL_NAME_LEN = 150
@@ -1851,7 +1855,6 @@ async def _upload_to_omlx_ai(run: BenchmarkRun, engine_pool: Any) -> None:
     """
     import requests
 
-    from .._version import __version__
     from ..utils.hardware import (
         compute_owner_hash,
         get_chip_name,
@@ -2014,6 +2017,7 @@ async def _upload_to_omlx_ai(run: BenchmarkRun, engine_pool: Any) -> None:
                 requests.post,
                 OMLX_AI_API_URL,
                 json=payload,
+                headers=OMLX_AI_HEADERS,
                 timeout=15,
             )
 

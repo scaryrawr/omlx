@@ -1045,7 +1045,7 @@ class TestOutputParserFactory:
         )
 
         assert factory.thinking_start_text == "<mm:think>"
-        assert factory.thinking_start_output_text == "<think>\n"
+        assert factory.thinking_start_output_text == "<think>"
         assert factory.thinking_end_text == "</mm:think>"
         assert factory.stop_token_ids == {200020}
 
@@ -1060,7 +1060,7 @@ class TestOutputParserFactory:
         assert factory is not None
         assert factory.kind == "gemma4"
         assert factory.thinking_start_text == "<|channel>thought"
-        assert factory.thinking_start_output_text == "<think>\n"
+        assert factory.thinking_start_output_text == "<think>"
         assert factory.thinking_end_text == "<channel|>"
 
     def test_session_receives_model_path_when_provided(self, monkeypatch):

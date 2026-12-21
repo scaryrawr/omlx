@@ -292,6 +292,7 @@
                     openclaw_model: null,
                     hermes_model: null,
                     pi_model: null,
+                    omp_model: null,
                     vibe_model: null,
                     dsh_model: null,
                     openclaw_tools_profile: 'full',
@@ -2250,6 +2251,9 @@
             },
 
             isDflashDraftModel(model) {
+                if (model?.is_dflash_draft) {
+                    return true;
+                }
                 const configType = String(model?.config_model_type || '').toLowerCase();
                 if (DFLASH_DRAFTER_CONFIG_MODEL_TYPES.has(configType)) {
                     return true;
@@ -3597,7 +3601,7 @@
             isA8PrefillModel(model) {
                 const type = String(model?.config_model_type || '').toLowerCase().replaceAll('-', '_');
                 // Exact matches: only these validated families have routed-expert A8.
-                return ['qwen4_exp', 'qwen4_moe', 'deepseek_v41', 'minimax_m3', 'minimax_m3_vl'].includes(type)
+                return ['qwen4_exp', 'qwen4_moe', 'deepseek_v41', 'minimax_m3', 'minimax_m3_vl', 'muse_glimmer'].includes(type)
                     || ['qwen3_5', 'qwen3_6', 'qwen3_8'].some(prefix => type.startsWith(prefix));
             },
 
@@ -4960,6 +4964,10 @@
                 return this._launchCmd('pi');
             },
 
+            get ompCommand() {
+                return this._launchCmd('omp');
+            },
+
             get vibeCommand() {
                 const model = this.globalSettings.integrations.vibe_model;
                 const command = this._launchCmd('vibe');
@@ -4994,6 +5002,7 @@
                             integrations_openclaw_model: this.globalSettings.integrations.openclaw_model,
                             integrations_hermes_model: this.globalSettings.integrations.hermes_model,
                             integrations_pi_model: this.globalSettings.integrations.pi_model,
+                            integrations_omp_model: this.globalSettings.integrations.omp_model,
                             integrations_vibe_model: this.globalSettings.integrations.vibe_model,
                             integrations_dsh_model: this.globalSettings.integrations.dsh_model,
                             integrations_openclaw_tools_profile: this.globalSettings.integrations.openclaw_tools_profile,
