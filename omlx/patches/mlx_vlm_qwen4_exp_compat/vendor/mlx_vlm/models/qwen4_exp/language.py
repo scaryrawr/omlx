@@ -4730,30 +4730,35 @@ class DiskBackedShardedEmbedding(nn.Module):
                 continue
 
             if scales_key in weight_map and biases_key not in weight_map:
-                # nvfp4: E2M1 values packed in U32, E4M3 group-16 scales as U8.
                 scales_reader = register_reader(scales_key)
                 scales_shape = scales_reader.tensor_shape(scales_key)
                 scales_dtype = scales_reader.tensor_dtype(scales_key)
                 if (
-                    weight_dtype != "U32"
-                    or scales_dtype != "U8"
-                    or weight_shape[1] * 8 != dims
-                    or tuple(scales_shape) != (shard_size, dims // 16)
+                    len(scales_shape) == 2
+                    and scales_shape[1] == dims // 16
+                    and dims % 16 == 0
                 ):
-                    raise ValueError(
-                        f"Unsupported nvfp4 PLE layout for {base}: weight "
-                        f"{weight_dtype}{tuple(weight_shape)}, scales "
-                        f"{scales_dtype}{tuple(scales_shape)}, dims={dims}"
+                    # nvfp4: E2M1 values packed in U32, E4M3 group-16 scales as U8.
+                    if (
+                        weight_dtype != "U32"
+                        or scales_dtype != "U8"
+                        or weight_shape[1] * 8 != dims
+                        or tuple(scales_shape) != (shard_size, dims // 16)
+                    ):
+                        raise ValueError(
+                            f"Unsupported nvfp4 PLE layout for {base}: weight "
+                            f"{weight_dtype}{tuple(weight_shape)}, scales "
+                            f"{scales_dtype}{tuple(scales_shape)}, dims={dims}"
+                        )
+                    self._shard_specs[shard_index] = (
+                        weight_key,
+                        scales_key,
+                        None,
+                        4,
+                        16,
+                        "nvfp4",
                     )
-                self._shard_specs[shard_index] = (
-                    weight_key,
-                    scales_key,
-                    None,
-                    4,
-                    16,
-                    "nvfp4",
-                )
-                continue
+                    continue
 
             if scales_key not in weight_map:
                 raise ValueError(

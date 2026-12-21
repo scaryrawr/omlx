@@ -268,7 +268,6 @@ def test_mxfp4_out_of_range_rejected_before_row_read(tmp_path, ple, monkeypatch,
         ("group_size", ValueError, "Unsupported mxfp4 PLE layout"),
         ("packed_width", ValueError, "Cannot infer mxfp4 PLE bits"),
         ("mxfp8", ValueError, "Unsupported mxfp4 PLE layout"),
-        ("nvfp4", ValueError, "Unsupported mxfp4 PLE layout"),
     ],
 )
 def test_malformed_or_unsupported_packed_shards_fail_explicitly(
@@ -291,16 +290,11 @@ def test_malformed_or_unsupported_packed_shards_fail_explicitly(
     elif problem == "empty_scales":
         tensors["scales"] = mx.zeros((4, 0), dtype=mx.uint8)
     elif problem == "group_size":
-        tensors["scales"] = mx.ones((4, 10), dtype=mx.uint8)
+        tensors["scales"] = mx.ones((4, 4), dtype=mx.uint8)
     elif problem == "packed_width":
         tensors["weight"] = tensors["weight"][:, :19]
     elif problem == "mxfp8":
         _, tensors = _shard(4, 160, 0, problem)
-    elif problem == "nvfp4":
-        weight, scales = mx.quantize(
-            mx.ones((4, 160)), group_size=16, bits=4, mode="nvfp4"
-        )
-        tensors = {"weight": weight, "scales": scales}
     base = f"{RUNTIME_PREFIX}.shards.0"
     tensors = {f"{base}.{key}": value for key, value in tensors.items()}
     mx.save_safetensors(str(tmp_path / "model.safetensors"), tensors)
