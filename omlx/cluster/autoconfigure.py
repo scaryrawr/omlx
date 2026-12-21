@@ -385,8 +385,7 @@ class RDMAMatrix:
 
 
 THUNDERBOLT_BRIDGE_FIX = (
-    "Turn the Thunderbolt Bridge off and give the Thunderbolt "
-    "port itself the address"
+    "Turn the Thunderbolt Bridge off and give the Thunderbolt port itself the address"
 )
 
 

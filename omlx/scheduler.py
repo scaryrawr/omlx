@@ -4949,7 +4949,9 @@ class Scheduler:
             _trace_chunk_start = time.perf_counter()
             _trace_processed_before = processed_tokens
             # No-op until a chunk has shaped the caches, then sizes them once.
-            Scheduler._reserve_prefill_capacity(self, prompt_cache, reserve_tokens, request)
+            Scheduler._reserve_prefill_capacity(
+                self, prompt_cache, reserve_tokens, request
+            )
             remaining = input_arr.shape[1]
             prefill_step_size = self._prefill_step_size_for_progress(
                 processed_tokens, remaining

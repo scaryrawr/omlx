@@ -1644,7 +1644,9 @@ def _long_qsa_pair(monkeypatch, join, lengths):
     config = _tiny_text_config(budget=16, ratio=4, max_positions=1024)
     config.head_dim = 256
     config.indexer_head_dim = 128
-    config.rope_parameters.update(partial_rotary_factor=0.25, mrope_section=[11, 11, 10])
+    config.rope_parameters.update(
+        partial_rotary_factor=0.25, mrope_section=[11, 11, 10]
+    )
     attention = language.Qwen4ExpAttention(config)
     attention.set_dtype(mx.bfloat16)
     mx.eval(attention.parameters())

@@ -149,7 +149,9 @@ def test_reserve_restored_index_with_kv():
     assert cache.prefill_capacity_bytes(_STEP + 1) == 0
     _append(cache, _STEP, _STEP + 1)
     assert mx.array_equal(cache.index_position_ids[0], mx.arange(_STEP + 1)).item()
-    assert mx.array_equal(cache.index_keys.reshape(-1), mx.arange((_STEP + 1) * 8)).item()
+    assert mx.array_equal(
+        cache.index_keys.reshape(-1), mx.arange((_STEP + 1) * 8)
+    ).item()
 
 
 def test_aligned_qsa_prompt_keeps_reply_room_under_pressure():

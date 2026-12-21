@@ -78,9 +78,7 @@ def _chat_part(part: Any) -> Any:
     return {"type": "image_url", "image_url": image_url}
 
 
-def _check_media(
-    messages: list[dict[str, Any]], *, allow_video: bool = False
-) -> None:
+def _check_media(messages: list[dict[str, Any]], *, allow_video: bool = False) -> None:
     unsupported = _UNSUPPORTED_MEDIA_TYPES
     allowed = "text and image"
     if allow_video:

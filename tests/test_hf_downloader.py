@@ -991,16 +991,20 @@ class TestHFDownloader:
         task = DownloadTask(task_id="t-full", repo_id="owner/model")
         downloader._tasks[task.task_id] = task
         dry_result = [
-            SimpleNamespace(filename="a.safetensors", file_size=300, will_download=True),
+            SimpleNamespace(
+                filename="a.safetensors", file_size=300, will_download=True
+            ),
         ]
 
-        with patch(
-            "omlx.admin.hf_downloader._get_hf_api",
-            return_value=(MagicMock(), None),
-        ), patch(
-            "omlx.admin.hf_downloader.snapshot_download", return_value=dry_result
-        ) as mock_download, patch(
-            "omlx.admin.hf_downloader._free_disk_bytes", return_value=200
+        with (
+            patch(
+                "omlx.admin.hf_downloader._get_hf_api",
+                return_value=(MagicMock(), None),
+            ),
+            patch(
+                "omlx.admin.hf_downloader.snapshot_download", return_value=dry_result
+            ) as mock_download,
+            patch("omlx.admin.hf_downloader._free_disk_bytes", return_value=200),
         ):
             await downloader._run_download(task.task_id, "")
 

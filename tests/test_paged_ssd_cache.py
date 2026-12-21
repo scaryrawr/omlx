@@ -732,7 +732,12 @@ class TestPagedSSDCacheManager:
                 },
                 {
                     "layer_cache_types": json.dumps(
-                        ["RotatingKVCache", "Affine8KVCache", "RotatingKVCache", "KVCache"]
+                        [
+                            "RotatingKVCache",
+                            "Affine8KVCache",
+                            "RotatingKVCache",
+                            "KVCache",
+                        ]
                     )
                 },
             )

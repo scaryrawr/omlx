@@ -1833,7 +1833,9 @@ def test_qwen38_flash_next_dflash_captures_stream_mean_of_layer_outputs(monkeypa
     )
     for got, layer_output in zip(verified.hidden_states, outputs[-2:]):
         assert mx.array_equal(got, _stream_mean(layer_output, hc)).item()
-    model.rollback_speculative_cache(cache, verified.gdn_states, accepted=0, block_size=2)
+    model.rollback_speculative_cache(
+        cache, verified.gdn_states, accepted=0, block_size=2
+    )
 
     model(mx.array([[5]]), cache=cache)
     uids, hidden = seen[-1]

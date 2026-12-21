@@ -903,8 +903,7 @@ def _resolve_fabric(
             "the RDMA ports do not answer while the hosts reach each other "
             f"over {unverified_rdma.source.interface}. {THUNDERBOLT_BRIDGE_FIX}."
             if bridged
-            else "not every cluster pair verified over RDMA: "
-            f"{unverified_rdma.reason}"
+            else f"not every cluster pair verified over RDMA: {unverified_rdma.reason}"
         )
 
     proposed, reason = choose_backend(pair_links)
