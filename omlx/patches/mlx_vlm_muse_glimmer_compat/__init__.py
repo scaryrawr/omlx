@@ -3,7 +3,9 @@
 
 from __future__ import annotations
 
+import importlib
 import logging
+from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +20,7 @@ def apply_mlx_vlm_muse_glimmer_compat_patch() -> bool:
 
     try:
         _patch_native_model()
+        _patch_vision_position_encoding()
         _patch_dflash_model()
     except Exception as exc:
         logger.debug("Muse Glimmer mlx-vlm compat patch failed: %s", exc)
@@ -37,6 +40,46 @@ def _patch_native_model() -> None:
 
     if not hasattr(Model, "encode_image") and hasattr(Model, "_encode_image"):
         Model.encode_image = Model._encode_image
+
+
+def _patch_vision_position_encoding() -> None:
+    from mlx_vlm.models.muse_glimmer import config as glimmer_config
+    from mlx_vlm.models.muse_glimmer.vision import PatchEmbedder
+
+    if "use_ij_pos_encoding" not in glimmer_config.VisionConfig.__dataclass_fields__:
+
+        @dataclass
+        class VisionConfig(glimmer_config.VisionConfig):
+            use_ij_pos_encoding: bool = False
+
+        VisionConfig.__module__ = glimmer_config.VisionConfig.__module__
+        VisionConfig.__qualname__ = glimmer_config.VisionConfig.__qualname__
+        glimmer_config.VisionConfig = VisionConfig
+        glimmer_config.ModelConfig.__dataclass_fields__[
+            "vision_config"
+        ].default_factory = VisionConfig
+        package = importlib.import_module("mlx_vlm.models.muse_glimmer")
+        if hasattr(package, "VisionConfig"):
+            package.VisionConfig = VisionConfig
+
+    if getattr(PatchEmbedder, "_omlx_use_ij_pos_encoding", False):
+        return
+
+    original_init = PatchEmbedder.__init__
+    original_positions = PatchEmbedder._position_embeddings
+
+    def __init__(self, config):
+        original_init(self, config)
+        self.use_ij_pos_encoding = bool(getattr(config, "use_ij_pos_encoding", False))
+
+    def _position_embeddings(self, grid):
+        if self.use_ij_pos_encoding:
+            grid = [(temporal, width, height) for temporal, height, width in grid]
+        return original_positions(self, grid)
+
+    PatchEmbedder.__init__ = __init__
+    PatchEmbedder._position_embeddings = _position_embeddings
+    PatchEmbedder._omlx_use_ij_pos_encoding = True
 
 
 def _patch_dflash_model() -> None:

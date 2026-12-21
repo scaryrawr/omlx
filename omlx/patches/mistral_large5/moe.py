@@ -168,6 +168,7 @@ class SwitchClampedReLU2MLP(nn.Module):
             and scores is not None
             and weighted_sum
             and mx.default_device() == mx.gpu
+            and x.dtype == mx.bfloat16
             and indices.size > 0
             and (indices.size < 64 or is_row_exact_armed())
             and indices.shape[-1] <= 32

@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import importlib
 import logging
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -45,7 +46,9 @@ def apply_mlx_vlm_muse_spark_compat_patch() -> bool:
     _append_package_path(mlx_vlm, _VENDOR_MLX_VLM)
     _append_package_path(mlx_vlm.models, _VENDOR_MLX_VLM / "models")
     # Importing the package registers MuseSparkProcessor with AutoProcessor.
-    importlib.import_module(f"mlx_vlm.models.{_MODEL_TYPE}")
+    module_name = f"mlx_vlm.models.{_MODEL_TYPE}"
+    _discard_loaded_module(mlx_vlm.models, module_name)
+    importlib.import_module(module_name)
     _register_prompt_format(prompt_utils)
 
     _APPLIED = True
@@ -55,6 +58,15 @@ def apply_mlx_vlm_muse_spark_compat_patch() -> bool:
 
 def is_applied() -> bool:
     return _APPLIED
+
+
+def _discard_loaded_module(package: Any, module_name: str) -> None:
+    for loaded in list(sys.modules):
+        if loaded == module_name or loaded.startswith(f"{module_name}."):
+            del sys.modules[loaded]
+    attribute = module_name.rsplit(".", 1)[-1]
+    if hasattr(package, attribute):
+        delattr(package, attribute)
 
 
 def _append_package_path(package: Any, path: Path) -> None:
