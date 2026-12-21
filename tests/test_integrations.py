@@ -108,7 +108,7 @@ launch_command(SimpleNamespace(tool="list"))
 
     def test_list_integrations(self):
         integrations = list_integrations()
-        assert len(integrations) == 12
+        assert len(integrations) == 13
         names = {i.name for i in integrations}
         assert names == {
             "claude",
