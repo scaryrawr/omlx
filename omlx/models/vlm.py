@@ -338,7 +338,10 @@ class VLMModelAdapter(nn.Module):
     @property
     def uses_native_layer_captures(self) -> bool:
         """Whether the verifier returns selected layers in model order."""
-        return self.model_type in ("minicpmv4_7", "muse_glimmer")
+        return self.model_type == "minicpmv4_7" or (
+            self.model_type == "muse_glimmer"
+            and not getattr(self._language_model, "_omlx_drafter_target", False)
+        )
 
     @property
     def affine8_kv_attention(self) -> bool:
@@ -807,7 +810,7 @@ class VLMModelAdapter(nn.Module):
         include_final_hidden = bool(kwargs.get("return_hidden", False))
         if return_hidden and self.uses_native_layer_captures:
             requested_captures = list(kwargs.get("capture_layer_ids") or [])
-        elif self.model_type == "muse_glimmer":
+        elif self.model_type == "muse_glimmer" and self.uses_native_layer_captures:
             drafter = getattr(self._language_model, "_omlx_drafter", None)
             if (
                 drafter is not None

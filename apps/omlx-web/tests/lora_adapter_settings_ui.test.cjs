@@ -13,4 +13,10 @@ vm.runInContext(fs.readFileSync(path.join(__dirname, '../omlx_web/static/js/dash
     assert.match(modal, /_adapter_base_picker\.html/);
     const payload = app.buildModelSettingsPayload({...app.modelSettings, ctKwargEntries: [], lora_adapter: '/m/gone'});
     assert.equal('lora_adapter' in payload, false);
+    app.profileFields = {universal: [], model_specific: ['lora_adapter']};
+    app.selectedModel = {id: 'm', config_model_type: 'qwen3_5'};
+    app.modelSettings = app.buildModelSettingsState(app.selectedModel, {});
+    assert.equal(app.formValuesForProfile().lora_adapter, null);
+    app.modelSettings.lora_adapter = '/m/live';
+    assert.equal(app.formValuesForProfile().lora_adapter, '/m/live');
 })().catch(error => { console.error(error); process.exitCode = 1; });

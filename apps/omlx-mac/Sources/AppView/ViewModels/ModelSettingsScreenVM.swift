@@ -375,6 +375,7 @@ final class ModelSettingsScreenVM {
     // Block size is held as a string for the editor; empty = mlx-vlm default.
     var vlmMtpEnabled: Bool = false
     var vlmMtpDraftModel: String = ""
+    var loraAdapter = ""
     var vlmMtpDraftBlockSize: String = ""
 
     // Profiles
@@ -814,6 +815,7 @@ final class ModelSettingsScreenVM {
                 self.vlmMtpEnabled = s?.vlmMtpEnabled ?? false
                 self.vlmMtpDraftModel = s?.vlmMtpDraftModel ?? ""
                 self.vlmMtpDraftBlockSize = s?.vlmMtpDraftBlockSize.map(String.init) ?? ""
+                self.loraAdapter = s?.loraAdapter ?? ""
                 self.activeProfileName = s?.activeProfileName
             }
             self.profiles = profiles
@@ -1941,6 +1943,11 @@ final class ModelSettingsScreenVM {
                 putString(ProfileSettingsKey.vlmMtpDraftModel, vlmMtpDraftModel)
                 putInt(ProfileSettingsKey.vlmMtpDraftBlockSize, vlmMtpDraftBlockSize)
             }
+            if loraAdapter.isEmpty {
+                out[ProfileSettingsKey.loraAdapter] = AnyCodable(NSNull())
+            } else {
+                out[ProfileSettingsKey.loraAdapter] = AnyCodable(loraAdapter)
+            }
         }
 
         return out
@@ -2171,6 +2178,7 @@ final class ModelSettingsScreenVM {
     /// but a settings write must send null to clear them.
     func workingSettingsBody() -> [String: AnyCodable] {
         var body = currentSettingsDict()
+        body.removeValue(forKey: ProfileSettingsKey.loraAdapter)
         let clearable = [
             ProfileSettingsKey.maxContextWindow, ProfileSettingsKey.maxTokens,
             ProfileSettingsKey.temperature, ProfileSettingsKey.topP,

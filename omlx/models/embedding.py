@@ -23,6 +23,7 @@ from mlx.utils import tree_flatten, tree_map
 from mlx_vlm.embedding_loader import load_embedding_model
 from mlx_vlm.utils import get_model_path, load_audio, load_config, load_processor
 
+from ..model_classification import JINA_OMNI_MODEL_TYPES
 from ..patches.mlx_vlm_embedding_gemma2_compat import (
     apply_mlx_vlm_embedding_gemma2_compat_patch,
 )
@@ -39,11 +40,13 @@ from ..utils.model_loading import (
 from ..utils.video import _decode_video_frames
 from .base_model import (
     ENCODER_BATCH_TOKEN_BUDGET,
+    check_media_input_length,
     last_token_pool,
     mean_pooling,
     normalize_embeddings,
     token_budget_batches,
 )
+from .jina_omni_embedding import JinaOmniInputs, JinaOmniModel
 
 logger = logging.getLogger(__name__)
 
@@ -172,13 +175,7 @@ class _ChatTemplateEmbeddingInputs:
             ),
             **({"videos_kwargs": {"do_sample_frames": False}} if has_video else {}),
         )
-        # Truncation can cut media placeholders, so reject long inputs instead.
-        length = batch["input_ids"].shape[1]
-        if length > self._max_length:
-            raise ValueError(
-                f"Embedding input is {length} tokens, which exceeds the "
-                f"{self._max_length}-token limit for media inputs"
-            )
+        check_media_input_length(batch["input_ids"], self._max_length)
         return batch
 
 
@@ -576,68 +573,85 @@ class MLXEmbeddingModel:
         # mlx-vlm defaults a missing audio_config to {}, which builds the tower.
         if not self.audio_enabled:
             config["audio_config"] = None
-        normalize_encoder_quantization_config(config)
-        logger.info(f"Loading embedding model via mlx-vlm: {self.model_name}")
-        loader_kwargs = {}
-        if model_type in ENCODER_DENSE_MODEL_TYPES:
-            dense_modules = sentence_transformers_dense_modules(model_path)
-            if dense_modules:
-                loader_kwargs["model_class_name"] = register_encoder_dense_model(
-                    model_type, dense_modules
-                )
-        model = load_embedding_model(model_path, config=config, **loader_kwargs)
-        apply_mlx_vlm_embedding_gemma2_compat_patch()
-        if self._pooling_config is not None:
-            pooling_config = dict(self._pooling_config)
-            # mlx-vlm matches string modes exactly, while omlx accepts aliases.
-            if (
-                isinstance(pooling_config.get("pooling_mode"), str)
-                and self._pooling_mode
-            ):
-                pooling_config["pooling_mode"] = self._pooling_mode
-            model.pooling_config = pooling_config
-        elif self._pooling_mode:
-            model.pooling_config = {"pooling_mode": self._pooling_mode}
-        patch_modernbert_attention(model)
-        self._promote_bf16_to_fp16(model)
-        processor = load_processor(
-            model_path,
-            add_detokenizer=False,
-            trust_remote_code=self.trust_remote_code,
-        )
+        if model_type in JINA_OMNI_MODEL_TYPES:
+            model = JinaOmniModel.from_pretrained(model_path, config)
+            model.max_input_length = model.config.max_position_embeddings
+            media = JinaOmniInputs(
+                model_path, config, model.max_input_length, self.audio_max_seconds
+            )
+            self._hidden_size = model.config.hidden_size
+            self.model = model
+            # Text requests use the tokenizer path. The processor's own __call__
+            # takes images as its first positional argument.
+            self.processor = media.tokenizer
+            self._media_processor = media
+            self._video_processor = media.video_processor
+            self._supports_audio = getattr(model, "audio_tower", None) is not None
+        else:
+            normalize_encoder_quantization_config(config)
+            logger.info(f"Loading embedding model via mlx-vlm: {self.model_name}")
+            loader_kwargs = {}
+            if model_type in ENCODER_DENSE_MODEL_TYPES:
+                dense_modules = sentence_transformers_dense_modules(model_path)
+                if dense_modules:
+                    loader_kwargs["model_class_name"] = register_encoder_dense_model(
+                        model_type, dense_modules
+                    )
+            model = load_embedding_model(model_path, config=config, **loader_kwargs)
+            apply_mlx_vlm_embedding_gemma2_compat_patch()
+            if self._pooling_config is not None:
+                pooling_config = dict(self._pooling_config)
+                # mlx-vlm matches string modes exactly, while omlx accepts aliases.
+                if (
+                    isinstance(pooling_config.get("pooling_mode"), str)
+                    and self._pooling_mode
+                ):
+                    pooling_config["pooling_mode"] = self._pooling_mode
+                model.pooling_config = pooling_config
+            elif self._pooling_mode:
+                model.pooling_config = {"pooling_mode": self._pooling_mode}
+            patch_modernbert_attention(model)
+            self._promote_bf16_to_fp16(model)
+            processor = load_processor(
+                model_path,
+                add_detokenizer=False,
+                trust_remote_code=self.trust_remote_code,
+            )
 
-        self.model = model
-        # Text requests use the tokenizer path. Multimodal processors take
-        # images as their first positional argument.
-        self.processor = getattr(processor, "tokenizer", processor)
-        family = _CHAT_EMBEDDING_FAMILIES.get(model_type)
-        if family is not None:
-            model.max_input_length = family.context_length
-            self._media_processor = _ChatTemplateEmbeddingInputs(
-                processor, family, self.audio_max_seconds
-            )
-        if model_type == "embedding_gemma2":
-            self._video_processor = processor.video_processor
-        self._supports_audio = getattr(model, "audio_tower", None) is not None
-        # Encoder checkpoints keep every position inside their learned table
-        # (RoBERTa counts positions from pad_token_id + 1). Absolute position
-        # tables read out of range without an error, so cap the input length.
-        if not hasattr(model, "max_input_length"):
-            max_position_embeddings = getattr(
-                model.config, "max_position_embeddings", None
-            )
-            if isinstance(max_position_embeddings, int):
-                pad_token_id = getattr(model.config, "pad_token_id", None)
-                position_offset = (
-                    pad_token_id + 1
-                    if isinstance(pad_token_id, int) and model_type != "bert"
-                    else 0
+            self.model = model
+            # Text requests use the tokenizer path. Multimodal processors take
+            # images as their first positional argument.
+            self.processor = getattr(processor, "tokenizer", processor)
+            family = _CHAT_EMBEDDING_FAMILIES.get(model_type)
+            if family is not None:
+                model.max_input_length = family.context_length
+                self._media_processor = _ChatTemplateEmbeddingInputs(
+                    processor, family, self.audio_max_seconds
                 )
-                model.max_input_length = max_position_embeddings - position_offset
-        self._pad_to_max_length = model_type in _PAD_TO_MAX_LENGTH_MODEL_TYPES
-        if self._pad_to_max_length:
-            model.max_input_length = model.config.text_config.max_position_embeddings
-        self._hidden_size = self._embedding_dimension(model.config)
+            if model_type == "embedding_gemma2":
+                self._video_processor = processor.video_processor
+            self._supports_audio = getattr(model, "audio_tower", None) is not None
+            # Encoder checkpoints keep every position inside their learned table
+            # (RoBERTa counts positions from pad_token_id + 1). Absolute position
+            # tables read out of range without an error, so cap the input length.
+            if not hasattr(model, "max_input_length"):
+                max_position_embeddings = getattr(
+                    model.config, "max_position_embeddings", None
+                )
+                if isinstance(max_position_embeddings, int):
+                    pad_token_id = getattr(model.config, "pad_token_id", None)
+                    position_offset = (
+                        pad_token_id + 1
+                        if isinstance(pad_token_id, int) and model_type != "bert"
+                        else 0
+                    )
+                    model.max_input_length = max_position_embeddings - position_offset
+            self._pad_to_max_length = model_type in _PAD_TO_MAX_LENGTH_MODEL_TYPES
+            if self._pad_to_max_length:
+                model.max_input_length = (
+                    model.config.text_config.max_position_embeddings
+                )
+            self._hidden_size = self._embedding_dimension(model.config)
         self._using_native = False
         self._is_compiled = self._try_compile()
         self._loaded = True
@@ -1085,6 +1099,17 @@ class MLXEmbeddingModel:
 
         max_length = self.effective_max_length(max_length)
         normalized_inputs = self._normalize_embedding_inputs(inputs)
+        media_rows = [
+            row for row, item in enumerate(normalized_inputs) if item.keys() - {"text"}
+        ]
+        if (
+            isinstance(self._media_processor, JinaOmniInputs)
+            and media_rows
+            and len(normalized_inputs) > 1
+        ):
+            return self._embed_media_separately(
+                normalized_inputs, media_rows, max_length, padding, truncation
+            )
         for item in normalized_inputs:
             image_ref = item.get("image")
             if isinstance(image_ref, str):
@@ -1132,7 +1157,10 @@ class MLXEmbeddingModel:
             has_image_inputs
             or has_audio_inputs
             or has_video_inputs
-            or media_processor.family.template_text
+            or (
+                isinstance(media_processor, _ChatTemplateEmbeddingInputs)
+                and media_processor.family.template_text
+            )
         ):
             processor = media_processor
         uses_custom_embedding_inputs = self._uses_custom_embedding_inputs(processor)
@@ -1184,6 +1212,33 @@ class MLXEmbeddingModel:
             embeddings=embeddings,
             total_tokens=total_tokens,
             dimensions=dimensions,
+        )
+
+    def _embed_media_separately(
+        self,
+        items: list[dict[str, Any]],
+        media_rows: list[int],
+        max_length: int,
+        padding: bool,
+        truncation: bool,
+    ) -> EmbeddingOutput:
+        groups = [[row] for row in media_rows]
+        text_rows = [row for row in range(len(items)) if row not in media_rows]
+        if text_rows:
+            groups.append(text_rows)
+        outputs = [
+            self.embed([items[row] for row in rows], max_length, padding, truncation)
+            for rows in groups
+        ]
+        vectors = {
+            row: vector
+            for rows, output in zip(groups, outputs)
+            for row, vector in zip(rows, output.embeddings)
+        }
+        return EmbeddingOutput(
+            embeddings=[vectors[row] for row in range(len(items))],
+            total_tokens=sum(output.total_tokens for output in outputs),
+            dimensions=outputs[0].dimensions,
         )
 
     def _text_token_lengths(

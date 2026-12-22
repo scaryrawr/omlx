@@ -51,7 +51,13 @@ def normalize_nemotron_config(config: dict) -> dict:
 
 
 # Known embedding model types served by mlx-vlm or oMLX native loaders
-EMBEDDING_MODEL_TYPES = {
+JINA_OMNI_MODEL_TYPES = {
+    "qwen3_vl_audio",
+    "llava_eurobert_audio",
+    "jina_omni_small_mlx",
+    "jina_omni_nano_mlx",
+}
+EMBEDDING_MODEL_TYPES = JINA_OMNI_MODEL_TYPES | {
     "embedding_gemma2",
     "bert",
     "xlm-roberta",

@@ -1161,7 +1161,10 @@ def apply_turboquant_attention_patch() -> bool:
             continue
         if hasattr(mod, "scaled_dot_product_attention"):
             func = mod.scaled_dot_product_attention
-            if func is original_sdpa or func is not patched_sdpa:
+            if (
+                func is not getattr(mod, "_attention_sdpa", None)
+                and func is not patched_sdpa
+            ):
                 mod.scaled_dot_product_attention = patched_sdpa
 
     # Also patch mlx_vlm.models.base if loaded

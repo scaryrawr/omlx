@@ -224,6 +224,7 @@ struct ModelSettingsDTO: Codable, Equatable, Sendable {
     let vlmMtpEnabled: Bool?
     let vlmMtpDraftModel: String?
     let vlmMtpDraftBlockSize: Int?
+    var loraAdapter: String? = nil
 }
 
 /// Patch body for PUT /admin/api/models/{id}/settings. Flat snake-cased

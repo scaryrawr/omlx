@@ -99,6 +99,7 @@ from ..patches.mlx_vlm_qwen4_exp_compat.chat import (
     install_segment_chat,
 )
 from ..patches.muse_spark import model as muse_spark_model
+from ..patches.qwen35_deferred_realign import apply_qwen35_deferred_realign_patch
 from ..prefill_helper.adapters import adapter_for_model as stage_adapter_for
 from ..prefill_helper.manager import PrefillHelperManager
 from ..reasoning_effort import (
@@ -3409,14 +3410,17 @@ class VLMBatchedEngine(BaseEngine):
     def prepare_dflash_target(self) -> Any:
         """Return the model a DFlash drafter binds to, ready for captures.
 
-        Language models without speculative rollback gain
-        layer captures and rollback here, before the drafter binds.
+        Muse Glimmer uses per-row rollback for batched DFlash verification.
         """
         language_model = self._vlm_model.language_model
-        if self.model_type != "minicpmv4_7" and not hasattr(
-            language_model, "rollback_speculative_cache"
+        if self.model_type == "muse_glimmer" or (
+            self.model_type != "minicpmv4_7"
+            and not hasattr(language_model, "rollback_speculative_cache")
         ):
             drafter_target.apply(language_model)
+        if getattr(language_model, "_omlx_drafter_target", False):
+            apply_qwen35_deferred_realign_patch()
+            language_model._omlx_drafter_single_row = False
         return self._vlm_model
 
     def set_dflash_drafter(self, drafter: Any) -> None:

@@ -18,10 +18,10 @@ oMLX runs DFlash inside its standard engines. `BatchedEngine` (mlx-lm text model
 | MiMo V2 (`mimo_v2`, `mimo_v2_flash`) | text | single row |
 | GLM-5.3 (`glm5_next`) | VLM | concurrent rows, block of at most 8 |
 | Gemma 4 (`gemma4`, `gemma4_unified`) | VLM | single row |
-| Muse Glimmer (`muse_glimmer`) | VLM | single row |
+| Muse Glimmer (`muse_glimmer`) | VLM | concurrent rows |
 | MiniCPM-V 4.7 (`minicpmv4_7`) with its paired DSpark helper | VLM | concurrent greedy rows; sampled single row |
 
-"Single row" means a request speculates while it decodes alone; a batch of two or more decodes normally, since rows that accept different counts would need a ragged rollback of sliding-window caches. MiMo V2 checkpoints with the omnimodal vision sidecar load on the VLM engine and run without DFlash; other model types also load without DFlash and log a warning. The gate lives in `omlx/utils/model_loading.py` (`dflash_batched_supported`, `dflash_compatibility`).
+"Single row" means a request speculates while it decodes alone; a batch of two or more decodes normally, since rows that accept different counts need a per-row cache rollback that these targets do not enable. MiMo V2 checkpoints with the omnimodal vision sidecar load on the VLM engine and run without DFlash; other model types also load without DFlash and log a warning. The gate lives in `omlx/utils/model_loading.py` (`dflash_batched_supported`, `dflash_compatibility`).
 
 MiniCPM uses `DSparkDrafter` through the same loader and scheduler, but keeps the native helper's proposal probabilities and full context. It requires an explicit local paired helper and fixed verification through `dflash_verify_mode="dflash"` or an unset mode. Adaptive verification, draft window overrides, SpecPrefill, and grammar constraints are unsupported. An incompatible helper fails the model load rather than silently disabling DSpark.
 
