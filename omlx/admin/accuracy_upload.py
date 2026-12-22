@@ -97,10 +97,12 @@ def build_upload_context(request: Any, engine_pool: Any) -> dict:
 
     feature_flags: list[dict] = []
     model_settings: dict | None = None
+    lora_adapter = getattr(getattr(entry, "engine", None), "lora_adapters", None)
     sm = getattr(engine_pool, "_settings_manager", None)
     if sm is not None:
         try:
             ms = sm.get_settings(request.model_id)
+            lora_adapter = getattr(ms, "lora_adapter", None) or lora_adapter
             model_type = (
                 str(getattr(entry, "config_model_type", "") or "")
                 .replace("-", "_")
@@ -142,7 +144,8 @@ def build_upload_context(request: Any, engine_pool: Any) -> dict:
         "submission_group": str(uuid.uuid4()),
         "owner_hash_full": owner_hash_full,
         # Not uploaded: the leaderboard files scores under the base checkpoint.
-        "lora_adapter": getattr(entry, "adapter", None) is not None,
+        "lora_adapter": getattr(entry, "adapter", None) is not None
+        or bool(lora_adapter),
     }
 
 

@@ -3449,7 +3449,7 @@ class _TrackedTensor:
             list(self.sources),
             transform,
             axis=axis,
-            recipe=list(self.recipe) + [op],
+            recipe=None if transform == "expr" else [*self.recipe, op],
             expr=expr,
         )
 
@@ -3609,15 +3609,8 @@ class _TrackedTensor:
         if unknown_idx >= 0 and known_prod > 0:
             resolved[unknown_idx] = total // known_prod
         shape = tuple(resolved)
-        if self.transform == "nested_unreplayable":
-            return self._unreplayable(shape=shape)
-        return _TrackedTensor(
-            shape,
-            self.dtype,
-            list(self.sources),
-            "reshape",
-            recipe=list(self.recipe) + [("reshape", shape)],
-        )
+        transform = "expr" if self.transform == "expr" else "reshape"
+        return self._with_recipe(shape, transform, ("reshape", shape))
 
     def squeeze(self, axis=None):
         # Recorded as the equivalent reshape, which replay already supports.
@@ -3682,13 +3675,12 @@ class _TrackedTensor:
         new_shape = tuple(self.shape[a] for a in axes_list)
         if self.transform == "nested_unreplayable" or self.as_expr() is None:
             return self._unreplayable(shape=new_shape)
-        return _TrackedTensor(
-            new_shape,
-            self.dtype,
-            list(self.sources),
-            "transpose_" + "_".join(str(a) for a in axes_list),
-            recipe=list(self.recipe) + [("transpose", tuple(axes_list))],
+        transform = (
+            "expr"
+            if self.transform == "expr"
+            else "transpose_" + "_".join(str(a) for a in axes_list)
         )
+        return self._with_recipe(new_shape, transform, ("transpose", tuple(axes_list)))
 
     def swapaxes(self, axis1, axis2):
         axes_list = list(range(self.ndim))
@@ -4345,6 +4337,12 @@ class _DiscoveredPlan:
             mx.eval(result)
             del partials
             mx.clear_cache()
+            return result
+
+        if kind == "snap_to_fp8":
+            weight, scale = (self._materialize_expr(child) for child in expr[1:])
+            result = mistral_large5_oq.snap_to_fp8(weight, scale)
+            mx.eval(result)
             return result
 
         child_kinds = {"reshape", "slice", "transpose", "expand_dims", "astype", "mul"}

@@ -719,6 +719,7 @@ class ModelSettings:
         None  # Tokens per draft round (None = mlx-vlm default)
     )
 
+    lora_adapter: str | None = None
     loopcd_enabled: bool = False
     loopcd_skip_thinking: bool = False
 
@@ -1046,6 +1047,8 @@ class ModelSettingsManager:
 
             for model_id, model_data in models_data.items():
                 model_data = rename_legacy_fields(model_data)
+                if not model_data.get("active_profile_name"):
+                    model_data.pop("lora_adapter", None)
                 if ui_default_depth:
                     _drop_ui_default_mtp_depth(model_data)
                 if dflash_ui_values:
@@ -1570,6 +1573,8 @@ class ModelSettingsManager:
         base = self._settings.get(model_id)
         merged = base.to_dict() if base is not None else {}
         merged.update(filter_profile_fields(profile.get("settings", {}) or {}))
+        if merged.get("lora_adapter"):
+            merged, _ = resolve_lora_conflicts(merged)
         merged, _ = resolve_vlm_mtp_conflicts(merged)
         merged, _ = resolve_qwen35_prefill_conflicts(merged)
         return ModelSettings.from_dict(merged)
@@ -1611,6 +1616,17 @@ class ModelSettingsManager:
                         ),
                     )
             return None
+
+    def get_exposed_profile_runtime_settings(
+        self, model_id: str
+    ) -> list[ModelSettings]:
+        """Return the runtime settings of every exposed profile of ``model_id``."""
+        with self._lock:
+            return [
+                self._runtime_settings_with_profile_locked(model_id, profile)
+                for profile in self._profiles.get(model_id, {}).values()
+                if profile.get("expose_as_model")
+            ]
 
     def get_exposed_profile_model_ids(
         self,

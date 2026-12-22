@@ -216,6 +216,32 @@ class TestKVCompressionSettings:
 
 
 class TestProfileRoutes:
+    def test_exposed_adapter_profile_keeps_base_unmodified(
+        self, client, tmp_path, write_lora_adapter
+    ):
+        c, manager = client
+        entry = admin_routes._get_engine_pool().get_entry("model-a")
+        entry.model_path = str(tmp_path)
+        (tmp_path / "config.json").write_text(
+            json.dumps({"hidden_size": 8, "num_hidden_layers": 1})
+        )
+        adapter = str(write_lora_adapter(tmp_path / "tuned"))
+        response = c.post(
+            "/admin/api/models/model-a/profiles",
+            json={
+                "name": "tuned",
+                "display_name": "Tuned",
+                "expose_as_model": True,
+                "settings": {"lora_adapter": adapter},
+            },
+        )
+        assert response.status_code == 200, response.text
+        _, runtime = manager.get_exposed_profile_runtime_settings_for_request(
+            "model-a:tuned"
+        )
+        assert runtime.lora_adapter == adapter
+        assert manager.get_settings("model-a").lora_adapter is None
+
     def test_affine_profile_roundtrip(self, client):
         c, mgr = client
         scheme, bits = "affine8", 8
@@ -2477,3 +2503,13 @@ def test_apply_rejects_profile_draft_that_cannot_load(client, tmp_path):
     assert stored.temperature == 0.5
     assert stored.active_profile_name is None
     assert stored.specprefill_draft_model != missing
+
+
+def test_model_alias_rejects_directory_name_in_other_case(client):
+    c, _ = client
+    admin_routes._get_engine_pool()._entries["model-b"] = _FakeEntry("model-b")
+
+    r = c.put("/admin/api/models/model-b/settings", json={"model_alias": "Model-A"})
+
+    assert r.status_code == 400
+    assert "conflicts with model directory name 'model-a'" in r.json()["detail"]

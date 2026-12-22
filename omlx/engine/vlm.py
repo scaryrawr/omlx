@@ -57,7 +57,11 @@ from ..cache.vision_feature_cache import VisionFeatureSSDCache
 from ..exceptions import InvalidRequestError, ModelUnavailableError
 from ..lora_adapters import apply_adapter
 from ..model_classification import is_nemotron_omni
-from ..model_discovery import model_unavailable_reason, read_model_config
+from ..model_discovery import (
+    SKIP_VISION_ENCODER_MODEL_TYPES,
+    model_unavailable_reason,
+    read_model_config,
+)
 from ..model_settings import (
     QWEN4_EXP_MODEL_TYPES,
     a8_prefill_on,
@@ -2510,6 +2514,12 @@ class VLMBatchedEngine(BaseEngine):
                         self._model_settings, "moe_expert_offload_enabled", False
                     ):
                         load_kwargs["lazy"] = True
+                    if model_type == "muse_glimmer" and getattr(
+                        self._model_settings, "skip_vision_encoder", False
+                    ):
+                        from ..patches.muse_glimmer_loading import load_text_only
+
+                        return load_text_only(self._model_name, **load_kwargs)
                     loaded = vlm_load(
                         self._model_name,
                         **load_kwargs,
@@ -2661,8 +2671,12 @@ class VLMBatchedEngine(BaseEngine):
 
         # After the fp16 recast so the adapter takes the activation dtype, and
         # before the fusions and packers that replace the projections.
-        if self._lora is not None:
-            lora_path = self._lora.source.path
+        lora_path = (
+            self._lora.source.path
+            if self._lora
+            else getattr(self._model_settings, "lora_adapter", None)
+        )
+        if lora_path:
             wrapped = await loop.run_in_executor(
                 get_mlx_executor(), apply_adapter, self._vlm_model, lora_path
             )
@@ -3031,7 +3045,7 @@ class VLMBatchedEngine(BaseEngine):
         scheduler = self._engine.engine.scheduler
         stage_adapter = (
             stage_adapter_for(self.model_type, "vlm", self._model_name)
-            if self._lora is None
+            if not lora_path
             else None
         )
         if stage_adapter is not None:
@@ -3513,14 +3527,6 @@ class VLMBatchedEngine(BaseEngine):
             raise asyncio.CancelledError
 
     def _inject_tool_calling(self, tokenizer) -> None:
-        """Inject tool calling attributes into VLM tokenizer.
-
-        mlx-vlm's TokenizerWrapper lacks tool calling support (has_tool_calling,
-        tool_parser, etc). We prefer mlx_vlm.tools.parsers which is a superset of
-        mlx_lm's — it recognises additional markers such as Gemma4's <|tool_call>
-        and loads the correct per-model parser.  Falls back to mlx_lm if the
-        mlx_vlm.tools.parsers package is not present.
-        """
         chat_template = getattr(tokenizer, "chat_template", None)
         if not chat_template:
             return
@@ -3541,7 +3547,6 @@ class VLMBatchedEngine(BaseEngine):
             logger.info("VLM tool calling enabled: parser=minimax_m3")
             return
 
-        # Prefer mlx_vlm.tools.parsers (superset; knows about Gemma4 etc.)
         try:
             from mlx_vlm.tools.registry import (
                 _infer_tool_parser,
@@ -3554,7 +3559,11 @@ class VLMBatchedEngine(BaseEngine):
             if tool_parser_type is None:
                 return
             try:
-                tool_module = load_tool_module(tool_parser_type)
+                # mlx-vlm: its mistral parser cuts tool names at the last hyphen.
+                if tool_parser_type == "mistral":
+                    tool_module = importlib.import_module("mlx_lm.tool_parsers.mistral")
+                else:
+                    tool_module = load_tool_module(tool_parser_type)
             except ImportError:
                 logger.warning(f"VLM tool parser module not found: {tool_parser_type}")
                 return
@@ -4946,7 +4955,10 @@ class VLMBatchedEngine(BaseEngine):
                 field="messages",
             )
         if (
-            (is_qwen4_exp_model_type(model_type) or model_type == "mistral_large5")
+            (
+                is_qwen4_exp_model_type(model_type)
+                or model_type in SKIP_VISION_ENCODER_MODEL_TYPES
+            )
             and (num_images or num_videos)
             and "vision_tower" not in self._vlm_model
         ):
@@ -5890,7 +5902,7 @@ class VLMBatchedEngine(BaseEngine):
             **specprefill_kwargs,
         )
 
-        text = clean_special_tokens(output.output_text)
+        text = clean_special_tokens(output.output_text, self._tokenizer)
 
         return GenerationOutput(
             text=text,
@@ -6025,7 +6037,7 @@ class VLMBatchedEngine(BaseEngine):
         finished_normally = False
         try:
             async for output in engine.stream_outputs(request_id):
-                text = clean_special_tokens(output.output_text)
+                text = clean_special_tokens(output.output_text, self._tokenizer)
 
                 if output.finished:
                     finished_normally = True
@@ -7058,7 +7070,8 @@ class VLMBatchedEngine(BaseEngine):
                         _parse_block(
                             "".join(block_text),
                             final=finish_reason is not None,
-                        )
+                        ),
+                        tokenizer,
                     )
                     full_text += new_text
                     completion_tokens = int(result_tokens or emitted_tokens)

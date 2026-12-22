@@ -672,6 +672,7 @@ final class ModelSettingsScreenVM {
     }
 
     private var loadSequence = 0
+    private var appliedLoadSequence = 0
 
     func load(modelID: String, client: OMLXClient, preservingEdits: Bool = false) async {
         autoSaveClient = client
@@ -689,7 +690,8 @@ final class ModelSettingsScreenVM {
             let profiles = try await client.listModelProfiles(id: modelID).profiles
             let templates = try await client.listProfileTemplates().templates
             let defaults = try await client.getGlobalSettings().sampling
-            guard sequence == loadSequence else { return }
+            guard sequence > appliedLoadSequence else { return }
+            appliedLoadSequence = sequence
             if preservingEdits && profileDirty { return }
             self.allModels = models
             if let m = models.first(where: { $0.id == modelID }) {
@@ -835,6 +837,7 @@ final class ModelSettingsScreenVM {
             resetWorkingBaseline()
             self.lastError = nil
         } catch {
+            if Task.isCancelled { return }
             self.lastError = error.omlxDescription
         }
     }

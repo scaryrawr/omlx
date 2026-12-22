@@ -79,6 +79,7 @@ from ..logging_config import console_log_level, is_console_handler
 from ..lora_adapters import adapter_info, compatibility_problem, is_adapter_dir
 from ..model_discovery import (
     REASONING_EFFORT_LEVELS,
+    SKIP_VISION_ENCODER_MODEL_TYPES,
     _is_hf_cache_mlx_compatible,
     _is_model_dir,
     _resolve_hf_cache_entry,
@@ -632,6 +633,10 @@ class AdapterBaseRequest(BaseModel):
     base_model_id: str | None = None
 
 
+class ProfileSettingsRequest(ModelSettingsRequest):
+    lora_adapter: str | None = None
+
+
 def _normalize_profile_settings(
     value: dict[str, Any] | None, *, universal: bool = False
 ) -> dict[str, Any] | None:
@@ -639,7 +644,7 @@ def _normalize_profile_settings(
         return None
     filtered = (filter_universal_fields if universal else filter_profile_fields)(value)
     # Reuse the settings API's types and validators, preserving absent fields.
-    return ModelSettingsRequest.model_validate(filtered).model_dump(
+    return ProfileSettingsRequest.model_validate(filtered).model_dump(
         exclude_unset=True, exclude_none=True
     )
 
@@ -2824,7 +2829,10 @@ async def list_models(is_admin: bool = Depends(require_admin)):
                 )
         text_only_size = model_info.get("text_only_size") or 0
         vision_encoder_bytes = 0
-        if text_only_size and model_info.get("config_model_type") == "mistral_large5":
+        if (
+            text_only_size
+            and model_info.get("config_model_type") in SKIP_VISION_ENCODER_MODEL_TYPES
+        ):
             vision_encoder_bytes = model_info["estimated_size"] - text_only_size
 
         model_data = {
@@ -2894,6 +2902,7 @@ async def list_models(is_admin: bool = Depends(require_admin)):
             "dflash_compatibility_reason": compat_reason,
             "mtp_compatible": mtp_compat_ok,
             "mtp_compatibility_reason": mtp_compat_reason,
+            "drafter_error": model_info.get("drafter_error"),
             "moe_expert_offload_supported": moe_offload_supported,
             "moe_offload_allows_mtp": (
                 (model_info.get("config_model_type") or "").replace("-", "_").lower()
@@ -3464,7 +3473,7 @@ async def update_model_settings(
                         detail=f"Alias '{alias_value}' is already used by model '{mid}'",
                     )
             for mid in engine_pool._entries:
-                if mid != model_id and mid == alias_value:
+                if mid != model_id and mid.lower() == alias_value.lower():
                     raise HTTPException(
                         status_code=400,
                         detail=f"Alias '{alias_value}' conflicts with model directory name '{mid}'",
@@ -4284,7 +4293,18 @@ def _validate_model_settings(entry, settings):
         validate_moe_expert_offload,
     )
 
-    if getattr(entry, "adapter", None) is not None:
+    adapter = settings.get("lora_adapter")
+    standalone = getattr(entry, "adapter", None) is not None
+    if adapter:
+        if standalone:
+            raise HTTPException(status_code=400, detail="Cannot stack LoRA adapters.")
+        info = adapter_info(adapter)
+        if info is None:
+            raise HTTPException(status_code=422, detail=f"No LoRA adapter at {adapter}")
+        problem = compatibility_problem(info, _model_config(entry))
+        if problem:
+            raise HTTPException(status_code=422, detail=problem)
+    if standalone or adapter:
         if getattr(entry, "engine_type", None) not in ("batched", "vlm"):
             raise HTTPException(
                 status_code=400,

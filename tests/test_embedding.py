@@ -2669,6 +2669,7 @@ class TestMlxVlmEmbeddingGemma2:
 
         assert output.total_tokens == 9
         assert len(output.embeddings[0]) == 24
+        assert isinstance(model._video_processor, EmbeddingGemma2VideoProcessor)
 
 
 class TestSiglipEmbedding:
