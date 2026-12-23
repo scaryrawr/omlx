@@ -2407,14 +2407,16 @@ def _coarse_draft_head(model) -> _CoarseDraftHead | None:
     if cached is None:
         _quantize_mtp_fc(mtp)
         rows = _head_vocab(head)
+        packed = hasattr(head, "quantized_rows")
         parts = []
         for start in range(0, rows, 16384):
             end = min(rows, start + 16384)
             if is_dense:
                 weight = head.weight[start:end]
             else:
+                indices = mx.arange(start, end) if packed else slice(start, end)
                 weight = mx.dequantize(
-                    *_head_rows(head, mx.arange(start, end)),
+                    *_head_rows(head, indices),
                     group_size=head.group_size,
                     bits=head.bits,
                 )
