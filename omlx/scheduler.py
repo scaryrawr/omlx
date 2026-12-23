@@ -11427,7 +11427,7 @@ class Scheduler:
         return extracted, model_cache_config
 
     @staticmethod
-    def _common_prefix_len(a: list[int], b: list[int] | array[int]) -> int:
+    def _common_prefix_len(a: list[int], b: list[int] | array) -> int:
         if isinstance(b, array) and isinstance(a, list):
             return packed_prefix_len(a, b)
         n = min(len(a), len(b))
