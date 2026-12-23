@@ -22,6 +22,16 @@ pub fn pack(prompt: std.ffi.Ptr<u8>, mut out: [i64]) needs { Python } {
     }
 }
 
+@export("omlx_pack_history")
+pub fn pack_history(prompt: std.ffi.Ptr<u8>, mut out: [i32]) -> bool needs { Python } {
+    for i in 0..out.len() {
+        let .Some(token) = read_token(prompt, i.to_i64()) else { return false }
+        if token < std.i32.MIN.to_i64() || token > std.i32.MAX.to_i64() { return false }
+        out[i] = token.to_i32()
+    }
+    true
+}
+
 // The caller holds the GIL and limits the slice to the prompt length.
 @export("omlx_prefix_len")
 pub fn common(prompt: std.ffi.Ptr<u8>, stored: [i32]) -> u64 needs { Python } {

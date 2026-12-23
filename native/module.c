@@ -45,24 +45,42 @@ static PyObject *packed_prefix_len(PyObject *self, PyObject *args) {
     return call_failed() ? NULL : PyLong_FromUnsignedLongLong(length);
 }
 
-static PyObject *pack_tokens(PyObject *self, PyObject *tokens) {
+static PyObject *pack(PyObject *tokens, size_t itemsize) {
     Py_ssize_t n = PyList_Size(tokens);
     if (n < 0) {
         return NULL;
     }
-    if ((size_t)n > PY_SSIZE_T_MAX / sizeof(int64_t)) {
+    if ((size_t)n > PY_SSIZE_T_MAX / itemsize) {
         return PyErr_NoMemory();
     }
-    PyObject *result = PyBytes_FromStringAndSize(NULL, n * sizeof(int64_t));
+    PyObject *result = PyBytes_FromStringAndSize(NULL, n * itemsize);
     if (!result) {
         return NULL;
     }
-    omlx_pack_tokens((const uint8_t *)tokens, (int64_t *)PyBytes_AsString(result), n);
+    char *data = PyBytes_AsString(result);
+    bool ok = true;
+    if (itemsize == sizeof(int32_t)) {
+        ok = omlx_pack_history((const uint8_t *)tokens, (int32_t *)data, n);
+    } else {
+        omlx_pack_tokens((const uint8_t *)tokens, (int64_t *)data, n);
+    }
     if (call_failed()) {
         Py_DECREF(result);
         return NULL;
     }
+    if (!ok) {
+        Py_DECREF(result);
+        return PyErr_Format(PyExc_OverflowError, "token ID outside signed int32 range");
+    }
     return result;
+}
+
+static PyObject *pack_tokens(PyObject *self, PyObject *tokens) {
+    return pack(tokens, sizeof(int64_t));
+}
+
+static PyObject *pack_history(PyObject *self, PyObject *tokens) {
+    return pack(tokens, sizeof(int32_t));
 }
 
 static PyObject *pcm16(PyObject *self, PyObject *samples) {
@@ -88,6 +106,7 @@ static PyObject *pcm16(PyObject *self, PyObject *samples) {
 static PyMethodDef methods[] = {
     {"packed_prefix_len", packed_prefix_len, METH_VARARGS, NULL},
     {"pack_tokens", pack_tokens, METH_O, NULL},
+    {"pack_history", pack_history, METH_O, NULL},
     {"pcm16", pcm16, METH_O, NULL},
     {NULL, NULL, 0, NULL}
 };

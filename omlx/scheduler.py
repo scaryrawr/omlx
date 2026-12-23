@@ -57,7 +57,7 @@ from mlx_lm.sample_utils import make_logits_processors
 from mlx_lm.tokenizer_utils import _byte_decoder
 from mlx_vlm.models import cache as _vlm_cache
 
-from ._blood import packed_prefix_len
+from ._blood import pack_history, packed_prefix_len
 from .affine4 import Affine4KVCache
 from .api.thinking import final_turn_start
 from .cache.deepseek_v41_delta import compact_snapshot as compact_deepseek_v41_snapshot
@@ -11504,11 +11504,13 @@ class Scheduler:
             return
         keys = _cache_keys(request)
         best_id, best_seq, best_p = None, None, -1
-        for ref_id, seq, seq_keys in list(self._cache_probe_seqs):
+        for ref_id, seq, seq_keys in reversed(tuple(self._cache_probe_seqs)):
+            if len(seq) < best_p:
+                continue
             p = self._common_key_prefix_len(
                 self._common_prefix_len(prompt, seq), keys, seq_keys
             )
-            if p > best_p:
+            if p >= best_p:
                 best_id, best_seq, best_p = ref_id, seq, p
         if best_seq is None:
             return
@@ -15852,7 +15854,7 @@ class Scheduler:
                             self._cache_probe_seqs.append(
                                 (
                                     request.request_id,
-                                    array("i", token_sequence_to_store),
+                                    array("i", pack_history(token_sequence_to_store)),
                                     _cache_keys(request),
                                 )
                             )

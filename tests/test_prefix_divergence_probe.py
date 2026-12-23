@@ -9,6 +9,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from omlx._blood import pack_history
 from omlx.scheduler import Scheduler, _CacheKeys
 
 _TEXT_ONLY = _CacheKeys(None, None, None)
@@ -40,6 +41,12 @@ def _request(prompt_ids, cached_tokens=0, request_id="req-new", keys=_TEXT_ONLY)
 
 
 class TestCommonPrefixLen:
+    def test_history_keeps_signed_ids_without_truncation(self):
+        ids = [-(1 << 31), -1, 0, (1 << 31) - 1]
+        assert array("i", pack_history(ids)).tolist() == ids
+        with pytest.raises(OverflowError):
+            pack_history([1 << 31])
+
     @pytest.mark.parametrize(
         "prompt, expected",
         [([], 0), ([2], 0), ([1, -1], 2), ([1, -1, 0], 2), ([1, -1, 131072, 4], 3)],
@@ -63,6 +70,21 @@ class TestCommonPrefixLen:
 
 
 class TestDivergenceProbe:
+    def test_tie_keeps_oldest_store_after_image_key_divergence(self):
+        sched = _make_scheduler()
+        image = _CacheKeys(("image",), 3, None)
+        sched._cache_probe_seqs.extend(
+            [
+                ("older", array("i", [1, 2, 3]), _TEXT_ONLY),
+                ("short", array("i", [1, 2]), _TEXT_ONLY),
+                ("recent", array("i", [1, 2, 3, 4, 5]), image),
+            ]
+        )
+        sched._log_prefix_divergence(_request([1, 2, 3, 4, 5]))
+        lookup = sched._last_prefix_cache_lookup
+        assert lookup["closest_request_id"] == "older"
+        assert lookup["common_prefix_tokens"] == lookup["comparable_tokens"] == 3
+
     def test_logs_divergence_offset_and_context(self, caplog):
         sched = _make_scheduler()
         stored = list(range(100))
