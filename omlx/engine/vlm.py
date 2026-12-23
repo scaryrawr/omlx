@@ -84,6 +84,7 @@ from ..patches.inkling2 import INKLING2_MODEL_TYPES
 from ..patches.inkling2 import vlm as inkling2_vlm
 from ..patches.inkling2.loopcd import apply_loopcd
 from ..patches.inkling2.processing import Inkling2LiteralImageTokenGuard
+from ..patches.lfm3_decode import apply_lfm3_decode_patch
 from ..patches.mistral_large5 import loading as mistral_large5_loading
 from ..patches.mistral_large5.model import Model as MistralLarge5Model
 from ..patches.mistral_large5.processing import (
@@ -3227,6 +3228,7 @@ class VLMBatchedEngine(BaseEngine):
         # LFM3 text tower (shared by LFM3, -VL, -Audio and -Omni): one-launch
         # RoPE instead of about fifteen array ops per q/k call.
         if self.model_type in ("lfm3", "lfm3_vl", "lfm3_audio", "lfm3_omni"):
+            apply_lfm3_decode_patch(self._vlm_model)
             try:
                 from ..patches.lfm3_rope import apply_lfm3_rope_patch
 
