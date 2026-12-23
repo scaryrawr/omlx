@@ -596,6 +596,8 @@ fi
 
 if [ "$WITH_CUSTOM_KERNEL" = "1" ]; then
     _build_custom_kernels
+else
+    (cd "$REPO_ROOT" && "$PYTHON_BIN" setup.py build_ext --inplace --force)
 fi
 
 log "Copying omlx package from source tree…"

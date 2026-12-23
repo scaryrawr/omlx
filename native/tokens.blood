@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace omlx
+
+priv extern service Python {
+    fn item(xs: std.ffi.Ptr<u8>, index: i64) -> Option<std.ffi.Ptr<u8>> = "PyList_GetItem"
+    fn value(item: std.ffi.Ptr<u8>) -> i64 = "PyLong_AsLong"
+    fn error() -> Option<std.ffi.Ptr<u8>> = "PyErr_Occurred"
+}
+
+priv fn read_token(prompt: std.ffi.Ptr<u8>, index: i64) -> Option<i64> needs { Python } {
+    let .Some(item) = Python.item(prompt, index) else { return .None }
+    let value = Python.value(item)
+    if value == -1 && Python.error().is_some() { return .None }
+    .Some(value)
+}
+
+@export("omlx_pack_tokens")
+pub fn pack(prompt: std.ffi.Ptr<u8>, mut out: [i64]) needs { Python } {
+    for i in 0..out.len() {
+        let .Some(token) = read_token(prompt, i.to_i64()) else { return }
+        out[i] = token
+    }
+}
+
+// The caller holds the GIL and limits the slice to the prompt length.
+@export("omlx_prefix_len")
+pub fn common(prompt: std.ffi.Ptr<u8>, stored: [i32]) -> u64 needs { Python } {
+    matching(stored) { i, token =>
+        read_token(prompt, i) == .Some(token)
+    }
+}
+
+priv fn matching(stored: [i32], matches: (i64, i64) -> bool) -> u64 {
+    for i in 0..stored.len() {
+        if !matches(i.to_i64(), stored[i].to_i64()) {
+            return i
+        }
+    }
+    stored.len()
+}
+
+test "stops reading at the first mismatch" {
+    let stored: Vec<i32> = [-1, 0, 1, 2]
+    let prompt: Vec<i64> = [-1, 0, 4294967297]
+    let n = matching(stored) { i, token => prompt[i.to_u64()] == token }
+    assert n == 2
+}

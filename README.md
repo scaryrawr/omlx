@@ -75,8 +75,12 @@ omlx restart
 
 ### From Source
 
+Source builds of this fork require [Blood 0.0.19](https://github.com/anomalyco/blood/releases/tag/v0.0.19) and Clang. Install the compiler with `brew install scaryrawr/formulae/blood` or put `blood` on `PATH` before installing. The CPU extension handles prefix matching, cache token packing and realtime PCM16 encoding. It builds with or without Metal kernels. Installed wheels run without the Blood toolchain.
+
+On the first upgrade from text-based cache keys, existing SSD cache entries will miss. The cache repopulates as prompts are processed.
+
 ```bash
-git clone https://github.com/jundot/omlx.git
+git clone https://github.com/scaryrawr/omlx.git
 cd omlx
 make install                # Editable install with the web UI and native custom kernels
 # No full Xcode? make install-no-kernels installs without the kernels

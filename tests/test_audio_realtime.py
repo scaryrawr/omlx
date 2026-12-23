@@ -37,6 +37,7 @@ from omlx.engine.realtime_voice import (
     VoiceBackend,
     VoiceStep,
     VoiceTurn,
+    pcm16_bytes,
     turn_messages,
 )
 from omlx.engine.sts import STSEngine
@@ -50,6 +51,13 @@ from omlx.engine.stt import (
 )
 from omlx.engine.vlm import _VOICE_BACKENDS, VLMBatchedEngine
 from omlx.model_discovery import REALTIME_VOICE_MODEL_TYPES, is_realtime_stt_model
+
+
+def test_pcm16_clips_and_truncates_strided_audio():
+    samples = np.array([-2, 9, -0.5, 9, 0, 9, 0.5, 9, 2], dtype=np.float64)
+    assert pcm16_bytes(samples[::2]) == struct.pack(
+        "<5h", -32767, -16383, 0, 16383, 32767
+    )
 
 
 class TestRealtimeSttClassification:

@@ -2,6 +2,7 @@
 """Tests for the DEBUG-only prefix-cache divergence probe (issue #1003)."""
 
 import logging
+from array import array
 from collections import deque
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -39,6 +40,14 @@ def _request(prompt_ids, cached_tokens=0, request_id="req-new", keys=_TEXT_ONLY)
 
 
 class TestCommonPrefixLen:
+    @pytest.mark.parametrize(
+        "prompt, expected",
+        [([], 0), ([2], 0), ([1, -1], 2), ([1, -1, 0], 2), ([1, -1, 131072, 4], 3)],
+    )
+    def test_packed_history(self, prompt, expected):
+        stored = array("i", [1, -1, 131072])
+        assert Scheduler._common_prefix_len(prompt, stored) == expected
+
     def test_identical(self):
         assert Scheduler._common_prefix_len([1, 2, 3], [1, 2, 3]) == 3
 
@@ -50,6 +59,7 @@ class TestCommonPrefixLen:
 
     def test_empty(self):
         assert Scheduler._common_prefix_len([], [1]) == 0
+        assert Scheduler._common_prefix_len([1], array("i")) == 0
 
 
 class TestDivergenceProbe:

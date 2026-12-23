@@ -1,0 +1,9 @@
+Package {
+    name: "omlx"
+    ffi: Ffi {
+        symbols: [
+            "omlx_prefix_len", "omlx_pack_tokens", "omlx_pcm16",
+            "PyList_GetItem", "PyLong_AsLong", "PyErr_Occurred"
+        ]
+    }
+}

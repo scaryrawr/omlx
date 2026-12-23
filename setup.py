@@ -1,8 +1,10 @@
 import os
 import subprocess
 import sys
+from pathlib import Path
 
-from setuptools import setup
+from setuptools import Extension, setup
+from setuptools.command.build_ext import build_ext
 
 CUSTOM_KERNEL_FLAG = "--with-custom-kernel"
 TRUTHY = {"1", "true", "yes", "on"}
@@ -184,4 +186,45 @@ def _custom_kernel_build_kwargs() -> dict:
 
 
 if __name__ == "__main__":
-    setup(**_custom_kernel_build_kwargs())
+    options = _custom_kernel_build_kwargs()
+    target = os.environ.setdefault(
+        "MACOSX_DEPLOYMENT_TARGET", DEFAULT_CUSTOM_KERNEL_DEPLOYMENT_TARGET
+    )
+    commands = options.setdefault("cmdclass", {})
+    blood = Extension(
+        "omlx._blood",
+        sources=["native/module.c"],
+        py_limited_api=True,
+        extra_compile_args=[f"-mmacosx-version-min={target}"],
+        extra_link_args=[f"-mmacosx-version-min={target}"],
+    )
+
+    class BuildExtensions(commands.get("build_ext", build_ext)):
+        def build_extension(self, ext):
+            if ext is blood:
+                output = Path(self.build_temp).resolve() / "blood"
+                output.mkdir(parents=True, exist_ok=True)
+                archive = output / "omlx.a"
+                subprocess.run(
+                    [
+                        "blood",
+                        "build",
+                        "omlx",
+                        "--emit",
+                        "staticlib",
+                        "--emit-header",
+                        output / "omlx.h",
+                        "-o",
+                        archive,
+                    ],
+                    cwd="native",
+                    check=True,
+                )
+                ext.include_dirs.append(str(output))
+                ext.extra_objects.append(str(archive))
+                ext.depends.append(str(archive))
+            super().build_extension(ext)
+
+    commands["build_ext"] = BuildExtensions
+    options.setdefault("ext_modules", []).append(blood)
+    setup(**options)

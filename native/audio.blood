@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: Apache-2.0
+namespace omlx
+
+@export("omlx_pcm16")
+pub fn pcm16(samples: [f32], mut out: [i16]) {
+    assert samples.len() == out.len()
+    for i in 0..samples.len() {
+        let x = samples[i]
+        let sample: f32 = if x != x { 0.0 } else { x }
+        let clipped: f32 = if sample < -1.0 { -1.0 } else if sample > 1.0 { 1.0 } else { sample }
+        out[i] = (clipped * 32767.0).to_i16()
+    }
+}
+
+test "clip and truncate samples toward zero" {
+    let samples: Vec<f32> = [-2.0, -0.5, 0.5, 2.0]
+    let result: Vec<i16> = [0, 0, 0, 0]
+    let out = result.items.slice_mut(0, 4)
+    pcm16(samples, mut out)
+    assert result == [-32767, -16383, 16383, 32767]
+}

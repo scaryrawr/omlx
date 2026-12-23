@@ -57,6 +57,7 @@ from mlx_lm.sample_utils import make_logits_processors
 from mlx_lm.tokenizer_utils import _byte_decoder
 from mlx_vlm.models import cache as _vlm_cache
 
+from ._blood import packed_prefix_len
 from .affine4 import Affine4KVCache
 from .api.thinking import final_turn_start
 from .cache.deepseek_v41_delta import compact_snapshot as compact_deepseek_v41_snapshot
@@ -11426,7 +11427,9 @@ class Scheduler:
         return extracted, model_cache_config
 
     @staticmethod
-    def _common_prefix_len(a: list[int], b: list[int]) -> int:
+    def _common_prefix_len(a: list[int], b: list[int] | array[int]) -> int:
+        if isinstance(b, array) and isinstance(a, list):
+            return packed_prefix_len(a, b)
         n = min(len(a), len(b))
         for i in range(n):
             if a[i] != b[i]:

@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
+from .._blood import pcm16
 from ..decode_activity import get_decode_activity
 
 if TYPE_CHECKING:
@@ -500,5 +501,4 @@ def continuation_turn_text(
 
 def pcm16_bytes(audio: np.ndarray) -> bytes:
     """Encode float32 audio in [-1, 1] as little-endian PCM16."""
-    clipped = np.clip(np.asarray(audio, dtype=np.float32), -1.0, 1.0)
-    return (clipped * 32767).astype("<i2").tobytes()
+    return pcm16(np.require(audio, dtype=np.float32, requirements=["C", "A"]))

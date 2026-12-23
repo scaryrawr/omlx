@@ -6,6 +6,8 @@ This module tests the block-based paged KV cache management following vLLM's
 architecture, adapted for MLX on Apple Silicon.
 """
 
+import hashlib
+import struct
 from typing import get_type_hints
 from unittest.mock import MagicMock
 
@@ -37,6 +39,13 @@ def test_tail_cache_annotations_resolve(method):
 
 class TestComputeBlockHash:
     """Tests for compute_block_hash function."""
+
+    def test_signed_int64_cache_key(self):
+        tokens = [-(1 << 63), -1, 0, (1 << 63) - 1]
+        expected = hashlib.sha256(b"omlx-root" + struct.pack("<4q", *tokens)).digest()
+        assert compute_block_hash(None, tokens) == expected
+        with pytest.raises(OverflowError):
+            compute_block_hash(None, [1 << 63])
 
     def test_same_tokens_same_hash(self):
         """Same tokens with same parent should produce same hash."""
@@ -98,7 +107,9 @@ class TestComputeBlockHash:
 
     def test_list_and_tuple_inputs_hash_identically(self):
         """The packed-bytes encoding accepts any int iterable identically."""
-        assert compute_block_hash(None, [1, 2, 3]) == compute_block_hash(None, (1, 2, 3))
+        assert compute_block_hash(None, [1, 2, 3]) == compute_block_hash(
+            None, (1, 2, 3)
+        )
 
     def test_empty_block_hashes(self):
         """An empty token block still produces a valid, stable hash."""

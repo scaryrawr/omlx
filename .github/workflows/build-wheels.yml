@@ -38,6 +38,8 @@ jobs:
           python-version: ${{ matrix.python-version }}
           cache: pip
 
+      - uses: ./.github/actions/setup-blood
+
       - name: Build wheel with native custom kernels
         env:
           OMLX_WITH_CUSTOM_KERNEL: "1"
@@ -66,7 +68,11 @@ jobs:
           /tmp/wheel-smoke/bin/python - <<'PY'
           import mlx.core as mx
 
+          from array import array
+          from omlx._blood import packed_prefix_len
           from omlx.custom_kernels import native_kernel_status
+
+          assert packed_prefix_len([1, 2, 3], array('i', [1, 2, 4])) == 2
 
           failed = []
           for pkg, report in native_kernel_status().items():

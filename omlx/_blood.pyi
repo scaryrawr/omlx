@@ -1,0 +1,9 @@
+# SPDX-License-Identifier: Apache-2.0
+from array import array
+
+import numpy as np
+from numpy.typing import NDArray
+
+def packed_prefix_len(prompt: list[int], stored: array[int], /) -> int: ...
+def pack_tokens(tokens: list[int], /) -> bytes: ...
+def pcm16(samples: NDArray[np.float32], /) -> bytes: ...

@@ -6,6 +6,7 @@ __pycache__/
 # C extensions
 *.so
 *.dylib
+native/.blood/
 *.metallib
 
 # Distribution / packaging

@@ -1,0 +1,101 @@
+// SPDX-License-Identifier: Apache-2.0
+#define Py_LIMITED_API 0x030B0000
+#include <Python.h>
+#include <string.h>
+#include "omlx.h"
+
+static int input_buffer(PyObject *object, Py_buffer *view, const char *format) {
+    if (PyObject_GetBuffer(object, view, PyBUF_FORMAT | PyBUF_C_CONTIGUOUS) < 0) {
+        return -1;
+    }
+    if (strcmp(view->format, format) != 0 || view->itemsize != 4 ||
+        (view->len && (uintptr_t)view->buf % 4)) {
+        PyBuffer_Release(view);
+        PyErr_Format(PyExc_TypeError, "expected an aligned native '%s' buffer", format);
+        return -1;
+    }
+    return 0;
+}
+
+static int call_failed(void) {
+    if (PyErr_Occurred()) {
+        return 1;
+    }
+    if (blood_last_trap_code()) {
+        PyErr_Format(PyExc_RuntimeError, "Blood: %s", blood_last_trap_msg());
+        return 1;
+    }
+    return 0;
+}
+
+static PyObject *packed_prefix_len(PyObject *self, PyObject *args) {
+    PyObject *prompt, *stored;
+    if (!PyArg_ParseTuple(args, "O!O:packed_prefix_len", &PyList_Type, &prompt, &stored)) {
+        return NULL;
+    }
+    Py_buffer view;
+    if (input_buffer(stored, &view, "i") < 0) {
+        return NULL;
+    }
+    Py_ssize_t n = PyList_Size(prompt);
+    Py_ssize_t count = view.len / view.itemsize;
+    uint64_t length = omlx_prefix_len((const uint8_t *)prompt, count ? view.buf : NULL,
+                                      n < count ? n : count);
+    PyBuffer_Release(&view);
+    return call_failed() ? NULL : PyLong_FromUnsignedLongLong(length);
+}
+
+static PyObject *pack_tokens(PyObject *self, PyObject *tokens) {
+    Py_ssize_t n = PyList_Size(tokens);
+    if (n < 0) {
+        return NULL;
+    }
+    if ((size_t)n > PY_SSIZE_T_MAX / sizeof(int64_t)) {
+        return PyErr_NoMemory();
+    }
+    PyObject *result = PyBytes_FromStringAndSize(NULL, n * sizeof(int64_t));
+    if (!result) {
+        return NULL;
+    }
+    omlx_pack_tokens((const uint8_t *)tokens, (int64_t *)PyBytes_AsString(result), n);
+    if (call_failed()) {
+        Py_DECREF(result);
+        return NULL;
+    }
+    return result;
+}
+
+static PyObject *pcm16(PyObject *self, PyObject *samples) {
+    Py_buffer view;
+    if (input_buffer(samples, &view, "f") < 0) {
+        return NULL;
+    }
+    Py_ssize_t n = view.len / view.itemsize;
+    PyObject *result = PyBytes_FromStringAndSize(NULL, n * sizeof(int16_t));
+    if (!result) {
+        PyBuffer_Release(&view);
+        return NULL;
+    }
+    omlx_pcm16(n ? view.buf : NULL, n, (int16_t *)PyBytes_AsString(result), n);
+    PyBuffer_Release(&view);
+    if (call_failed()) {
+        Py_DECREF(result);
+        return NULL;
+    }
+    return result;
+}
+
+static PyMethodDef methods[] = {
+    {"packed_prefix_len", packed_prefix_len, METH_VARARGS, NULL},
+    {"pack_tokens", pack_tokens, METH_O, NULL},
+    {"pcm16", pcm16, METH_O, NULL},
+    {NULL, NULL, 0, NULL}
+};
+
+static struct PyModuleDef module = {
+    PyModuleDef_HEAD_INIT, "_blood", NULL, -1, methods
+};
+
+PyMODINIT_FUNC PyInit__blood(void) {
+    return PyModule_Create(&module);
+}

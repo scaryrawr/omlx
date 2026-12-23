@@ -1,0 +1,14 @@
+name: Set up Blood
+description: Install the macOS arm64 compiler and standard library for source builds
+runs:
+  using: composite
+  steps:
+    - shell: bash
+      run: |
+        dir="$RUNNER_TEMP/blood"
+        mkdir -p "$dir"
+        cd "$dir"
+        curl -fsSL https://github.com/anomalyco/blood/releases/download/v0.0.19/blood-0.0.19-macos-arm64.tar.gz -o blood.tar.gz
+        echo '7cbb55dae59d7224e2d1fb1c6a204a4d360105c258f7a8a0e463637ced922128  blood.tar.gz' | shasum -a 256 -c -
+        tar -xzf blood.tar.gz
+        echo "$dir" >> "$GITHUB_PATH"
