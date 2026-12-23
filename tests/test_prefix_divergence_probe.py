@@ -56,6 +56,13 @@ class TestCommonPrefixLen:
         stored = array("i", [1, -1, 131072])
         assert Scheduler._common_prefix_len(prompt, stored) == expected
 
+    def test_list_prefix_preserves_signed_ids_and_stops_at_mismatch(self):
+        prompt = [-1, -(1 << 63), 1 << 32, 1 << 63]
+        stored = [-1, -(1 << 63), 0, 1 << 63]
+        assert Scheduler._common_prefix_len(prompt, stored) == 2
+        with pytest.raises(OverflowError):
+            Scheduler._common_prefix_len(prompt, prompt)
+
     def test_identical(self):
         assert Scheduler._common_prefix_len([1, 2, 3], [1, 2, 3]) == 3
 

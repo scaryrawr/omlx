@@ -32,6 +32,15 @@ pub fn pack_history(prompt: std.ffi.Ptr<u8>, mut out: [i32]) -> bool needs { Pyt
     true
 }
 
+@export("omlx_list_prefix_len")
+pub fn list_prefix_len(a: std.ffi.Ptr<u8>, b: std.ffi.Ptr<u8>, n: u64) -> u64 needs { Python } {
+    for i in 0..n {
+        let .Some(token) = read_token(a, i.to_i64()) else { return i }
+        if read_token(b, i.to_i64()) != .Some(token) { return i }
+    }
+    n
+}
+
 // The caller holds the GIL and limits the slice to the prompt length.
 @export("omlx_prefix_len")
 pub fn common(prompt: std.ffi.Ptr<u8>, stored: [i32]) -> u64 needs { Python } {

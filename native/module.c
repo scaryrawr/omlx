@@ -28,6 +28,18 @@ static int call_failed(void) {
     return 0;
 }
 
+static PyObject *list_prefix_len(PyObject *self, PyObject *args) {
+    PyObject *a, *b;
+    if (!PyArg_ParseTuple(args, "O!O!:list_prefix_len", &PyList_Type, &a, &PyList_Type, &b)) {
+        return NULL;
+    }
+    Py_ssize_t n = PyList_Size(a);
+    Py_ssize_t m = PyList_Size(b);
+    uint64_t length = omlx_list_prefix_len((const uint8_t *)a, (const uint8_t *)b,
+                                           n < m ? n : m);
+    return call_failed() ? NULL : PyLong_FromUnsignedLongLong(length);
+}
+
 static PyObject *packed_prefix_len(PyObject *self, PyObject *args) {
     PyObject *prompt, *stored;
     if (!PyArg_ParseTuple(args, "O!O:packed_prefix_len", &PyList_Type, &prompt, &stored)) {
@@ -104,6 +116,7 @@ static PyObject *pcm16(PyObject *self, PyObject *samples) {
 }
 
 static PyMethodDef methods[] = {
+    {"list_prefix_len", list_prefix_len, METH_VARARGS, NULL},
     {"packed_prefix_len", packed_prefix_len, METH_VARARGS, NULL},
     {"pack_tokens", pack_tokens, METH_O, NULL},
     {"pack_history", pack_history, METH_O, NULL},

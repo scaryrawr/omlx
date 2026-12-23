@@ -45,6 +45,7 @@ import numpy as np
 from mlx_vlm.models.muse_glimmer import MuseGlimmerVideoProcessor
 from mlx_vlm.utils import get_model_type
 
+from .._blood import list_prefix_len
 from ..api.media_options import merge_mm_processor_kwargs
 from ..api.tool_calling import convert_tools_for_template
 from ..api.utils import (
@@ -5273,10 +5274,7 @@ class VLMBatchedEngine(BaseEngine):
                         # Rendering a shorter conversation can retain reasoning
                         # that the full template removes. Only a matching token
                         # prefix is a valid position in the final model input.
-                        for actual, prefix in zip(token_ids, prefix_tokens):
-                            if actual != prefix:
-                                break
-                            boundary_tokens += 1
+                        boundary_tokens = list_prefix_len(token_ids, prefix_tokens)
 
                     images_consumed += msg_num_images
                     cumulative_hash = cumulative_hashes[images_consumed - 1]
