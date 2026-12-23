@@ -45,7 +45,7 @@ import numpy as np
 from mlx_vlm.models.muse_glimmer import MuseGlimmerVideoProcessor
 from mlx_vlm.utils import get_model_type
 
-from .._blood import list_prefix_len
+from .._blood import list_prefix_len, pack_history
 from ..api.media_options import merge_mm_processor_kwargs
 from ..api.tool_calling import convert_tools_for_template
 from ..api.utils import (
@@ -1640,7 +1640,7 @@ def _grid_row(image_grid_thw: Any, i: int) -> list[int] | None:
 
 
 def _grid_image_token_starts(
-    token_ids: list[int], image_grid_thw: Any, image_token_id: int, merge_size: int
+    input_ids: mx.array, image_grid_thw: Any, image_token_id: int, merge_size: int
 ) -> list[int]:
     """Locate each grid image in the final, expanded processor token sequence."""
     grid = (
@@ -1652,13 +1652,14 @@ def _grid_image_token_starts(
         if merge_size <= 0 or patches <= 0 or patches % (merge_size**2):
             raise ValueError("Invalid image grid for cache boundaries")
         counts.append(patches // (merge_size**2))
-    positions = [i for i, token in enumerate(token_ids) if token == image_token_id]
+    ids = np.asarray(input_ids)
+    positions = np.flatnonzero((ids[0] if ids.ndim > 1 else ids) == image_token_id)
     if sum(counts) != len(positions):
         raise ValueError("Image grids do not match the final image tokens")
     starts = []
     offset = 0
     for count in counts:
-        start = positions[offset]
+        start = int(positions[offset])
         if positions[offset + count - 1] != start + count - 1:
             raise ValueError("Image token span is not contiguous")
         starts.append(start)
@@ -4618,21 +4619,20 @@ class VLMBatchedEngine(BaseEngine):
                         token_ids.append(ve_id)
 
             combined = mx.concatenate(feats, axis=0)
-            pad_total = sum(1 for t in token_ids if t == it_id)
-            if pad_total != combined.shape[0]:
+            ids = np.frombuffer(pack_history(token_ids), dtype=np.int32)[None, :]
+            image_mask = ids == it_id
+            if np.count_nonzero(image_mask) != combined.shape[0]:
                 return None
 
             pixel_values = miss_pv if miss_idx else mx.zeros((0, 1), dtype=mx.float32)
             return {
-                "input_ids": mx.array([token_ids]),
+                "input_ids": mx.array(ids),
                 "attention_mask": mx.ones((1, len(token_ids)), dtype=mx.int32),
                 # Non-None empty tensor keeps the model's multimodal branch
                 # taken; with cached_image_features the tower skips it anyway.
                 "pixel_values": pixel_values,
                 "image_grid_thw": mx.array(grids),
-                "mm_token_type_ids": mx.array(
-                    [[1 if t == it_id else 0 for t in token_ids]]
-                ),
+                "mm_token_type_ids": mx.array(image_mask, dtype=mx.int32),
                 "cached_image_features": combined,
             }
         except Exception:
@@ -4787,8 +4787,7 @@ class VLMBatchedEngine(BaseEngine):
             return None
 
         try:
-            ids = input_ids if isinstance(input_ids, mx.array) else mx.array(input_ids)
-            return int(mx.sum(ids == int(image_token_id)).item())
+            return int(np.count_nonzero(np.asarray(input_ids) == int(image_token_id)))
         except Exception:
             logger.debug("Failed to count VLM image tokens", exc_info=True)
             return None
@@ -5200,7 +5199,7 @@ class VLMBatchedEngine(BaseEngine):
                     and inputs.get("image_grid_thw") is not None
                 ):
                     image_starts = _grid_image_token_starts(
-                        token_ids,
+                        input_ids,
                         inputs["image_grid_thw"],
                         self._vlm_model.config.image_token_id,
                         self._processor.image_processor.merge_size,

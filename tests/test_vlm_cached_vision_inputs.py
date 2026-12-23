@@ -147,6 +147,8 @@ def test_all_hit_skips_image_processor(cache, monkeypatch):
         100 + ord("C"),
     ]
     assert out["image_grid_thw"].tolist() == [[1, 4, 4], [1, 2, 2]]
+    assert out["input_ids"].dtype == mx.int32
+    assert out["mm_token_type_ids"].dtype == mx.int32
     assert out["mm_token_type_ids"][0].tolist() == [1 if t == IT_ID else 0 for t in ids]
     assert out["attention_mask"].shape == (1, len(ids))
     # All cached: pixel_values is an empty non-None tensor (keeps the
