@@ -15,7 +15,9 @@ from mlx_vlm.models.cache import (
     RotatingKVCache,
 )
 
+from ..mlx_lm_mtp import packed_rows
 from ..qwen35_deferred_realign import tails
+from ..qwen35_verify_qmm import project
 from ..qwen35_verify_sdpa_split import _chunked_causal_sdpa
 from . import norm_kernels, span_attention
 
@@ -24,7 +26,7 @@ _APPLIED = False
 
 # mlx: the split SDPA kernel takes at most 8 query rows and no mask or window.
 _SPLIT_ROWS = 8
-_MAX_VERIFY_ROWS = 16
+_MAX_VERIFY_ROWS = 32
 
 
 def _row_spans(caches, length: int):
@@ -86,7 +88,7 @@ def _attention_sdpa(
         isinstance(mask, str) or (sliding_window and mask is None)
     )
     if (isinstance(mask, list) or (plain and queries.shape[2] > 1)) and (
-        span_attention.fits(queries, keys)
+        span_attention.fits(queries, keys, sliding_window)
     ):
         whole = ((0, keys.shape[2]),) * queries.shape[0]
         rows = whole if plain else tuple(mask)
@@ -142,6 +144,42 @@ def _attention_mask(h, cache=None, window_size=None, return_array=False):
     return create_attention_mask(h, cache, window_size, return_array)
 
 
+def _packed_attention(self, x, spans, cache, layout):
+    rows = layout.total
+    queries, keys, values, gate = project(
+        x, self.q_proj, self.k_proj, self.v_proj, self.gate_proj
+    )
+    queries = queries.reshape(rows, self.n_heads, 1, self.head_dim)
+    keys = keys.reshape(rows, self.n_kv_heads, 1, self.head_dim)
+    values = values.reshape(rows, self.n_kv_heads, self.head_dim)
+    gate = mx.sigmoid(gate)
+    if not span_attention.available():
+        queries = mx.depends(queries, gate)
+    queries = _rescale(self.qk_norm(queries), self.qk_scale_factor)
+    keys = self.qk_norm(keys)
+    if self.use_rope:
+        queries = self.rope(queries, offset=layout.positions)
+        keys = self.rope(keys, offset=layout.positions)
+    keys, values = cache.append_rows(keys.squeeze(2), values, layout)
+    packed = queries.transpose(2, 1, 0, 3)
+    if span_attention.reads(packed, keys):
+        output = span_attention.span_attention(
+            packed, keys, values, self.scale, spans, layout.leads
+        )
+    else:
+        columns = mx.arange(keys.shape[2])
+        seen = (columns >= spans[:, :1]) & (columns < spans[:, 1:2])
+        output = mx.fast.scaled_dot_product_attention(
+            queries,
+            keys[layout.request],
+            values[layout.request],
+            scale=self.scale,
+            mask=seen[:, None, None],
+        ).transpose(2, 1, 0, 3)
+    output = output.transpose(0, 2, 1, 3).reshape(1, rows, -1)
+    return project(output * gate, self.o_proj)[0]
+
+
 def apply_mlx_vlm_muse_glimmer_compat_patch() -> bool:
     """Adapt the shared image and video encoder to oMLX's image API."""
     global _APPLIED
@@ -169,6 +207,70 @@ def apply_mlx_vlm_muse_glimmer_compat_patch() -> bool:
         ]
 
     original_layer = language.DecoderLayer.__call__
+    original_text = language.TextModel.__call__
+    original_attention = language.Attention.__call__
+    original_mlp = language.MLP.__call__
+
+    def text(
+        self,
+        inputs,
+        cache=None,
+        inputs_embeds=None,
+        capture_layer_ids=None,
+        hidden_sink=None,
+        verify_block=False,
+    ):
+        layout = packed_rows.current()
+        if layout is None:
+            return original_text(
+                self,
+                inputs,
+                cache,
+                inputs_embeds,
+                capture_layer_ids,
+                hidden_sink,
+                verify_block,
+            )
+        if inputs_embeds is None:
+            inputs_embeds = self.embed_norm(self.embed_tokens(inputs))
+        hidden = layout.pack(inputs_embeds)[None]
+        layout.positions = cache[0].offset[layout.request] + layout.depth
+        bounds = [c.open_rows(layout.cap) for c in cache]
+        full = layout.spans(*bounds[self.full_attention_idx], None)
+        sliding = None
+        if self.sliding_attention_idx is not None:
+            sliding = layout.spans(
+                *bounds[self.sliding_attention_idx], self.sliding_window
+            )
+        for index, (block, state) in enumerate(zip(self.layers, cache)):
+            hidden = block(
+                hidden,
+                mask=sliding if block.is_sliding else full,
+                cache=state,
+                verify_block=verify_block,
+            )
+            if hidden_sink is not None and index in (capture_layer_ids or ()):
+                hidden_sink.append(hidden)
+            if index in (1, 9):
+                mx.async_eval(hidden)
+        return self.norm(hidden)
+
+    def attention(self, x, mask=None, cache=None, verify_block=False):
+        layout = packed_rows.current()
+        if layout is None:
+            return original_attention(
+                self, x, mask=mask, cache=cache, verify_block=verify_block
+            )
+        return _packed_attention(self, x, mask, cache, layout)
+
+    def mlp(self, x):
+        if packed_rows.current() is None:
+            return original_mlp(self, x)
+        gate, up = project(x, self.gate_proj, self.up_proj)
+        return project(language.swiglu(gate, up), self.down_proj)[0]
+
+    def packs_rows(cache):
+        return all(hasattr(type(layer), "open_rows") for layer in cache)
 
     def norm(self, x):
         if norm_kernels.fits(x):
@@ -191,6 +293,12 @@ def apply_mlx_vlm_muse_glimmer_compat_patch() -> bool:
         )
 
     language.CenteredRMSNorm.__call__ = norm
+    language.TextModel.__call__ = text
+    language.Attention.__call__ = attention
+    language.MLP.__call__ = mlp
+    language.LanguageModel._omlx_mtp_max_verify_rows = _MAX_VERIFY_ROWS
+    language.LanguageModel._omlx_mtp_wide_copy_rows = _MAX_VERIFY_ROWS
+    language.LanguageModel.packs_rows = staticmethod(packs_rows)
     language.LanguageModel.make_cache = make_cache
     language.DecoderLayer.__call__ = layer
     language._rescale = _rescale

@@ -21,6 +21,7 @@ import json
 import logging
 import time
 from collections import OrderedDict
+from collections.abc import Collection
 from contextlib import asynccontextmanager, suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -98,6 +99,7 @@ from .model_discovery import (
     read_model_config,
 )
 from .model_settings import (
+    InitialSettingsResult,
     ModelSettings,
     a8_prefill_on,
     ane_prefill_backend,
@@ -187,6 +189,22 @@ CLAUDE_DESKTOP_TIER_FAMILY: dict[str, str] = {
     "claude-sonnet": "sonnet",
     "claude-haiku": "haiku",
 }
+
+
+def model_alias_targets(
+    model_ids: Collection[str], settings: dict[str, ModelSettings]
+) -> dict[str, str]:
+    """Map unambiguous primary and additional names to discovered models."""
+    physical = {name.lower(): name for name in model_ids}
+    owners: dict[str, set[str]] = {}
+    for model_id, config in settings.items():
+        if model_id not in model_ids:
+            continue
+        for name in config.all_aliases():
+            alias = name.strip()
+            if alias and physical.get(alias.lower(), model_id) == model_id:
+                owners.setdefault(alias, set()).add(model_id)
+    return {alias: next(iter(ids)) for alias, ids in owners.items() if len(ids) == 1}
 
 
 def build_claude_tier_aliases(claude_code_settings) -> dict[str, str]:
@@ -1838,11 +1856,10 @@ class EnginePool:
             adapter = getattr(info, "adapter", None)
             existing = self._entries.get(model_id)
             if existing is not None and (
-                existing.engine is not None or existing.is_loading
+                existing.engine is not None
+                or existing.is_loading
+                or model_id in self._unloading_models
             ):
-                # Loaded or loading model: preserve runtime state, only
-                # update the pinned flag. Replacing an in-flight entry would
-                # orphan the engine the load attaches on completion (#2307).
                 existing.is_pinned = model_id in pinned_set
                 if (existing.adapter is None) != (adapter is None) or (
                     existing.adapter is not None
@@ -1892,7 +1909,6 @@ class EnginePool:
             if model_id in pinned_set:
                 logger.info(f"Pinned model: {model_id}")
 
-        # Remove entries no longer discovered and neither loaded nor loading
         discovered_ids = set(discovered.keys())
         stale = [
             mid
@@ -1901,6 +1917,7 @@ class EnginePool:
             and self._entries[mid].source_type != "cluster"
             and self._entries[mid].engine is None
             and not self._entries[mid].is_loading
+            and mid not in self._unloading_models
         ]
         for mid in stale:
             del self._entries[mid]
@@ -1967,12 +1984,16 @@ class EnginePool:
         if reason is not None:
             raise ModelUnavailableError(entry.model_id, reason)
 
-    def apply_settings_overrides(self, settings_manager: ModelSettingsManager) -> None:
+    def apply_settings_overrides(
+        self, settings_manager: ModelSettingsManager
+    ) -> InitialSettingsResult:
         """Apply persisted settings to discovered entries.
 
         Applies model_type_override, then saves the recommended sampling
         settings of generation models that have no saved settings yet. A
         new checkpoint with Lightning MTP weights also starts with MTP on.
+        Returns the initial-settings result, including any models whose
+        settings could not be saved.
         """
         for model_id, entry in self._entries.items():
             settings = settings_manager.get_settings(model_id)
@@ -1996,13 +2017,16 @@ class EnginePool:
                 values["mtp_enabled"] = True
             if values:
                 initial[model_id] = values
-        try:
-            added = settings_manager.add_initial_settings(initial)
-        except OSError as e:
-            logger.warning(f"Could not save initial model settings: {e}")
-            return
-        for model_id in added:
+        result = settings_manager.add_initial_settings(initial)
+        for model_id in result.added:
             logger.info(f"Applied initial settings for {model_id}: {initial[model_id]}")
+        if result.pending:
+            logger.warning(
+                "Could not save initial model settings for %s: %s",
+                ", ".join(result.pending),
+                result.error,
+            )
+        return result
 
     @classmethod
     def _starts_with_lightning_mtp(cls, entry: EngineEntry) -> bool:
@@ -2358,26 +2382,12 @@ class EnginePool:
         if settings_manager is None:
             return {}
 
-        aliases_by_name: dict[str, list[str]] = {}
-        for model_id, settings in settings_manager.get_all_settings().items():
-            if model_id not in self._entries or not settings.model_alias:
-                continue
-            alias = settings.model_alias.strip()
-            if not alias:
-                continue
-            aliases_by_name.setdefault(alias, []).append(str(model_id))
-
-        active_aliases: dict[str, str] = {}
-        lower_entry_ids = {model_id.lower(): model_id for model_id in self._entries}
-        for alias, model_ids in aliases_by_name.items():
-            if len(model_ids) != 1:
-                continue
-            model_id = model_ids[0]
-            conflicting_entry = lower_entry_ids.get(alias.lower())
-            if conflicting_entry is not None and conflicting_entry != model_id:
-                continue
-            active_aliases[model_id] = alias
-        return active_aliases
+        settings = settings_manager.get_all_settings()
+        return {
+            mid: alias
+            for alias, mid in model_alias_targets(self._entries, settings).items()
+            if alias == (settings[mid].model_alias or "").strip()
+        }
 
     def resolve_model_id(
         self,
@@ -2405,7 +2415,11 @@ class EnginePool:
         if ci_match is not None:
             return ci_match
 
-        active_aliases = self.get_active_model_aliases(settings_manager)
+        targets = (
+            model_alias_targets(self._entries, settings_manager.get_all_settings())
+            if settings_manager is not None
+            else {}
+        )
 
         # Cluster deployment IDs are private runtime handles, but older Chat
         # sessions and clients may have persisted one before the public model
@@ -2435,9 +2449,8 @@ class EnginePool:
                 profile_source = get_profile_source(model_id_or_alias)
                 if isinstance(profile_source, str) and profile_source:
                     return profile_source
-            for mid, alias in active_aliases.items():
-                if alias == model_id_or_alias:
-                    return mid
+            if model_id_or_alias in targets:
+                return targets[model_id_or_alias]
 
         # Claude Desktop tier aliases are derived at runtime and resolve only
         # after exact directory matches and custom aliases.
@@ -2454,10 +2467,8 @@ class EnginePool:
             ci_match = self._case_insensitive_entry_match(stripped)
             if ci_match is not None:
                 return ci_match
-            if settings_manager is not None:
-                for mid, alias in active_aliases.items():
-                    if alias == stripped:
-                        return mid
+            if stripped in targets:
+                return targets[stripped]
             if claude_tier_aliases:
                 tier_target = claude_tier_aliases.get(stripped)
                 if tier_target is not None:
@@ -2951,6 +2962,7 @@ class EnginePool:
                     (integrations.splash_sparse_kv_memory_gb or 0) * 1024**3
                 ),
                 strict_thinking=integrations.splash_strict_thinking,
+                exact_cached_states=integrations.splash_exact_cached_states,
                 lora_adapter=str(entry.adapter.source.path)
                 if entry.adapter
                 else getattr(model_settings, "lora_adapter", None),

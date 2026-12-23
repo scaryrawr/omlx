@@ -18,11 +18,13 @@ from mlx_lm.generate import BatchGenerator
 from mlx_lm.models.cache import ArraysCache, CacheList, KVCache
 from PIL import Image
 from tokenizers import Tokenizer, models, pre_tokenizers
+from tokenizers.models import WordLevel
 from transformers import PreTrainedTokenizerFast
 
 from omlx import oq
 from omlx.adapter.output_parser import detect_output_parser
 from omlx.admin import routes as admin_routes
+from omlx.api.thinking import prompt_opens_thinking
 from omlx.api.utils import (
     cache_reasoning_output,
     chat_template_preserves_mid_system,
@@ -92,6 +94,7 @@ from omlx.patches.mistral_large5.moe import (
 from omlx.patches.mistral_large5.processing import (
     CHAT_TEMPLATE,
     MistralEffortHistory,
+    load_tokenizer,
     tekken_tokenizer,
 )
 from omlx.patches.mistral_large5.vision import MistralLarge5PatchMerger
@@ -109,6 +112,7 @@ from omlx.scheduler import Scheduler, SchedulerConfig, _token_bytes
 from omlx.utils.model_loading import (
     _has_mtp_heads,
     _is_mtp_compatible,
+    cast_bf16_params_to_fp16,
     lightning_mtp_supported,
 )
 from omlx.utils.tokenizer import create_streaming_detokenizer
@@ -1254,6 +1258,24 @@ def test_fused_kernels_match_pure_mlx_path() -> None:
         expected = mistral5_sparse_mqa._select_topk(scores.astype(mx.float16), 512)
     for row in range(2):
         assert sorted(picked[0, row].tolist()) == sorted(expected[0, row].tolist())
+
+
+def test_fp16_recast_keeps_image_features_finite() -> None:
+    model = Model(_tiny_config(with_vision=True))
+    down_proj = model.vision_tower.transformer.layers[-1].feed_forward.down_proj
+    down_proj.weight = mx.full(down_proj.weight.shape, 6e4)
+    model.set_dtype(mx.bfloat16)
+    ids = mx.array([[10, 10, 10, 10, 1]])
+    pixels = mx.random.normal((1, 3, 56, 56))
+    before = model.get_input_embeddings(ids, pixels, image_sizes=[(56, 56)])
+
+    cast_bf16_params_to_fp16(model)
+    after = model.get_input_embeddings(ids, pixels, image_sizes=[(56, 56)])
+
+    assert mx.allclose(after.inputs_embeds, before.inputs_embeds, atol=1e-2)
+    assert numerics_revision_for_model(model) == (
+        "fp16-recast-lm,mistral5-ffn-2,mistral5-gdp-1"
+    )
 
 
 def test_logits_are_projected_in_float32() -> None:
@@ -2453,6 +2475,19 @@ def test_gdp_rounds_after_causal_silu() -> None:
     assert q[0, -1, 0, 0].item() == 0.0301513671875
 
 
+def test_mistral5_prompt_uses_native_think_ids(tmp_path) -> None:
+    backend = Tokenizer(WordLevel({"<unk>": 0, "a": 1}, unk_token="<unk>"))
+    boundaries = ["[/INST]", "[/TOOL_RESULTS]", "[/SYSTEM_PROMPT]"]
+    backend.add_special_tokens(["[THINK]", "[/THINK]", *boundaries])
+    backend.save(str(tmp_path / "tokenizer.json"))
+    tokenizer = load_tokenizer(tmp_path)
+
+    assert prompt_opens_thinking(tokenizer, "[THINK]a") == (True, "<think>")
+    assert prompt_opens_thinking(tokenizer, "[THINK]a[/THINK]") == (False, "<think>")
+    for boundary in boundaries:
+        assert not prompt_opens_thinking(tokenizer, "[THINK]" + boundary)[0]
+
+
 @pytest.mark.parametrize("offload", [False, True])
 def test_gdp_prefill_conv_state_does_not_hold_the_chunk(tmp_path, offload) -> None:
     model = Model(_tiny_config())
@@ -3272,3 +3307,33 @@ def test_metal3_indexer_matches_reference() -> None:
         scale = mx.max(mx.abs(mx.where(visible, reference, 0.0))).item()
         error = mx.max(mx.abs(mx.where(visible, got - reference, 0.0))).item()
         assert error <= 2e-2 * scale
+
+
+def test_stacked_images_are_encoded_one_at_a_time() -> None:
+    model = Model(_tiny_config(with_vision=True))
+    img = model.config.image_token_index
+    pixels = mx.random.normal((2, 3, 56, 56), key=mx.random.key(0))
+    sizes = mx.array([[56, 56], [28, 56]])
+    alone = [
+        model.get_input_embeddings(
+            mx.array([[img] * count]),
+            pixel_values=pixels[i : i + 1],
+            image_sizes=sizes[i : i + 1],
+        ).inputs_embeds
+        for i, count in enumerate((4, 2))
+    ]
+    tower = model.vision_tower
+    batches: list[int] = []
+
+    def tracked_tower(x, **kwargs):
+        batches.append(x.shape[0])
+        return tower(x, **kwargs)
+
+    model.vision_tower = tracked_tower
+
+    stacked = model.get_input_embeddings(
+        mx.array([[img] * 6]), pixel_values=pixels, image_sizes=sizes
+    ).inputs_embeds
+
+    assert batches == [1, 1]
+    assert mx.array_equal(stacked, mx.concatenate(alone, axis=1)).item()

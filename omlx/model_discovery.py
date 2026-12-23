@@ -2926,12 +2926,20 @@ def discover_models(
                     if adapter_dirs is not None:
                         adapter_dirs.append(child)
                 elif _register_gguf_folder(
-                    models, child, gguf_root
+                    models,
+                    child,
+                    gguf_root,
+                    source_repo_id=f"{subdir.name}/{child.name}",
                 ) or _skip_splash_package(child):
                     has_children = True
                 elif _is_model_dir(child):
                     has_children = True
-                    _register_model(models, child, child.name)
+                    _register_model(
+                        models,
+                        child,
+                        child.name,
+                        source_repo_id=f"{subdir.name}/{child.name}",
+                    )
 
             if not has_children:
                 logger.debug(

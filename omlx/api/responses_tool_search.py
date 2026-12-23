@@ -25,6 +25,7 @@ from dataclasses import dataclass, replace
 from typing import Any
 
 from ..exceptions import InvalidRequestError
+from .responses_models import ResponsesTool
 
 TOOL_SEARCH_TOOL_NAME = "tool_search"
 TOOL_SEARCH_DEFAULT_LIMIT = 8
@@ -302,6 +303,8 @@ def collect_tool_search_results(
             for spec in tools:
                 if isinstance(spec, dict):
                     specs.append(spec)
+                elif isinstance(spec, ResponsesTool):
+                    specs.append(spec.model_dump(exclude_unset=True))
     return specs
 
 

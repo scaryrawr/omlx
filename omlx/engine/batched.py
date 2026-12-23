@@ -1493,6 +1493,7 @@ class BatchedEngine(BaseEngine):
         repetition_penalty: float = 1.0,
         presence_penalty: float = 0.0,
         tools: list[dict] | None = None,
+        parser_tools: list[dict] | None = None,
         **kwargs,
     ) -> GenerationOutput:
         """
@@ -1508,6 +1509,7 @@ class BatchedEngine(BaseEngine):
             repetition_penalty: Repetition penalty (1.0 = disabled)
             presence_penalty: Presence penalty (0.0 = disabled)
             tools: Optional tool definitions
+            parser_tools: Tools for parsing calls when the messages add to ``tools``
             **kwargs: Additional model-specific parameters
 
         Returns:
@@ -1563,7 +1565,7 @@ class BatchedEngine(BaseEngine):
             min_p=min_p,
             repetition_penalty=repetition_penalty,
             presence_penalty=presence_penalty,
-            tools=tools,
+            tools=parser_tools or tools,
             **kwargs,
         )
 
@@ -1660,6 +1662,7 @@ class BatchedEngine(BaseEngine):
         repetition_penalty: float = 1.0,
         presence_penalty: float = 0.0,
         tools: list[dict] | None = None,
+        parser_tools: list[dict] | None = None,
         **kwargs,
     ) -> AsyncIterator[GenerationOutput]:
         """
@@ -1675,6 +1678,7 @@ class BatchedEngine(BaseEngine):
             repetition_penalty: Repetition penalty (1.0 = disabled)
             presence_penalty: Presence penalty (0.0 = disabled)
             tools: Optional tool definitions
+            parser_tools: Tools for parsing calls when the messages add to ``tools``
             **kwargs: Additional model-specific parameters
 
         Yields:
@@ -1730,7 +1734,7 @@ class BatchedEngine(BaseEngine):
             min_p=min_p,
             repetition_penalty=repetition_penalty,
             presence_penalty=presence_penalty,
-            tools=tools,
+            tools=parser_tools or tools,
             **kwargs,
         ):
             yield output

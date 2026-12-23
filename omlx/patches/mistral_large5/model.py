@@ -15,6 +15,8 @@ from .vision import MistralLarge5MultiModalProjector, build_vision_tower
 class Model(nn.Module):
     """Mistral Large 5 multimodal (Pixtral + hybrid GDP/DSA MoE) model."""
 
+    bf16_only_prefixes = ("vision_tower.", "multi_modal_projector.")
+
     def __init__(self, config: ModelConfig) -> None:
         super().__init__()
         self.config = config
@@ -91,20 +93,16 @@ class Model(nn.Module):
         cached = kwargs.get("cached_image_features")
         if cached is not None:
             image_features = cached
-        elif isinstance(pixel_values, list):
-            image_features = mx.concatenate(
-                [
-                    self.project_image_features(mx.array(pv), mx.array([size]))
-                    for pv, size in zip(
-                        pixel_values, kwargs["image_sizes"], strict=True
-                    )
-                ],
-                axis=0,
-            )
         else:
-            image_features = self.project_image_features(
-                pixel_values, kwargs["image_sizes"]
-            )
+            if not isinstance(pixel_values, list) and pixel_values.ndim == 3:
+                pixel_values = pixel_values[None, ...]
+            features = []
+            for pixels, size in zip(pixel_values, kwargs["image_sizes"], strict=True):
+                features.append(
+                    self.project_image_features(mx.array(pixels), mx.array([size]))
+                )
+                mx.eval(features[-1])
+            image_features = mx.concatenate(features, axis=0)
 
         merged = self._merge_image_features(
             self.config.image_token_index,

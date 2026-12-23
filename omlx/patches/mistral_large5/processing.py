@@ -280,6 +280,10 @@ def load_tokenizer(path: Path, *, trust_remote_code: bool = False) -> Any:
     tokenizer.tool_call_start = mistral.tool_call_start
     tokenizer.tool_call_end = mistral.tool_call_end
     tokenizer.tool_parser = mistral.parse_tool_call
+    vocab = tokenizer.get_added_vocab()
+    if "[THINK]" in vocab and "[/THINK]" in vocab:
+        tokenizer.think_start_id = vocab["[THINK]"]
+        tokenizer.think_end_id = vocab["[/THINK]"]
     return tokenizer
 
 

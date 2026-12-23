@@ -33,6 +33,7 @@ class InputItem(BaseModel):
     arguments: str | None = None
     # function_call_output fields
     output: str | list[Any] | dict[str, Any] | None = None
+    tools: list["ResponsesTool"] | None = None
     # status field (present on many item types)
     status: str | None = None
 
@@ -40,7 +41,6 @@ class InputItem(BaseModel):
 
     # tool_search fields (tool_search_call / tool_search_output items)
     execution: str | None = None
-    tools: list[Any] | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -115,6 +115,8 @@ class ResponsesRequest(BaseModel):
     instructions: str | None = None
     temperature: float | None = None
     top_p: float | None = None
+    top_k: int | None = None
+    repetition_context_size: int | None = Field(default=None, gt=0)
     max_output_tokens: int | None = Field(default=None, gt=0)
     stream: bool = False
     tools: list[ResponsesTool] | None = None

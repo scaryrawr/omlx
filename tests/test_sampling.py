@@ -158,6 +158,12 @@ def test_apply_min_p_keeps_required_tokens_in_batched_input():
     assert np.isfinite(np.asarray(out)).sum(axis=-1).tolist() == [4, 4]
 
 
+@pytest.mark.parametrize("top_k", [5, 1000])
+def test_apply_top_k_keeps_every_token_when_k_covers_the_vocab(top_k):
+    logits = mx.array([[1.0, 2.0, 3.0, 4.0, 5.0]])
+    assert apply_top_k(logits, top_k).tolist() == logits.tolist()
+
+
 def test_apply_min_p_masks_below_threshold():
     """apply_min_p should mask tokens below max(p) * min_p."""
     # Logits engineered so top token has prob ~ 0.99, others negligible

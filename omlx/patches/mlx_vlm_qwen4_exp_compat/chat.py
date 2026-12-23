@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: Apache-2.0
+from types import MethodType
+
 from mlx_vlm.tools.parsers import qwen3_coder
 
-from ...exceptions import InvalidRequestError
 from ..effort_history import EffortHistory, EffortPlan
 from ..ernie5_5.processing import TokenizedPrompt
 
@@ -39,18 +40,21 @@ class Qwen4EffortHistory(EffortHistory):
         }
 
 
+_TURN_END = "<|im_end|>\n"
+
+
 def install_segment_chat(processor) -> None:
     tokenizer = processor.tokenizer
-    render = tokenizer.apply_chat_template
+    render = type(tokenizer).apply_chat_template
 
     def apply_chat_template(
-        messages, tokenize=False, continue_final_message=False, **kwargs
+        tokenizer, messages, tokenize=False, continue_final_message=False, **kwargs
     ):
-        if continue_final_message:
-            raise InvalidRequestError(
-                "This model cannot continue a partial assistant message.",
-                field="messages",
-            )
+        partial = (
+            continue_final_message and messages and messages[-1]["role"] == "assistant"
+        )
+        if partial:
+            kwargs["add_generation_prompt"] = False
         plan = kwargs.pop("_effort_plan", None)
         close_think = False
         if isinstance(plan, EffortPlan):
@@ -69,15 +73,22 @@ def install_segment_chat(processor) -> None:
                 kwargs.get("add_generation_prompt", True)
                 and plan.changes[-1][1] == "off"
             )
-        token_ids = render(messages, tokenize=True, return_dict=False, **kwargs)
+        token_ids = render(
+            tokenizer, messages, tokenize=True, return_dict=False, **kwargs
+        )
+        if partial:
+            token_ids = token_ids[: -len(tokenizer.encode(_TURN_END))]
         if close_think:
             token_ids.extend(tokenizer.tokenize_segment("</think>", allow_special=True))
         if tokenize:
             return token_ids
-        text = render(messages, tokenize=False, **kwargs)
+        text = render(tokenizer, messages, tokenize=False, **kwargs)
+        if partial:
+            text = text.removesuffix(_TURN_END)
         return TokenizedPrompt(text + "</think>" if close_think else text, token_ids)
 
-    processor.apply_chat_template = apply_chat_template
+    tokenizer.apply_chat_template = MethodType(apply_chat_template, tokenizer)
+    processor.apply_chat_template = tokenizer.apply_chat_template
     tokenizer.has_tool_calling = True
     tokenizer.tool_call_start = qwen3_coder.tool_call_start
     tokenizer.tool_call_end = qwen3_coder.tool_call_end
