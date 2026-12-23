@@ -20,6 +20,7 @@ import time
 import weakref
 from collections import deque
 from dataclasses import dataclass, field
+from functools import partial
 from itertools import islice
 from statistics import median
 from types import SimpleNamespace
@@ -5001,16 +5002,21 @@ def _q_at_and_sup(ids_k, d, draft_accept_lps_list):
 
 
 def _verify_on_support_batch(ids, logp, drafts, draft_accept_lps_list, limit=None):
-    batch, k = int(drafts.shape[0]), int(drafts.shape[1])
     ids = ids.astype(mx.int32)
     d = drafts.astype(mx.int32)
+    q_at, q_sup = _q_at_and_sup(ids[:, : d.shape[1]], d, draft_accept_lps_list)
+    return _sample_on_support(ids, logp, d, q_at, q_sup, limit)
+
+
+@partial(mx.compile, inputs=mx.random.state, outputs=mx.random.state)
+def _sample_on_support(ids, logp, d, q_at, q_sup, limit):
+    batch, k = d.shape
     hit = ids[:, :k] == d[:, :, None]
     p_at = mx.where(
         mx.any(hit, axis=-1),
         mx.sum(mx.where(hit, logp[:, :k], 0.0), axis=-1),
         -float("inf"),
     )
-    q_at, q_sup = _q_at_and_sup(ids[:, :k], d, draft_accept_lps_list)
     ratio = p_at - q_at
     u = mx.random.uniform(shape=(batch, k))
     acc = mx.logical_or(ratio >= 0, mx.log(u) < ratio)

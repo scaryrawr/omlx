@@ -12,6 +12,7 @@ import math
 import random
 import sys
 from collections import deque
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 
 import mlx.core as mx
@@ -5838,6 +5839,25 @@ def test_sparse_stochastic_acceptance_preserves_filtered_target_marginal():
         assert mx.all(mx.abs(counts / 4096 - filtered) < 0.03)
     finally:
         mx.set_default_device(previous_device)
+
+
+def test_sparse_verify_advances_the_worker_random_stream():
+    def draw():
+        ids = mx.broadcast_to(mx.arange(8), (3, 8))
+        logp = mx.full((3, 8), -math.log(8))
+        drafts = mx.array([1, 2])
+        mx.random.seed(17)
+        packets = [
+            bg._verify_on_support(ids, logp, drafts, [logp[0], logp[1]])
+            for _ in range(8)
+        ]
+        return mx.stack(packets).tolist(), mx.random.state[0].tolist()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        packets, state = pool.submit(draw).result()
+        assert pool.submit(draw).result() == (packets, state)
+    assert [packet[:3] for packet in packets] == [[2, 1, 2]] * 8
+    assert len({packet[-1] for packet in packets}) > 1
 
 
 def test_sparse_acceptance_stops_at_the_live_drafts():
