@@ -78,6 +78,9 @@ class TestAudioToWavBytes:
         with wave.open(buf, "rb") as wf:
             assert wf.getnchannels() == 2
             assert wf.getnframes() == 6
+            frames = np.frombuffer(wf.readframes(6), dtype="<i2").reshape(6, 2)
+        assert frames[:, 0].tolist() == [-16383, -9830, -3276, 3276, 9830, 16383]
+        assert frames[:, 1].tolist() == [16383, 9830, 3276, -3276, -9830, -16383]
 
     def test_empty_stereo_writes_empty_wav(self):
         wav = audio_to_wav_bytes(np.zeros((0, 2), dtype=np.float32), 48000)

@@ -21,7 +21,6 @@ from typing import TYPE_CHECKING
 
 import numpy as np
 
-from .._blood import pcm16
 from ..decode_activity import get_decode_activity
 
 if TYPE_CHECKING:
@@ -497,8 +496,3 @@ def continuation_turn_text(
     if not tail.startswith(im_end):
         raise RuntimeError("unexpected chat template layout after a reply")
     return tail[len(im_end) :]
-
-
-def pcm16_bytes(audio: np.ndarray) -> bytes:
-    """Encode float32 audio in [-1, 1] as little-endian PCM16."""
-    return pcm16(np.require(audio, dtype=np.float32, requirements=["C", "A"]))

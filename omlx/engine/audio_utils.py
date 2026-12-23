@@ -7,6 +7,8 @@ import wave
 
 import numpy as np
 
+from .._blood import pcm16
+
 # Default sample rate used when the model does not report one.
 DEFAULT_SAMPLE_RATE = 24000
 _MAX_WAV_CHUNK_SIZE = 0xFFFFFFFF
@@ -45,6 +47,11 @@ def wav_bytes_to_pcm_frames(wav_bytes: bytes) -> tuple[int, int, int, bytes]:
     return sample_rate, channels, sample_width, pcm_bytes
 
 
+def pcm16_bytes(audio: np.ndarray) -> bytes:
+    """Encode float32 audio in [-1, 1] as little-endian PCM16."""
+    return pcm16(np.require(audio, dtype=np.float32, requirements=["C", "A"]))
+
+
 def audio_to_wav_bytes(audio_array, sample_rate: int) -> bytes:
     """Convert a float32 audio array to 16-bit PCM WAV bytes.
 
@@ -63,7 +70,7 @@ def audio_to_wav_bytes(audio_array, sample_rate: int) -> bytes:
 
             if audio_array.dtype == mx.bfloat16:
                 audio_array = audio_array.astype(mx.float32)
-        audio_array = np.array(audio_array)
+        audio_array = np.asarray(audio_array)
 
     if audio_array.ndim == 2:
         if 0 < audio_array.shape[0] < audio_array.shape[1]:
@@ -73,14 +80,16 @@ def audio_to_wav_bytes(audio_array, sample_rate: int) -> bytes:
         audio_array = audio_array.reshape(-1)
         channels = 1
 
-    # Clip to [-1, 1] then convert to int16
-    audio_array = np.clip(audio_array, -1.0, 1.0)
-    audio_int16 = (audio_array * 32767).astype(np.int16)
+    if audio_array.dtype == np.float32:
+        frames = pcm16_bytes(audio_array)
+    else:
+        clipped = np.clip(audio_array, -1.0, 1.0)
+        frames = (clipped * 32767).astype(np.int16).tobytes()
 
     buf = io.BytesIO()
     with wave.open(buf, "wb") as wf:
         wf.setnchannels(channels)
         wf.setsampwidth(2)  # 16-bit
         wf.setframerate(sample_rate)
-        wf.writeframes(audio_int16.tobytes())
+        wf.writeframes(frames)
     return buf.getvalue()

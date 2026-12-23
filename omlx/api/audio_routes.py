@@ -36,7 +36,7 @@ from fastapi import (
 from fastapi.responses import JSONResponse, Response, StreamingResponse
 from PIL import Image
 
-from ..engine.audio_utils import wav_bytes_to_pcm_frames, wav_header
+from ..engine.audio_utils import pcm16_bytes, wav_bytes_to_pcm_frames, wav_header
 from ..engine.haru_realtime import (
     HARU_MAX_APPEND_BYTES,
     HARU_REALTIME_CAPABILITIES,
@@ -49,7 +49,6 @@ from ..engine.realtime_voice import (
     RealtimeVoiceError,
     RealtimeVoiceSession,
     ResponseResult,
-    pcm16_bytes,
 )
 from ..engine.sts import STSEngine
 from ..engine.tts import MING3_VOICES, is_ming3_config

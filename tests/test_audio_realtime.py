@@ -28,6 +28,7 @@ from PIL import Image
 
 from omlx.api.audio_routes import _realtime_api_key, realtime_router, router
 from omlx.engine import lfm3_realtime, sts
+from omlx.engine.audio_utils import pcm16_bytes
 from omlx.engine.qwen3_omni_realtime import Qwen3OmniVoiceBackend
 from omlx.engine.realtime_voice import (
     FunctionCall,
@@ -37,7 +38,6 @@ from omlx.engine.realtime_voice import (
     VoiceBackend,
     VoiceStep,
     VoiceTurn,
-    pcm16_bytes,
     turn_messages,
 )
 from omlx.engine.sts import STSEngine
