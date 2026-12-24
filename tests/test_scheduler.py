@@ -1445,6 +1445,26 @@ class TestSchedulerAddRequest:
         scheduler.block_aware_cache.fetch_cache.assert_not_called()
         assert scheduler._should_defer_for_cache_freshness(request) is True
 
+    def test_live_prefix_rechecks_publication_and_reused_request_ids(
+        self, mock_model, mock_tokenizer
+    ):
+        scheduler = Scheduler(model=mock_model, tokenizer=mock_tokenizer)
+        scheduler.block_aware_cache = MagicMock()
+        block = scheduler.config.paged_cache_block_size
+        shared = list(range(2 * block))
+        waiter = Request("waiter", shared + [1], SamplingParams())
+        producer = Request("producer", shared + [2], SamplingParams())
+        scheduler.add_request(waiter)
+        scheduler.add_request(producer)
+        assert scheduler._live_prefix_len(waiter, producer) == 2 * block
+        waiter.vlm_cache_key_ranges = [(block, "image")]
+        assert scheduler._live_prefix_len(waiter, producer) == block
+        producer.prefix_published_tokens = block
+        assert scheduler._live_prefix_len(waiter, producer) == 0
+        tokens = [9] * (2 * block + 1)
+        other = Request("producer", tokens, SamplingParams(), prompt_token_ids=tokens)
+        assert scheduler._live_prefix_len(waiter, other) == 0
+
     def test_schedule_waiting_defers_cache_freshness_without_blocking(
         self, mock_model, mock_tokenizer
     ):

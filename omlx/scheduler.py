@@ -11778,7 +11778,15 @@ class Scheduler:
         checked = reusable + block
         if min(len(prompt), len(source) - 1) < checked:
             return 0
-        common = self._common_prefix_len(prompt, source)
+        # Prompts are fixed while waiting. A producer requeued for memory can
+        # append generated tokens, and a new request can reuse the same ID.
+        match = waiter.live_prefix_match
+        if match and match[0]() is producer and match[1] == len(source):
+            common = match[2]
+        else:
+            common = self._common_prefix_len(prompt, source)
+            if common >= checked:
+                waiter.live_prefix_match = (weakref.ref(producer), len(source), common)
         if common < checked:
             return 0
         common = self._common_key_prefix_len(
@@ -14526,6 +14534,7 @@ class Scheduler:
             try:
                 with mx.stream(self._stream):
                     self._publish_live_prefix(request)
+                    request.live_prefix_match = None
                     self._prepare_prefix_cache_for_request(request, admitted)
             except _PrefillEvictionNeededError as e:
                 self._pause_for_prefill_eviction(request, e.request)

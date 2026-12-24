@@ -11,6 +11,7 @@ import enum
 import time
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Optional
+from weakref import ReferenceType
 
 if TYPE_CHECKING:
     from .cache.paged_cache import BlockTable
@@ -227,6 +228,7 @@ class Request:
     # Ordinary prefix reuse awaiting scheduling validation; None once recorded.
     pending_prefix_cache_tokens: int | None = None
     prefix_published_tokens: int = 0
+    live_prefix_match: tuple[ReferenceType["Request"], int, int] | None = None
 
     # Memory-pressure requeue. The first ``requeued_output_tokens`` outputs
     # are folded into ``prompt_token_ids`` so re-admission prefills them;
