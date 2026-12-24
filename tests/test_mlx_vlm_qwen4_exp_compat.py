@@ -3461,6 +3461,28 @@ def test_disk_backed_ple_small_gathers_copy_the_same_rows(tmp_path, bits, dtype)
     embedding.close()
 
 
+def test_disk_backed_ple_host_gather_advises_shared_pages_once(tmp_path):
+    embedding, table = _disk_ple(tmp_path, shards=2, rows=100, dims=160, bits=4)
+    advised = []
+
+    class RecordingMap(mmap.mmap):
+        def madvise(self, option, start, length):
+            advised.append((option, start, length))
+            return super().madvise(option, start, length)
+
+    reader = next(iter(embedding._readers.values()))
+    reader._mapping.close()
+    reader._mapping = RecordingMap(reader._file.fileno(), 0, access=mmap.ACCESS_READ)
+    indices = np.arange(201, dtype=np.int64) % 200
+    values = embedding.gather_host(indices, indices.shape)
+    assert mx.array_equal(values, mx.take(table, mx.array(indices), axis=0)).item()
+    assert sorted(advised) == [
+        (mmap.MADV_WILLNEED, start, mmap.PAGESIZE)
+        for start in range(0, reader.path.stat().st_size, mmap.PAGESIZE)
+    ]
+    embedding.close()
+
+
 def test_disk_backed_ple_gather_host_matches_the_indexed_call(tmp_path):
     embedding, table = _disk_ple(tmp_path, shards=3, rows=8, dims=64, bits=5)
     indices = np.array([[3, 17, 5], [22, 3, 9]], dtype=np.int64)

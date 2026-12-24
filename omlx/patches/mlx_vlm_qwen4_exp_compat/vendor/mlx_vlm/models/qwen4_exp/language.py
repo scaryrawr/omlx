@@ -5053,6 +5053,8 @@ class DiskBackedShardedEmbedding(nn.Module):
             "F8_E4M3": "u1",
         }
         reads = []
+        buffers: dict[int, np.ndarray] = {}
+        pages_by_reader = {}
         for family in families:
             readers, reader_ids, bases, widths = self._row_table(family)
             row_widths = widths[shard]
@@ -5060,38 +5062,35 @@ class DiskBackedShardedEmbedding(nn.Module):
             np_type = np_types.get(dtypes[family])
             if np_type is None or (row_widths != width).any() or width % np.dtype(np_type).itemsize:
                 return None
+            buffers[family] = np.empty((host.size, width), dtype=np.uint8)
+            columns = np.arange(width, dtype=np.int64)
             offsets = bases[shard] + local * width
+            first = offsets // _PLE_PAGE_SIZE
+            last = (offsets + width - 1) // _PLE_PAGE_SIZE
+            crossed = first != last
             row_readers = reader_ids[shard]
             for reader_id in np.unique(row_readers):
                 mask = row_readers == reader_id
-                reads.append((family, readers[int(reader_id)], mask, offsets[mask], width))
-        for _, reader, _, row_offsets, width in reads:
+                reader = readers[int(reader_id)]
+                pages = pages_by_reader.setdefault(reader, set())
+                pages.update(first[mask].tolist())
+                pages.update(last[mask & crossed].tolist())
+                reads.append((family, reader, mask, offsets[mask], columns))
+        for reader, pages in pages_by_reader.items():
             with reader._resource_lock:
                 if reader._mapping is None:
                     raise RuntimeError("SSD-backed Qwen4 PLE reader is closed")
-                pages = np.unique(
-                    np.concatenate(
-                        (
-                            row_offsets // _PLE_PAGE_SIZE,
-                            (row_offsets + width - 1) // _PLE_PAGE_SIZE,
-                        )
-                    )
-                )
-                for page in pages.tolist():
+                for page in pages:
                     reader._mapping.madvise(
                         mmap.MADV_WILLNEED, page * _PLE_PAGE_SIZE, _PLE_PAGE_SIZE
                     )
-        buffers: dict[int, np.ndarray] = {}
-        for family, reader, mask, row_offsets, width in reads:
-            out = buffers.setdefault(family, np.empty((host.size, width), dtype=np.uint8))
+        for family, reader, mask, row_offsets, columns in reads:
             with reader._resource_lock:
                 if reader._mapping is None:
                     raise RuntimeError("SSD-backed Qwen4 PLE reader is closed")
                 mapped = np.frombuffer(reader._mapping, dtype=np.uint8)
                 try:
-                    out[mask] = mapped[
-                        row_offsets[:, None] + np.arange(width, dtype=np.int64)
-                    ]
+                    buffers[family][mask] = mapped[row_offsets[:, None] + columns]
                 finally:
                     del mapped
         return {family: out.view(np_types[dtypes[family]]) for family, out in buffers.items()}
