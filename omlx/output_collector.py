@@ -8,7 +8,8 @@ providing non-blocking output collection with intelligent aggregation.
 """
 
 import asyncio
-from dataclasses import dataclass, replace
+from copy import copy
+from dataclasses import dataclass
 
 from .request import RequestOutput
 
@@ -131,32 +132,22 @@ class RequestOutputCollector:
         Returns:
             Merged RequestOutput
         """
-        merged_new_token_ids = existing.new_token_ids + new.new_token_ids
-        merged_new_text = existing.new_text + new.new_text
-
-        return replace(
-            new,
-            new_token_ids=merged_new_token_ids,
-            new_text=merged_new_text,
-            generated_at=(
-                existing.generated_at
-                if existing.generated_at is not None
-                else new.generated_at
-            ),
-            generated_until=(
-                new.generated_until
-                if new.generated_until is not None
-                else existing.generated_until
-            ),
-            logprobs=(
-                (existing.logprobs or []) + (new.logprobs or [])
-                if existing.logprobs or new.logprobs
-                else None
-            ),
-            error=new.error or existing.error,
-            error_code=new.error_code or existing.error_code,
-            error_metadata=new.error_metadata or existing.error_metadata,
+        merged = copy(new)
+        merged.new_token_ids = existing.new_token_ids + new.new_token_ids
+        merged.new_text = existing.new_text + new.new_text
+        if existing.generated_at is not None:
+            merged.generated_at = existing.generated_at
+        if new.generated_until is None:
+            merged.generated_until = existing.generated_until
+        merged.logprobs = (
+            (existing.logprobs or []) + (new.logprobs or [])
+            if existing.logprobs or new.logprobs
+            else None
         )
+        merged.error = new.error or existing.error
+        merged.error_code = new.error_code or existing.error_code
+        merged.error_metadata = new.error_metadata or existing.error_metadata
+        return merged
 
     def clear(self) -> None:
         """Clear any pending output."""
