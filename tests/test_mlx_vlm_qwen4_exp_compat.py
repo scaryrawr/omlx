@@ -3406,12 +3406,20 @@ def test_ngram_prefetch_computes_the_next_chunks_indices():
     assert mx.array_equal(seen["prefetch"], seen["call"]).item()
 
 
-@pytest.mark.parametrize("previous", [None, [[7, 0], [0, 0], [3, 9]]])
-def test_host_ngram_indices_match_the_device_hash(previous):
+@pytest.mark.parametrize(
+    "ngram_size,previous",
+    [
+        (3, None),
+        (3, [[7, 0], [0, 0], [3, 9]]),
+        (5, [[7, 1, 3, 4], [2, 3, 4, 1], [3, 9, 1, 8]]),
+    ],
+)
+def test_host_ngram_indices_match_the_device_hash(ngram_size, previous):
     from mlx_vlm.models.qwen4_exp.language import Qwen4ExpNGramEmbedding
 
     config = _tiny_config()
     config = getattr(config, "text_config", config)
+    config.ngram_size = ngram_size
     embedding = Qwen4ExpNGramEmbedding(config, config.ple_embed_dim, 1, 0)
     eos = embedding.eos_token_id
     rng = np.random.default_rng(0)

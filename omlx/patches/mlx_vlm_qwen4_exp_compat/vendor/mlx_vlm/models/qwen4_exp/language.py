@@ -6033,46 +6033,25 @@ class Qwen4ExpNGramEmbedding(nn.Module):
 
         return mx.concatenate(blocks, axis=-1)[:, -length:]
 
-    def _host_shift_right_ignore_eos(self, tokens: np.ndarray, shift: int) -> np.ndarray:
-        """``_shift_right_ignore_eos`` on host int64 tokens ``[batch, seq_len]``."""
-        if shift == 0:
-            return tokens
-        batch, seq_len = tokens.shape
-        positions = np.arange(seq_len, dtype=np.int64)
-        eos_positions = np.where(tokens == self.eos_token_id, positions, -1)
-        previous_eos_inclusive = np.maximum.accumulate(eos_positions, axis=1)
-        previous_eos = np.concatenate(
-            [np.full((batch, 1), -1, dtype=np.int64), previous_eos_inclusive[:, :-1]],
-            axis=1,
-        )
-        position_in_segment = positions[None] - (previous_eos + 1)
-        source_positions = positions - shift
-        shifted = tokens[:, np.maximum(source_positions, 0)]
-        valid = (position_in_segment >= shift) & (source_positions[None] >= 0)
-        return np.where(valid, shifted, self.eos_token_id)
-
     def _host_ngram_indices(self, token_history: np.ndarray, length: int) -> np.ndarray:
         """``_ngram_indices`` on the host. The multipliers keep every product
         below 2**63 for in-vocabulary tokens, so int64 arithmetic matches."""
         multipliers, sizes, offsets = self._host_hash
-        shifted_tokens = [
-            self._host_shift_right_ignore_eos(token_history, shift)
-            for shift in range(self.ngram_size)
-        ]
+        mixed_ids = token_history[:, -length:] * multipliers[0]
+        previous = token_history[:, -length - 1 : -1]
         blocks = []
-        for ngram in range(2, self.ngram_size + 1):
-            start = (ngram - 2) * self.heads_per_ngram
+        for shift in range(1, self.ngram_size):
+            if shift > 1:
+                older = token_history[:, -length - shift : -shift]
+                previous = np.where(previous == self.eos_token_id, self.eos_token_id, older)
+            mixed_ids ^= previous * multipliers[shift]
+            start = (shift - 1) * self.heads_per_ngram
             end = start + self.heads_per_ngram
-            mixed_ids = shifted_tokens[0] * multipliers[0]
-            for position in range(1, ngram):
-                mixed_ids = np.bitwise_xor(
-                    mixed_ids, shifted_tokens[position] * multipliers[position]
-                )
             blocks.append(
                 mixed_ids[..., None] % sizes[None, None, start:end]
                 + offsets[None, None, start:end]
             )
-        return np.concatenate(blocks, axis=-1)[:, -length:]
+        return np.concatenate(blocks, axis=-1)
 
     def schedule_host_inputs(self, input_ids: mx.array, cache) -> None:
         """Queue what ``_call_host`` reads back ahead of the forward's layers.
