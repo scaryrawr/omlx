@@ -1046,7 +1046,7 @@ def test_trellis_checkpoint_matches_its_decoded_weights(
 
 
 @pytest.mark.parametrize("k", [4096, 640, 2304])
-@pytest.mark.parametrize("code", ["t2", "t2p5", "t3p5", "t4"])
+@pytest.mark.parametrize("code", ["t2", "t2p5", "t3p5", "t4", "t6"])
 def test_trellis_linear_matches_its_decoded_weights(code, k):
     tensors, dense = _trellis_matrix(np.random.default_rng(1), code, 256, k)
     linear = TrellisLinear("p", {f"p.{n}": mx.array(v) for n, v in tensors.items()})
@@ -1090,10 +1090,11 @@ def _live(count):
 
 
 @pytest.mark.parametrize("total", [5, 8, 9])
-def test_trellis_linear_window_skips_the_passes_past_the_live_rows(total):
-    tensors, _ = _trellis_matrix(np.random.default_rng(7), "t4", 256, 2048)
+@pytest.mark.parametrize("code,k", [("t4", 2048), ("t6", 2560), ("t6", 6144)])
+def test_trellis_linear_window_skips_the_passes_past_the_live_rows(total, code, k):
+    tensors, _ = _trellis_matrix(np.random.default_rng(7), code, 256, k)
     linear = TrellisLinear("p", {f"p.{n}": mx.array(v) for n, v in tensors.items()})
-    x = mx.random.normal((1, total, 2048)).astype(mx.bfloat16)
+    x = mx.random.normal((1, total, k)).astype(mx.bfloat16)
     each = -(-total // gemv.passes(total))
     set_verify_qmm_armed(True, row_exact=True)
     try:

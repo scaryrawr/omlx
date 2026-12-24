@@ -116,7 +116,7 @@ def quad_d(code: str, ql: int) -> str:
 
 def _quartet_words(code: str) -> tuple[list[str], list[str], int] | None:
     s = SPEC[code]
-    if s["KS"] != 8:
+    if s["KS"] != 8 or code == "t6":
         return None
     if s["kind"] == "syav":
         return ["pv", "c.x", "c.y", "c.z", "c.w"], [], 0
