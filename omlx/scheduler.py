@@ -11776,15 +11776,13 @@ class Scheduler:
         source = producer.prompt_token_ids
         reusable = max(producer.prefix_published_tokens, producer.cached_tokens)
         checked = reusable + block
-        if (
-            min(len(prompt), len(source) - 1) < checked
-            or prompt[:checked] != source[:checked]
-        ):
+        if min(len(prompt), len(source) - 1) < checked:
+            return 0
+        common = self._common_prefix_len(prompt, source)
+        if common < checked:
             return 0
         common = self._common_key_prefix_len(
-            self._common_prefix_len(prompt, source),
-            _cache_keys(waiter),
-            _cache_keys(producer),
+            common, _cache_keys(waiter), _cache_keys(producer)
         )
         target = min(common, len(source) - 1)
         restorable = self._restorable_prefix_len(len(prompt), target, len(source), 0)
