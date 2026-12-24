@@ -1174,6 +1174,26 @@ def _greedy_logprobs(model: Model, prompts: list[list[int]], steps: int = 8):
     return [mx.stack(rows[uid]) for uid in uids]
 
 
+def test_indexer_distinguishes_last_query_from_single_row_prefill() -> None:
+    indexer = mistral5_sparse_mqa.MistralLarge5Indexer(
+        hidden_size=8, n_heads=1, head_dim=2, topk=2
+    )
+    q = mx.ones((2, 1, 1, 2))
+    k = mx.broadcast_to(
+        mx.arange(1, 5, dtype=mx.float32)[None, None, :, None], (2, 1, 4, 2)
+    )
+    weights = mx.ones((2, 1, 1))
+    mask = mx.array([[[[True] * 4]], [[[False, False, True, True]]]])
+    assert indexer._score_chunk(q, k, weights, 3, mask).tolist() == [
+        [[2, 4, 6, 8]],
+        [[-mx.inf, -mx.inf, 6, 8]],
+    ]
+    assert indexer._score_chunk(q, k, weights, 2, mask).tolist() == [
+        [[2, 4, 6, -mx.inf]],
+        [[-mx.inf, -mx.inf, 6, -mx.inf]],
+    ]
+
+
 @pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
 @pytest.mark.parametrize("rows", [1, 4])
 def test_indexer_scores_read_the_key_cache_in_place(rows: int) -> None:

@@ -186,11 +186,11 @@ class MistralLarge5Indexer(nn.Module):
             axis=1,
         )
 
-        q_pos = mx.arange(q_offset, q_offset + lc, dtype=mx.int32)[None, :, None]
-        k_pos = mx.arange(kv_len, dtype=mx.int32)[None, None, :]
-        causal_allowed = k_pos <= q_pos
         neg_inf = mx.array(-float("inf"), dtype=mx.float32)
-        scores = mx.where(causal_allowed, scores, neg_inf)
+        if q_offset < kv_len - 1:
+            q_pos = mx.arange(q_offset, q_offset + lc, dtype=mx.int32)[None, :, None]
+            k_pos = mx.arange(kv_len, dtype=mx.int32)[None, None, :]
+            scores = mx.where(k_pos <= q_pos, scores, neg_inf)
 
         if isinstance(mask_chunk, mx.array):
             if mask_chunk.dtype == mx.bool_:
