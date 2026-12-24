@@ -1440,6 +1440,25 @@ def _validate_qsa_kv(
     return False, int(keys.shape[2])
 
 
+@functools.cache
+def _decode_gather_kernel():
+    return mx.fast.metal_kernel(
+        name="omlx_qwen4_decode_gather_kv",
+        input_names=["k", "v", "indices"],
+        output_names=["selected_k", "selected_v"],
+        ensure_row_contiguous=False,
+        source=r"""
+            const uint d = thread_position_in_grid.x;
+            const uint i = thread_position_in_grid.y;
+            const uint h = thread_position_in_grid.z;
+            const size_t row = indices[i * indices_strides[1]];
+            const size_t out = (h * indices_shape[1] + i) * 256 + d;
+            selected_k[out] = k[h * k_strides[1] + row * k_strides[2] + d * k_strides[3]];
+            selected_v[out] = v[h * v_strides[1] + row * v_strides[2] + d * v_strides[3]];
+        """,
+    )
+
+
 _GATHER_DEQUANT_SOURCE = r"""
     const int word_idx = int(thread_position_in_grid.x);
     const int m_idx = int(thread_position_in_grid.y);
@@ -2077,12 +2096,29 @@ def contiguous_causal_gathered_qsa_decode(
             tail = mx.arange(complete_key_len, key_tokens, dtype=mx.int32)[None]
             selected_tokens = mx.concatenate((selected_tokens, tail), axis=-1)
 
-    selected_keys = _gather_qsa_kv(
-        keys, selected_tokens, quantized_kv, kv_group_size, kv_bits, queries.dtype
-    )
-    selected_values = _gather_qsa_kv(
-        values, selected_tokens, quantized_kv, kv_group_size, kv_bits, queries.dtype
-    )
+    if (
+        not quantized_kv
+        and head_dim == 256
+        and queries.dtype in (mx.bfloat16, mx.float16)
+        and mx.default_device() == mx.gpu
+        and mx.metal.is_available()
+    ):
+        count = selected_tokens.shape[1]
+        shape = (1, num_key_value_heads, count, head_dim)
+        selected_keys, selected_values = _decode_gather_kernel()(
+            inputs=[keys, values, selected_tokens],
+            grid=(head_dim, count, num_key_value_heads),
+            threadgroup=(head_dim, 1, 1),
+            output_shapes=[shape, shape],
+            output_dtypes=[queries.dtype, queries.dtype],
+        )
+    else:
+        selected_keys = _gather_qsa_kv(
+            keys, selected_tokens, quantized_kv, kv_group_size, kv_bits, queries.dtype
+        )
+        selected_values = _gather_qsa_kv(
+            values, selected_tokens, quantized_kv, kv_group_size, kv_bits, queries.dtype
+        )
     output = _decode_qsa_sdpa(
         queries,
         selected_keys,

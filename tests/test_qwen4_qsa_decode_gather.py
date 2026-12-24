@@ -531,6 +531,43 @@ def test_gather_kv_rows_matches_token_major_gather(batch, form):
     ).item()
 
 
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16])
+def test_decode_gathers_strided_keys_and_values_with_causal_tail(monkeypatch, dtype):
+    mx.random.seed(37)
+    keys = mx.random.normal((1, 2, 32, 256)).astype(dtype)[:, :, :19]
+    values = mx.random.normal((1, 19, 2, 512)).astype(dtype).transpose(0, 2, 1, 3)
+    values = values[..., ::2]
+    indices = mx.array([[0, 1, 2, 3, 12, 13, 14, 15, 16, 17, 18]])
+    monkeypatch.setattr(
+        qsa_fast, "decode_block_selection_tokens", lambda *args, **kwargs: indices
+    )
+
+    def check_rows(queries, selected_keys, selected_values, scale):
+        for actual, cache in ((selected_keys, keys), (selected_values, values)):
+            expected = mx.take(cache, indices[0], axis=2)
+            assert mx.array_equal(
+                actual.view(mx.uint16), expected.view(mx.uint16)
+            ).item()
+        return queries
+
+    monkeypatch.setattr(qsa_fast, "_decode_qsa_sdpa", check_rows)
+    qsa_fast.contiguous_causal_gathered_qsa_decode(
+        mx.zeros((1, 16, 1, 256), dtype),
+        keys,
+        values,
+        mx.zeros((1, 1, 4, 128), dtype),
+        mx.zeros((1, 4, 128), dtype),
+        num_query_heads=16,
+        num_key_value_heads=2,
+        head_dim=256,
+        indexer_head_dim=128,
+        compress_ratio=4,
+        token_budget=8,
+        head_scores=mx.zeros((1, 1, 4, 4)),
+    )
+
+
 @pytest.mark.parametrize("per_query", [1, 4, 16])
 @pytest.mark.parametrize("tokens", [4096, 65536, 206848])
 def test_gather_kv_rows_decode_and_verify_widths_use_stored_layout(
