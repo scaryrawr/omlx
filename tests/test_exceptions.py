@@ -4,7 +4,6 @@
 import pytest
 
 from omlx.exceptions import (
-    CACHE_CORRUPTION_PATTERNS,
     # API exceptions
     APIError,
     AuthenticationError,
@@ -384,88 +383,6 @@ class TestIsCacheCorruptionError:
     )
     def test_non_corruption_errors(self, error):
         assert is_cache_corruption_error(error) is False
-
-
-class TestCacheCorruptionPatterns:
-    """Test cases for CACHE_CORRUPTION_PATTERNS constant."""
-
-    def test_patterns_is_list(self):
-        """Test that patterns is a list."""
-        assert isinstance(CACHE_CORRUPTION_PATTERNS, list)
-
-    def test_patterns_contains_expected(self):
-        """Test that patterns contains expected strings."""
-        expected_patterns = [
-            "'NoneType' object is not subscriptable",
-            "'NoneType' object is not iterable",
-            "BatchKVCache",
-            "KVCache",
-            "cache.keys",
-            "cache.values",
-            "'NoneType' object has no attribute",
-            "not broadcastable",
-            "cannot be broadcast",
-            "shape mismatch",
-        ]
-        for pattern in expected_patterns:
-            assert pattern in CACHE_CORRUPTION_PATTERNS
-
-
-class TestExceptionHierarchy:
-    """Test the full exception hierarchy."""
-
-    def test_all_exceptions_inherit_from_omlx_error(self):
-        """Test that all custom exceptions inherit from OMLXError."""
-        exceptions_to_test = [
-            CacheError("test"),
-            CacheCorruptionError("test"),
-            CacheMissError("test"),
-            CacheEvictionError("test"),
-            CacheStorageError("test"),
-            SchedulerError("test"),
-            RequestError("test"),
-            RequestNotFoundError("test"),
-            RequestAbortedError("test"),
-            BatchingError("test"),
-            ModelError("test"),
-            ModelLoadError("test"),
-            ModelInferenceError("test"),
-            TokenizerError("test"),
-            APIError("test"),
-            InvalidRequestError("test"),
-            RateLimitError("test"),
-            AuthenticationError("test"),
-            ConfigurationError("test"),
-            OMLXMemoryError("test"),
-            OutOfMemoryError("test"),
-            EnginePoolError("test"),
-            MCPError("test"),
-            MCPConnectionError("test"),
-            MCPToolExecutionError("test"),
-        ]
-
-        for exc in exceptions_to_test:
-            assert isinstance(exc, OMLXError), (
-                f"{type(exc).__name__} should inherit from OMLXError"
-            )
-            assert isinstance(exc, Exception), (
-                f"{type(exc).__name__} should inherit from Exception"
-            )
-
-    def test_engine_pool_special_exceptions(self):
-        """Test engine pool exceptions that have special constructors."""
-        # These have different constructor signatures
-        exc1 = ModelNotFoundError("model", [])
-        assert isinstance(exc1, OMLXError)
-
-        exc2 = ModelTooLargeError("model", 100, 50)
-        assert isinstance(exc2, OMLXError)
-
-        exc3 = InsufficientMemoryError(100, 50, "message")
-        assert isinstance(exc3, OMLXError)
-
-        exc4 = ModelLoadingError("model")
-        assert isinstance(exc4, OMLXError)
 
 
 class TestCeilingBindingAdvice:

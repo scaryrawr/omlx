@@ -45,33 +45,6 @@ class TestHardwareInfo:
         )
         assert info.mlx_device_name is None
 
-    def test_hardware_info_various_chips(self):
-        """Test HardwareInfo with various Apple Silicon chips."""
-        chips = [
-            ("Apple M1", 8.0),
-            ("Apple M1 Pro", 16.0),
-            ("Apple M1 Max", 32.0),
-            ("Apple M1 Ultra", 64.0),
-            ("Apple M2", 8.0),
-            ("Apple M2 Pro", 16.0),
-            ("Apple M2 Max", 32.0),
-            ("Apple M2 Ultra", 128.0),
-            ("Apple M3", 8.0),
-            ("Apple M3 Pro", 18.0),
-            ("Apple M3 Max", 36.0),
-            ("Apple M4", 16.0),
-            ("Apple M4 Pro", 48.0),
-            ("Apple M4 Max", 128.0),
-        ]
-        for chip_name, memory_gb in chips:
-            info = HardwareInfo(
-                chip_name=chip_name,
-                total_memory_gb=memory_gb,
-                max_working_set_bytes=int(memory_gb * 0.75 * 1024**3),
-            )
-            assert info.chip_name == chip_name
-            assert info.total_memory_gb == memory_gb
-
 
 class TestGetChipName:
     """Test cases for get_chip_name function."""

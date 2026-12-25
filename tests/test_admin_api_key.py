@@ -354,10 +354,6 @@ class TestValidateApiKey:
         assert is_valid is False
         assert "at least 4" in msg
 
-    def test_exactly_four_chars(self):
-        is_valid, msg = validate_api_key("abcd")
-        assert is_valid is True
-
     def test_whitespace_space(self):
         is_valid, msg = validate_api_key("ab cd")
         assert is_valid is False

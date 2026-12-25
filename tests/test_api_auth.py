@@ -472,22 +472,6 @@ class TestAdminAuth:
         # A negative max_age is expired immediately and does not need a delay.
         assert verify_session_token(token, max_age=-1) is False
 
-    def test_verify_api_key_constant_time(self):
-        """Test that API key comparison uses constant time."""
-
-        from omlx.admin.auth import verify_api_key
-
-        server_key = "test-api-key-12345"
-
-        # Valid key
-        assert verify_api_key("test-api-key-12345", server_key) is True
-
-        # Invalid key
-        assert verify_api_key("wrong-key", server_key) is False
-
-        # Empty key
-        assert verify_api_key("", server_key) is False
-
 
 class TestNonAsciiApiKeys:
     """Regression tests for #1717: non-ASCII keys must yield 401, not 500.

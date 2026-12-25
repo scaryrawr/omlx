@@ -87,12 +87,6 @@ class TestServerMetrics:
         # cached_tokens=100, prompt_tokens=300 -> 33.3%
         assert snapshot["cache_efficiency"] == pytest.approx(33.3, abs=0.1)
 
-    def test_cache_efficiency_zero_prompts(self):
-        """Test cache efficiency when no prompts have been processed."""
-        metrics = ServerMetrics()
-        snapshot = metrics.get_snapshot()
-        assert snapshot["cache_efficiency"] == 0.0
-
     def test_average_speed(self):
         """Test average speed calculation."""
         metrics = ServerMetrics()

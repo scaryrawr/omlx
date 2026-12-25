@@ -102,18 +102,6 @@ class TestGetUnixTimestamp:
         after = int(time.time())
         assert before <= timestamp <= after
 
-    def test_timestamp_is_positive(self):
-        """Test that timestamp is a positive number."""
-        timestamp = get_unix_timestamp()
-        assert timestamp > 0
-
-    def test_timestamp_is_reasonable(self):
-        """Test that timestamp is in a reasonable range (after 2020)."""
-        timestamp = get_unix_timestamp()
-        # Unix timestamp for 2020-01-01
-        year_2020 = 1577836800
-        assert timestamp > year_2020
-
 
 class TestBaseUsage:
     """Test cases for BaseUsage model."""

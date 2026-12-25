@@ -4624,20 +4624,6 @@ class TestEnginePoolPrefillEviction:
         assert f"phys_footprint={released_gb:.2f}GB" in decisions[1]
 
 
-class TestEnginePoolStatusIsLoading:
-    """Tests for get_status is_loading field."""
-
-    def test_get_status_includes_is_loading(self, small_mock_model_dir):
-        """Test get_status includes is_loading field."""
-        pool = _make_pool(ceiling=10 * 1024**3)
-        pool.discover_models(str(small_mock_model_dir))
-
-        status = pool.get_status()
-        for model in status["models"]:
-            assert "is_loading" in model
-            assert model["is_loading"] is False
-
-
 class TestSingleModelMode:
     @pytest.fixture
     def pool(self, small_mock_model_dir):

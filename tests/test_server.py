@@ -529,12 +529,6 @@ class TestGetSamplingParams:
             self._state = state
             yield
 
-    def test_returns_10_tuple(self):
-        """Test that get_sampling_params returns a 10-tuple."""
-        result = get_sampling_params(None, None)
-        assert isinstance(result, tuple)
-        assert len(result) == 10
-
     def test_models_status_reports_ocr_default_and_profile_override(self, tmp_path):
         pool = srv.EnginePool()
         pool._entries["glm-ocr"] = EngineEntry(

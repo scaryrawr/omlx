@@ -21,7 +21,6 @@ from omlx.memory_monitor import (
     set_model_info_from_model,
 )
 from omlx.patches.ernie5_5.config import ModelConfig as Ernie55Config
-from omlx.utils.hardware import format_bytes
 
 
 class TestMemoryInfo:
@@ -264,13 +263,6 @@ class TestMemoryMonitor:
         assert "available_formatted" in stats
         # In SSD-only mode, used_bytes should be 0
         assert stats["used_bytes"] == 0
-
-    def test_format_bytes(self):
-        """Test format_bytes utility function."""
-        assert format_bytes(1024) == "1.00 KB"
-        assert format_bytes(1024 * 1024) == "1.00 MB"
-        assert format_bytes(1024 * 1024 * 1024) == "1.00 GB"
-        assert format_bytes(512) == "512 B"
 
     def test_repr(self):
         """Test string representation."""

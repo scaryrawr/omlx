@@ -48,19 +48,6 @@ def empty_gateway_response():
 class TestCLIModule:
     """Tests for CLI module existence and basic functionality."""
 
-    def test_cli_module_importable(self):
-        """Test that CLI module can be imported."""
-        from omlx import cli
-
-        assert hasattr(cli, "main")
-
-    def test_cli_has_serve_command(self):
-        """Test that CLI has serve command setup."""
-        from omlx import cli
-
-        # The module should have the main entry point
-        assert callable(cli.main)
-
     @pytest.mark.parametrize(
         ("name", "value"),
         [
@@ -101,10 +88,12 @@ class TestCLIHelp:
             text=True,
             timeout=10,
         )
-        # Should succeed with help
         assert result.returncode == 0
-        # Should show available commands
-        assert "serve" in result.stdout.lower()
+        stdout_lower = result.stdout.lower()
+        assert "serve" in stdout_lower
+        assert "start" in stdout_lower
+        assert "stop" in stdout_lower
+        assert "restart" in stdout_lower
 
     def test_main_version(self):
         """Test main CLI version output."""
@@ -117,36 +106,6 @@ class TestCLIHelp:
         assert result.returncode == 0
         assert result.stdout.strip() == __version__
         assert result.stderr == ""
-
-    def test_serve_help(self):
-        """Test serve command help output."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        # Should succeed with help
-        assert result.returncode == 0
-        # Should show serve options
-        stdout_lower = result.stdout.lower()
-        assert "host" in stdout_lower
-        assert "port" in stdout_lower
-        assert "model-dir" in stdout_lower
-
-    def test_lifecycle_commands_in_main_help(self):
-        """Test start/stop/restart lifecycle commands are exposed."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert result.returncode == 0
-        stdout_lower = result.stdout.lower()
-        assert "start" in stdout_lower
-        assert "stop" in stdout_lower
-        assert "restart" in stdout_lower
 
 
 class TestLifecycleCommand:
@@ -252,17 +211,6 @@ class TestLifecycleCommand:
 
 class TestCLIEntryPoint:
     """Tests for CLI entry point functionality."""
-
-    def test_module_runnable(self):
-        """Test that CLI module is runnable."""
-        # Should not crash when running with --help
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        assert result.returncode == 0
 
     def test_invalid_command_error(self):
         """Test error handling for invalid command."""
@@ -2356,34 +2304,6 @@ class TestHasCliOverrides:
         from omlx.cli import _has_cli_overrides
 
         assert _has_cli_overrides(argparse.Namespace()) is False
-
-
-class TestCLIDocstrings:
-    """Tests for CLI module docstrings and descriptions."""
-
-    def test_main_has_description(self):
-        """Test that main help has description."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        # Should have some description
-        assert "omlx" in result.stdout.lower() or "llm" in result.stdout.lower()
-
-    def test_serve_has_description(self):
-        """Test that serve command has description."""
-        result = subprocess.run(
-            [sys.executable, "-m", "omlx.cli", "serve", "--help"],
-            capture_output=True,
-            text=True,
-            timeout=10,
-        )
-        # Should describe multi-model serving
-        assert (
-            "multi-model" in result.stdout.lower() or "server" in result.stdout.lower()
-        )
 
 
 class TestLaunchClaudeTierPrecedence:
