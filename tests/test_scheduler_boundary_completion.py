@@ -290,12 +290,22 @@ def _tiny_rotating_model():
     )
 
 
-def _run_through_scheduler(scheduler, tokens, marker, request_id, system_end=0):
+def _run_through_scheduler(
+    scheduler,
+    tokens,
+    marker,
+    request_id,
+    system_end=0,
+    *,
+    preserve_reasoning=False,
+    max_tokens=1,
+):
     """Serve one request end to end: prefix lookup, prefill, decode, store."""
     request = Request(
         request_id=request_id,
         prompt=list(tokens),
-        sampling_params=SamplingParams(max_tokens=1, temperature=0),
+        preserve_reasoning=preserve_reasoning,
+        sampling_params=SamplingParams(max_tokens=max_tokens, temperature=0),
     )
     scheduler.add_request(request)
     request.generation_prompt_start = marker
@@ -578,6 +588,49 @@ def _chunked_scheduler_rig(mock_tokenizer, tmp_path, kind, split=False):
     # decoding rows finish before the chunked prefill reaches its probe point.
     scheduler._decode_fairness = False
     return model, scheduler, prefix
+
+
+@pytest.mark.parametrize("split", [False, True])
+def test_preserved_reply_and_edited_branch_restore_exact_state(
+    mock_tokenizer, tmp_path, split
+):
+    model, scheduler, prefix = _chunked_scheduler_rig(
+        mock_tokenizer, tmp_path, "gdn", split
+    )
+    try:
+        prompt = list(range(3, 13))
+        request = _run_through_scheduler(
+            scheduler, prompt, 0, "tool-call", preserve_reasoning=True
+        )
+        follow = prompt + request.output_token_ids + [17, 18]
+        _assert_restored_matches_cold(model, scheduler, prefix, follow, 11)
+        _assert_restored_matches_cold(model, scheduler, prefix, prompt, 9)
+    finally:
+        scheduler.shutdown()
+
+
+def test_cached_stop_token_only_extends_replayed_history(mock_tokenizer, tmp_path):
+    model, scheduler, prefix = _chunked_scheduler_rig(mock_tokenizer, tmp_path, "gdn")
+    prompt = list(range(3, 12))
+    try:
+        with mx.stream(scheduler._stream):
+            cache = model.make_cache()
+            logits = model(mx.array([prompt]), cache=cache)
+            first = mx.argmax(logits[:, -1], axis=-1).item()
+            logits = model(mx.array([[first]]), cache=cache)
+            stop = mx.argmax(logits[:, -1], axis=-1).item()
+        assert first != stop
+        scheduler._get_stop_tokens = lambda: {stop}
+        request = _run_through_scheduler(
+            scheduler, prompt, 0, "stop", preserve_reasoning=True, max_tokens=8
+        )
+        assert request.get_finish_reason() == "stop"
+        assert request.output_token_ids == [first]
+        _assert_restored_matches_cold(
+            model, scheduler, prefix, prompt + [first, stop, 17], 11
+        )
+    finally:
+        scheduler.shutdown()
 
 
 @pytest.mark.asyncio

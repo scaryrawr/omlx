@@ -3446,6 +3446,7 @@ class Scheduler:
         hot_cache_write_back: bool = True,
         system_store: tuple[list[int], list[Any], Any, Any] | None = None,
         cache_token_start: int | None = None,
+        prompt_tail: tuple[list[int], list[dict]] | None = None,
     ) -> None:
         """Run store_cache + paged_cache cleanup off the inference thread.
 
@@ -3481,6 +3482,7 @@ class Scheduler:
         threading.RLock so concurrent access from main and worker is safe.
         """
         self._store_cache_thread_id = threading.get_ident()
+        assert self.block_aware_cache is not None
         block_table = None
         try:
             # Hold _mx_buffer_access_lock across the worker's mx-buffer
@@ -3495,19 +3497,29 @@ class Scheduler:
                 store_tail_terminal = getattr(
                     intermediate_snapshots, "tail_terminal_token_count", None
                 ) == len(token_sequence_to_store)
-                block_table = self.block_aware_cache.store_cache(
-                    request_id,
-                    token_sequence_to_store,
-                    cache_to_store,
-                    model_cache_config=model_cache_config,
-                    boundary_snapshots=intermediate_snapshots,
-                    extra_keys=extra_keys,
-                    extra_key_token_start=extra_key_token_start,
-                    extra_key_ranges=extra_key_ranges,
-                    hot_cache_write_back=hot_cache_write_back,
-                    cache_token_start=cache_token_start,
-                    _store_tail_terminal=store_tail_terminal,
-                )
+                # Store the prompt first so a branch that edits the assistant
+                # reply can still use it. Both tails share the same full blocks.
+                stores = [(token_sequence_to_store, cache_to_store)]
+                if prompt_tail is not None:
+                    stores.insert(0, prompt_tail)
+                for tokens, cache in stores:
+                    block_table = self.block_aware_cache.store_cache(
+                        request_id,
+                        tokens,
+                        cache,
+                        model_cache_config=model_cache_config,
+                        boundary_snapshots=intermediate_snapshots,
+                        extra_keys=extra_keys,
+                        extra_key_token_start=extra_key_token_start,
+                        extra_key_ranges=extra_key_ranges,
+                        hot_cache_write_back=hot_cache_write_back,
+                        cache_token_start=cache_token_start,
+                        _store_tail_terminal=store_tail_terminal,
+                    )
+                    if prompt_tail is not None and (
+                        block_table is None or block_table.num_tokens != len(tokens)
+                    ):
+                        break
                 if system_store is not None:
                     # Before the release below, so the shared blocks stay pinned.
                     self._store_system_prefix(
@@ -10789,12 +10801,9 @@ class Scheduler:
             return None
 
     def _capture_finished_boundary_snapshot(
-        self, request: Request, cache: list[Any]
+        self, request: Request, cache: list[Any], stop_token: int | None = None
     ) -> None:
-        """Preserve a verified terminal boundary after the generator drops its UID.
-
-        Only an aligned end qualifies; a prefill tail below it does not block it.
-        """
+        """Preserve a verified terminal boundary after the generator drops its UID."""
         if getattr(request, "skip_cache_store", False):
             return
         token_count = (
@@ -10806,23 +10815,67 @@ class Scheduler:
         if (
             block_size <= 0
             or token_count <= 0
-            or token_count % block_size
             or not self._detect_boundary_snapshot_need()
         ):
             return
-        existing = self._boundary_cache_snapshots.get(request.request_id)
-        if existing and max(existing) >= token_count:
+        replay = (
+            request.preserve_reasoning
+            and bool(request.output_token_ids)
+            and (
+                not request.generation_prompt_start
+                or request.generation_prompt_persists
+            )
+        )
+        if token_count % block_size and not replay:
             return
 
         # Composite caches use their leading token-position leaf; later
         # members may count pooled windows instead. Unknown positions cannot
         # establish that recurrent state matches the emitted token sequence.
-        offsets = [
+        offsets = {
             offset
             for layer in cache
             if (offset := _first_leaf_cache_offset(layer)) is not None
-        ]
-        if not offsets or any(offset != token_count for offset in offsets):
+        }
+        if len(offsets) != 1:
+            return
+        offset = offsets.pop()
+        # mlx-lm may have forwarded the stop token. It belongs in the cache
+        # key only, never in the assistant output or its usage count.
+        if replay and stop_token is not None and offset == token_count + 1:
+            request.cache_stop_token_id = stop_token
+            token_count += 1
+        if offset != token_count:
+            return
+        existing = self._boundary_cache_snapshots.get(request.request_id)
+        if existing and max(existing) >= token_count:
+            return
+        tail = token_count % block_size
+        if tail:
+            # A speculative step may have skipped the last full block. Its
+            # recurrent state cannot be recovered from the later completion.
+            grid = token_count - tail
+            if grid > request.cached_tokens and (not existing or grid not in existing):
+                return
+            if self._gdn_split_active():
+                assert self._boundary_snapshot_store is not None
+                with mx.stream(self._stream):
+                    saved = self._boundary_snapshot_store.save(
+                        request.request_id,
+                        token_count,
+                        cache,
+                        self._extract_snapshot_cache_states,
+                        block_size=block_size,
+                    )
+                if not saved:
+                    return
+            snapshots = self._boundary_cache_snapshots.setdefault(
+                request.request_id, {}
+            )
+            snapshots[token_count] = (
+                self._PREFILL_SNAPSHOT_MARKER,
+                request._extracted_cache,
+            )
             return
         self._on_prefill_boundary_snapshot(
             request.request_id,
@@ -15332,6 +15385,7 @@ class Scheduler:
             # Check finish reason first - don't include EOS token in output
             # (following mlx-lm's batch_generate behavior)
             is_stop = response.finish_reason == "stop"
+            generator_stop = response.token if is_stop else None
             is_length = response.finish_reason == "length"
             is_finished = response.finish_reason is not None
 
@@ -15647,8 +15701,12 @@ class Scheduler:
                                     raw_cache, "token_start", None
                                 )
                                 request._model_cache_config = model_cache_config
+                                if generator_stop is not None:
+                                    history = getattr(response, "all_tokens", None)
+                                    if not history or history[-1] != generator_stop:
+                                        generator_stop = None
                                 self._capture_finished_boundary_snapshot(
-                                    request, raw_cache
+                                    request, raw_cache, generator_stop
                                 )
                                 logger.debug(
                                     f"Extracted {len(extracted_cache)} layer states "
@@ -15770,10 +15828,7 @@ class Scheduler:
                     getattr(request, "skip_cache_store", False)
                     or self._model_has_unreconstructible_cache()
                 )
-                if skip_store or (
-                    hasattr(request, "_extracted_cache")
-                    and request._extracted_cache is not None
-                ):
+                if skip_store or request._extracted_cache is not None:
                     prompt_boundary_store = None
                 else:
                     uid_for_store = self.request_id_to_uid.get(request_id, -1)
@@ -15784,10 +15839,7 @@ class Scheduler:
                     )
 
                 if not skip_store and (
-                    (
-                        hasattr(request, "_extracted_cache")
-                        and request._extracted_cache is not None
-                    )
+                    request._extracted_cache is not None
                     or prompt_boundary_store is not None
                 ):
                     try:
@@ -15796,6 +15848,8 @@ class Scheduler:
                         full_token_sequence = list(request.prompt_token_ids) + list(
                             request.output_token_ids[folded:]
                         )
+                        if request.cache_stop_token_id is not None:
+                            full_token_sequence.append(request.cache_stop_token_id)
 
                         cache_token_start = None
                         if prompt_boundary_store is not None:
@@ -15818,6 +15872,7 @@ class Scheduler:
                                     ]
                                 )
                             token_sequence_to_store = cacheable_sequence
+                            assert request._extracted_cache is not None
                             cache_to_store = request._extracted_cache
                             cache_token_start = getattr(
                                 request, "_extracted_cache_start", None
@@ -15839,6 +15894,7 @@ class Scheduler:
                         # -> SIGABRT. See the dispatch-phase comment below.
                         with mx.stream(self._stream):
                             with self._phase_timer("store_cache_main_boundary"):
+                                tail_tc = None
                                 if prompt_boundary_store is None:
                                     boundary_override = (
                                         self._get_boundary_store_override(
@@ -15867,7 +15923,7 @@ class Scheduler:
                                         cache_to_store = (
                                             self._merge_boundary_with_full_cache(
                                                 boundary_cache,
-                                                request._extracted_cache,
+                                                cache_to_store,
                                             )
                                         )
                                         if boundary_model_config is not None:
@@ -15889,6 +15945,23 @@ class Scheduler:
                                             f"({terminal_kind}, "
                                             f"{len(intermediate_snapshots) if intermediate_snapshots else 0} "
                                             f"intermediate snapshots)"
+                                        )
+                                prompt_tail = None
+                                block_size = self.config.paged_cache_block_size
+                                grid = tail_tc - tail_tc % block_size if tail_tc else 0
+                                if (
+                                    tail_tc
+                                    and grid < len(request.prompt_token_ids) < tail_tc
+                                ):
+                                    previous = self._get_boundary_store_override(
+                                        request_id, request.prompt_token_ids
+                                    )
+                                    if previous and len(previous[0]) > grid:
+                                        prompt_tail = (
+                                            previous[0],
+                                            self._merge_boundary_with_full_cache(
+                                                previous[1], cache_to_store
+                                            ),
                                         )
                                 system_store = self._prepare_system_prefix_store(
                                     request, cache_to_store
@@ -15913,6 +15986,12 @@ class Scheduler:
                                         cache_to_store
                                     )
                                 )
+                                if prompt_tail is not None:
+                                    pre_eval_arrays.extend(
+                                        self._collect_arrays_from_extracted_cache(
+                                            prompt_tail[1]
+                                        )
+                                    )
                                 if intermediate_snapshots is not None:
                                     for snapshot_cache in intermediate_snapshots.iter_in_memory_extracted():
                                         pre_eval_arrays.extend(
@@ -15990,6 +16069,7 @@ class Scheduler:
                                     hot_cache_write_back,
                                     system_store,
                                     cache_token_start,
+                                    prompt_tail,
                                 )
                             except BaseException:
                                 if gate is not None:
@@ -16023,6 +16103,7 @@ class Scheduler:
                                 hot_cache_write_back,
                                 system_store,
                                 cache_token_start,
+                                prompt_tail,
                             )
                         logger.debug(
                             f"Submitted async store_cache for {request_id} "

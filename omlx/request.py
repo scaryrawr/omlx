@@ -218,6 +218,7 @@ class Request:
 
     # Prefix cache fields
     prompt_cache: list[Any] | None = None  # Cached KV state from prefix cache
+    _extracted_cache: list[dict] | None = field(default=None, init=False, repr=False)
     cached_tokens: int = 0  # Prefix tokens in KV, including resumed prefill
     prefill_resumed_tokens: int = 0  # Locally computed tokens retained after a pause
     remaining_tokens: list[int] | None = None  # Tokens still needing processing
@@ -333,6 +334,7 @@ class Request:
     generation_prompt_text: str | None = None
     generation_prompt_start: int = 0  # Token index where the generation prompt starts
     generation_prompt_persists: bool = False  # History keeps the generation prompt
+    cache_stop_token_id: int | None = None
 
     # Rendered leading system block; a shared tail snapshot ends where it does.
     system_prefix_ids: list[int] | None = None
