@@ -576,6 +576,20 @@ class TestConvertResponsesInput:
         assert messages[1]["role"] == "tool"
         assert messages[1]["content"] == "sunny"
 
+    def test_reasoning_text_before_tool_call(self):
+        items = [
+            InputItem(
+                type="reasoning",
+                content=[{"type": "reasoning_text", "text": "inspect file"}],
+                summary=[],
+            ),
+            InputItem(type="function_call", call_id="c", name="read", arguments="{}"),
+        ]
+        messages = convert_responses_input_to_messages(items)
+        assert messages[0]["reasoning_content"] == "inspect file"
+        stored = normalize_response_output_to_messages([i.model_dump() for i in items])
+        assert stored[0]["reasoning_content"] == "inspect file"
+
     def test_reasoning_with_multi_part_summary_joined(self):
         items = [
             InputItem(

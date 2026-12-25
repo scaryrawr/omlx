@@ -668,6 +668,21 @@ class TestExtractTextContentNativeReasoningContent:
         assert result[0]["content"] == "A"
         assert result[0]["reasoning_content"] == "R"
 
+    @pytest.mark.parametrize(
+        "extract", [extract_text_content, extract_multimodal_content]
+    )
+    def test_native_mode_with_structured_thinking(self, extract):
+        message = Message(
+            role="assistant",
+            content=[
+                {"type": "thinking", "thinking": "plan"},
+                {"type": "text", "text": "answer"},
+            ],
+        )
+        assert extract([message], native_reasoning_content=True) == [
+            {"role": "assistant", "reasoning_content": "plan", "content": "answer"}
+        ]
+
     def test_native_mode_with_tool_calls(self):
         """Assistant with tool_calls + reasoning_content: field survives alongside tool_calls."""
         messages = [

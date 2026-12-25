@@ -123,6 +123,25 @@ def _flush_pending_tool_images(
         pending_images.clear()
 
 
+def _reasoning_text(item: dict) -> str:
+    for key in ("content", "summary"):
+        parts = item.get(key)
+        if not isinstance(parts, list):
+            continue
+        texts = []
+        for part in parts:
+            if not isinstance(part, dict):
+                continue
+            if key == "content" and part.get("type") != "reasoning_text":
+                continue
+            text = part.get("text")
+            if isinstance(text, str) and text:
+                texts.append(text)
+        if texts:
+            return "\n".join(texts)
+    return ""
+
+
 def _flush_pending_tool_calls(
     messages: list[dict[str, Any]],
     pending: list[dict[str, Any]],
@@ -384,21 +403,7 @@ def convert_responses_input_to_messages(
                 messages.append(msg_dict)
 
         elif item_type == "reasoning":
-            # Collect reasoning summary text to attach to the next
-            # assistant message as reasoning_content.
-            summary = getattr(item, "summary", None) or (
-                (item.model_extra or {}).get("summary")
-                if hasattr(item, "model_extra")
-                else None
-            )
-            if summary:
-                parts = []
-                for s in summary:
-                    if isinstance(s, dict):
-                        parts.append(s.get("text", ""))
-                    else:
-                        parts.append(getattr(s, "text", ""))
-                pending_reasoning = "\n".join(p for p in parts if p)
+            pending_reasoning = _reasoning_text(item.model_dump()) or pending_reasoning
 
         elif item.type == "function_call":
             # Assistant's tool call — accumulate for grouping
@@ -1110,9 +1115,7 @@ def normalize_response_output_to_messages(
     for item in output_items:
         item_type = item.get("type")
         if item_type == "reasoning":
-            summary = item.get("summary", [])
-            parts = [s.get("text", "") for s in summary if isinstance(s, dict)]
-            pending_reasoning = "\n".join(p for p in parts if p)
+            pending_reasoning = _reasoning_text(item) or pending_reasoning
         elif item_type == "message":
             pending_reasoning = _flush_pending_tool_calls(
                 messages,

@@ -10,6 +10,7 @@ import re
 import weakref
 from typing import Any
 
+from .media_inputs import _part_to_dict
 from .openai_models import Message
 from .responses_utils import _flush_pending_tool_images
 from .thinking import extract_thinking
@@ -1143,6 +1144,14 @@ def _apply_reasoning_reconstruction(
             return content, None
         text = content if isinstance(content, str) else ""
         if isinstance(content, list):
+            thinking = []
+            for item in content:
+                part = _part_to_dict(item)
+                value = part.get("thinking")
+                if part.get("type") == "thinking" and isinstance(value, str) and value:
+                    thinking.append(value)
+            if thinking:
+                return content, "\n".join(thinking)
             text = _extract_text_from_content_list(content)
         inline_reasoning, inline_content = extract_thinking(text)
         if inline_reasoning:

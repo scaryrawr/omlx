@@ -92,6 +92,7 @@ class ContentPart(BaseModel):
 
     Supports:
     - text: Plain text content
+    - thinking: Reasoning from a previous assistant turn
     - image_url: Image input for vision models
     - image: Hugging Face style image input (``{"type": "image", "image": url}``)
     - input_audio: Audio input for multimodal audio models
@@ -100,8 +101,9 @@ class ContentPart(BaseModel):
     - file: Document or text input for attachment preprocessing
     """
 
-    type: str  # "text", "image", "image_url", "video_url", "input_audio", "input_video", or "file"
+    type: str
     text: str | None = None
+    thinking: str | None = None
     image_url: ImageURL | None = None
     image: str | None = None
     video_url: ImageURL | None = None
