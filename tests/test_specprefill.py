@@ -2,6 +2,7 @@
 """Tests for SpecPrefill (attention-based sparse prefill)."""
 
 import logging
+from types import SimpleNamespace
 
 import pytest
 
@@ -298,6 +299,22 @@ class TestAvgPool1d:
         # Center value should be smoothed
         assert result[2].item() < 1.0
         assert result[2].item() > 0.0
+
+
+def test_grouped_importance_combines_layers_before_averaging_lookahead():
+    from omlx.patches.specprefill import _compute_importance
+
+    queries = mx.array([1000.0, -1000.0, 1000.0, 0.0]).reshape(1, 4, 1, 1)
+    captures = [queries, mx.zeros_like(queries)]
+    caches = [
+        SimpleNamespace(keys=mx.array(keys, dtype=mx.float32).reshape(1, 2, 5, 1))
+        for keys in (
+            [[1, -1, 0, 0, 0], [0, 0, 1, 0, -1]],
+            [[1, -1, 0, 0, 0], [0, 0, 0, 1, -1]],
+        )
+    ]
+    scores = _compute_importance([captures, captures], caches, 5, 4, 2, pool_kernel=1)
+    assert mx.array_equal(scores, mx.array([0.6, 0.6, 0.6, 0.6, 0.2]))
 
 
 class TestKeepRatePresets:

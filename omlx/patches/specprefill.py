@@ -551,7 +551,7 @@ def _compute_importance(
       4. mean across lookahead tokens
     """
     heads_per_group = n_attn_heads // n_kv_heads
-    all_scores = []
+    layer_maxima = []
 
     for layer_i, captures in enumerate(query_buffer):
         if not captures:
@@ -564,21 +564,20 @@ def _compute_importance(
         head_dim = prompt_keys.shape[-1]
         q_stack = mx.concatenate(captures, axis=2)
         if heads_per_group > 1:
-            expanded_keys = mx.repeat(prompt_keys, heads_per_group, axis=1)
-        else:
-            expanded_keys = prompt_keys
-        scale = head_dim**-0.5
-        scores = (q_stack @ expanded_keys.transpose(0, 1, 3, 2)) * scale
+            # Broadcast each KV head across its query heads without copying the prompt.
+            q_stack = mx.unflatten(q_stack, 1, (-1, heads_per_group))
+            prompt_keys = prompt_keys[:, :, None]
+        scores = (q_stack @ prompt_keys.swapaxes(-1, -2)) * (head_dim**-0.5)
+        scores = scores.reshape(-1, scores.shape[-2], n_prompt)
         weights = mx.softmax(scores.astype(mx.float32), axis=-1)
-        all_scores.append(weights.squeeze(0))
+        if pool_kernel and pool_kernel > 1:
+            weights = _avg_pool1d(weights, pool_kernel)
+        layer_maxima.append(mx.max(weights, axis=0))
 
-    if not all_scores:
+    if not layer_maxima:
         raise RuntimeError("No attention scores captured — check model/patching")
 
-    combined = mx.concatenate(all_scores, axis=0)
-    if pool_kernel and pool_kernel > 1:
-        combined = _avg_pool1d(combined, pool_kernel)
-    max_scores = mx.max(combined, axis=0)
+    max_scores = mx.max(mx.stack(layer_maxima), axis=0)
     importance = mx.mean(max_scores, axis=0)
     return importance
 
