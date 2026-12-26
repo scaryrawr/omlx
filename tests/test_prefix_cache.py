@@ -1667,6 +1667,8 @@ class TestArraysCacheLastBlockOnly:
         assert keys.shape == (1, 3, 64)
         assert values.shape == (1, 32, 128, 128)
         assert bool((keys == snapshot_conv_state).all().item())
+        assert np.shares_memory(keys, snapshot_conv_state)
+        assert np.shares_memory(values, snapshot_ssm_state)
 
     def test_extract_block_arrays_cache_non_last_block_stores_placeholder(
         self, prefix_cache, mx
@@ -3289,6 +3291,10 @@ class TestPrefixCacheCacheList:
         # Sub-cache 1: sliced, values remain zero-dim
         assert result[0][1][1][0].shape == (1, 1, 32, 128)
         assert result[0][1][1][1].shape == (1, 1, 32, 0)
+        mx.eval(result[0][1])
+        assert np.shares_memory(result[0][1][0][0], sub_keys1)
+        assert np.shares_memory(result[0][1][0][1], sub_values1)
+        assert np.shares_memory(result[0][1][1][0], sub_keys2)
 
     def test_restore_cache_list_preserves_empty_indexer_dtype(self, tmp_path, mx):
         cache, _, ssd = TestBlockAwarePrefixCache._make_ssd_prefix_cache(

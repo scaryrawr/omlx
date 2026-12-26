@@ -2867,16 +2867,9 @@ class BlockAwarePrefixCache(CacheManager):
                                 and len(elem.shape) == 4
                                 and elem.shape[2] == seq_len
                             ):
-                                if start_idx >= actual_end:
-                                    sliced_elements.append(
-                                        self._clone_tensor(elem[:, :, 0:0, :])
-                                    )
-                                else:
-                                    sliced_elements.append(
-                                        self._clone_tensor(
-                                            elem[:, :, start_idx:actual_end, :]
-                                        )
-                                    )
+                                sliced_elements.append(
+                                    elem[:, :, start_idx:actual_end, :]
+                                )
                             else:
                                 # Non-sequence element (e.g. BatchKVCache
                                 # offset/left_padding metadata). Pass
@@ -3101,12 +3094,7 @@ class BlockAwarePrefixCache(CacheManager):
                             ssm_state = (
                                 state[1] if state[1] is not None else mx.array([])
                             )
-                            block_slices.append(
-                                (
-                                    self._clone_tensor(conv_state),
-                                    self._clone_tensor(ssm_state),
-                                )
-                            )
+                            block_slices.append((conv_state, ssm_state))
                         else:
                             logger.debug(
                                 f"Layer {layer_idx}: {cache_type_name} unexpected state format"
