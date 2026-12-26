@@ -195,7 +195,9 @@ class OqhWriter:
         done = functools.partial(
             self._emit, path, code, experts, shared_isign, total, first
         )
-        self.engine.jobs.append(quantize.Job(code, w, ineg, oneg, factors[key], done))
+        self.engine.jobs.append(
+            quantize.Job(code, w, ineg, oneg, factors[key], done, experts=experts)
+        )
 
     def _dense(self, gram, items) -> None:
         factors = {}

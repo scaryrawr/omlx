@@ -2468,6 +2468,32 @@ def test_trellis_search_keeps_its_states(code):
     assert hashlib.sha256(found).hexdigest()[:16] == _SEARCH_DIGESTS[code]
 
 
+@pytest.mark.parametrize("code", ["t1", "t1p5"])
+def test_narrow_expert_rounding_preserves_each_matrix_norm(code):
+    rng = np.random.default_rng(7)
+    e, n, k = 3, 128, 512
+    w = rng.standard_normal((e, n, k)).astype(np.float32)
+    w[1] *= 0.01
+    w[2] = 0
+    ineg = quantize.negative_signs("in", k)
+    oneg = quantize.negative_signs("out", e * n).reshape(e, n)
+    factors = quantize.factor(mx.broadcast_to(mx.eye(k), (e, k, k)), ineg)
+    out = {}
+    engine = quantize.Engine()
+    engine.jobs.append(
+        quantize.Job(code, mx.array(w), ineg, oneg, factors, out.update, experts=True)
+    )
+    while engine.jobs:
+        engine.step()
+    for i in range(e):
+        decoded = _trellis_dense(
+            out["tq_words"][i], out["tq_rscale"][i], out["tq_isign"], out["tq_osign"][i]
+        )
+        np.testing.assert_allclose(
+            np.linalg.norm(decoded), np.linalg.norm(w[i]), rtol=1e-5
+        )
+
+
 @pytest.mark.parametrize("code", ["t2", "t3p5", "t6"])
 def test_trellis_rounding_serves_the_weight_and_keeps_zero_rows(code):
     rng = np.random.default_rng(1)
@@ -2481,7 +2507,9 @@ def test_trellis_rounding_serves_the_weight_and_keeps_zero_rows(code):
     factors = quantize.factor(mx.array(x.T @ x)[None], ineg)
     oneg = quantize.negative_signs("out", n)[None]
     engine.jobs.append(
-        quantize.Job(code, mx.array(w)[None], ineg, oneg, factors, out.update)
+        quantize.Job(
+            code, mx.array(w)[None], ineg, oneg, factors, out.update, experts=False
+        )
     )
     while engine.jobs:
         engine.step()
@@ -2508,7 +2536,9 @@ def test_trellis_rounding_gives_dead_inputs_near_zero_weights(code):
     factors = quantize.factor(mx.array(x.T @ x)[None], ineg)
     oneg = quantize.negative_signs("out", n)[None]
     engine.jobs.append(
-        quantize.Job(code, mx.array(w)[None], ineg, oneg, factors, out.update)
+        quantize.Job(
+            code, mx.array(w)[None], ineg, oneg, factors, out.update, experts=False
+        )
     )
     while engine.jobs:
         engine.step()

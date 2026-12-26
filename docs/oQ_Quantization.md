@@ -46,6 +46,7 @@ Size in GB is about parameters × bits per weight ÷ 8. A 9B model at oQ4 is abo
 Use these levels when routed experts dominate the checkpoint. Check quality against the source on your own workload before relying on the output. The level describes the expert codes. Scales, protected layers, vision weights and offloaded tables can raise the overall bits per weight considerably.
 
 - **oQ1h and oQ1.5h** use the oMLX v2 trellis loader. A 16 × 16 tile at 1 or 1.5 bits takes 8 or 12 packed 32-bit words respectively. Gate/up and down share a code within each routed expert layer. The planner can spend spare bytes from other groups on sensitive expert layers, so the average code width can exceed the selected level. Older oMLX versions cannot decode these widths.
+- For routed experts encoded below 2 bits, the converter adjusts the stored row scales to restore each matrix's original Frobenius norm. This adds no checkpoint bytes or inference steps.
 - **oQ1e** uses binary MLX affine weights. **oQ1.5e** raises routed down projections to 2 bits. At group size 64, two 16-bit metadata values per group add 0.5 bits per weight. Loading requires one-bit MLX support, including `gather_qmm` for experts. Some mlx-vlm releases only load one-bit dense layers; this fork handles stacked experts too.
 
 ## How it works
