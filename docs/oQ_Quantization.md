@@ -206,3 +206,4 @@ oQ and oQe against uniform 4-bit, before the refit ([#2057](https://github.com/j
 - The output check follows the Flip-Refinement step of [MACaQ](https://arxiv.org/abs/2611.10649) (Huawei Computing Systems Lab).
 - oQh builds on QTIP's trellis quantization for LLMs.
 - oQh code types follow the [FITQ](https://github.com/Morrowmake/fitq) spec by Morrowmake (CC BY 4.0). Its tile search rules and rounding are adapted from the FITQ converter (Apache-2.0) and rewritten for Metal.
+- [JANG](https://github.com/jjang-ai/jangq) and [Osaurus AI's DeepSeek-V4.1-Flash JANGHT1.4 checkpoint](https://huggingface.co/OsaurusAI/DeepSeek-V4.1-Flash-1214-JANGHT1.4) inspired the experiments with 1-bit and 1.5-bit routed experts. This fork implements those levels using oQh v2 trellis codes and MLX affine weights for oQe.
