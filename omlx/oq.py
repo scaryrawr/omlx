@@ -94,8 +94,6 @@ from omlx.patches.bailing_moe_v3_vl import apply_ling_vl_patch, with_nextn_defau
 
 logger = logging.getLogger(__name__)
 
-OQ_LEVELS = {2, 2.5, 2.7, 3, 3.5, 4, 5, 6, 8}
-
 OQ_DTYPES: tuple[str, ...] = ("bfloat16", "float16")
 
 _OQ_DEFAULT_GROUP_SIZE = 64
@@ -318,6 +316,8 @@ _PROXY_QUANT_BITS = 4
 _PROXY_QUANT_GROUP_SIZE = 64
 
 _LEVEL_BITS: dict[float, int] = {
+    1: 1,
+    1.5: 1,
     2: 2,
     2.5: 2,
     2.7: 2,
@@ -329,7 +329,11 @@ _LEVEL_BITS: dict[float, int] = {
     8: 8,
 }
 
+OQ_LEVELS = set(_LEVEL_BITS)
+
 _LEVEL_PROTECTION: dict[float, str] = {
+    1: "full",
+    1.5: "full",
     2: "full",
     2.5: "full",
     2.7: "full",
@@ -343,9 +347,11 @@ _LEVEL_PROTECTION: dict[float, str] = {
 
 # Fractional levels that reserve a blanket Super Weights floor.
 # 3.5 -> routed expert down_proj 4-bit.
-_LEVEL_EXPERT_DOWN_BOOST: dict[float, int] = {3.5: 1}
+_LEVEL_EXPERT_DOWN_BOOST: dict[float, int] = {1.5: 1, 3.5: 1}
 
 _OQ_BPW_TARGETS: dict[float, tuple[float, float]] = {
+    1: (1.8, 2.0),
+    1.5: (2.3, 2.5),
     2: (2.8, 3.0),
     2.5: (3.1, 3.3),
     2.7: (3.25, 3.35),
@@ -357,7 +363,7 @@ _OQ_BPW_TARGETS: dict[float, tuple[float, float]] = {
 }
 
 _ROUTED_LAYER_BOOST_LEVELS = {2.5, 2.7}
-_VALID_QUANT_BITS = (2, 3, 4, 5, 6, 8)
+_VALID_QUANT_BITS = (1, 2, 3, 4, 5, 6, 8)
 
 _NATIVE_FLOAT8_QUANT_METHODS = frozenset(("fp8", "mxfp8"))
 
@@ -388,14 +394,14 @@ def _validate_oq_dtype_for_model(config: dict, dtype: str) -> None:
         )
 
 
-_V41_OQ_LEVELS = (2, 2.5, 2.7, 3, 4)
+_V41_OQ_LEVELS = (1, 1.5, 2, 2.5, 2.7, 3, 4)
 
 
 def _validate_v41_oq_settings(oq_level, dtype="bfloat16", group_size=64):
     if oq_level not in _V41_OQ_LEVELS:
         raise ValueError(
             f"DeepSeek V4.1 does not support oQ{oq_level:g}/oQ{oq_level:g}e. "
-            "Choose oQ2, oQ2.5, oQ2.7, oQ3 or oQ4, with or without e. oQ4 "
+            "Choose oQ2, oQ2.5, oQ2.7, oQ3 or oQ4, or experimental oQ1 or oQ1.5. oQ4 "
             "preserves the original FP4/FP8 projection precision, and Auto "
             "quantizes Engram tables to 4 bits at every level."
         )
@@ -7392,7 +7398,7 @@ def _pack_affine_codes(w, scales, biases, group_size: int, bits: int):
     codes = mx.clip(mx.round((grouped - biases) / scales), 0, n_bins).astype(mx.uint32)
 
     el_per_int = 32 // bits
-    if bits in (2, 4, 8):
+    if bits in (1, 2, 4, 8):
         shifts = mx.power(
             mx.array(2, mx.uint32),
             mx.arange(0, 32, bits, dtype=mx.uint32),
@@ -8827,6 +8833,7 @@ def quantize_oq_streaming(
             config.get("_oq_sensitivity_map") or {},
             oqh_targets.scheme_for(config).group_size(oq_level),
             config.get("_oq_routed_sensitivity_map"),
+            level=oq_level,
         )
         top = {"bits": 8, "group_size": _OQ_DEFAULT_GROUP_SIZE, "mode": "affine"}
         as_top = {

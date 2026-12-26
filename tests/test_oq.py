@@ -3806,7 +3806,7 @@ class TestQuantizeChunked:
         codes = mx.clip(mx.round((grouped - b) / s), 0, (1 << bits) - 1)
         return mx.sum(imp * (grouped - (codes * s + b)) ** 2, axis=-1)
 
-    @pytest.mark.parametrize("bits", [2, 3, 4, 8])
+    @pytest.mark.parametrize("bits", [1, 2, 3, 4, 8])
     def test_lsq_refit_never_raises_stored_weighted_error(self, bits):
         mx.random.seed(0)
         grouped = mx.random.normal((32, 4, 64)) * mx.exp(mx.random.normal((32, 4, 1)))

@@ -1170,6 +1170,8 @@ async def test_engram_formats_are_checked_in_model_list_and_start(
         "source_precision": "fp8",
         "available": ["auto", "8"],
         "auto_bits": {
+            "1": 4,
+            "1.5": 4,
             "2": 4,
             "2.5": 4,
             "2.7": 4,

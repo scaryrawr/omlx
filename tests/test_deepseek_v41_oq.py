@@ -524,7 +524,7 @@ def test_preserved_ngram_table_changes_only_engram_shards(tmp_path):
         model.close()
 
 
-@pytest.mark.parametrize("bits", [2, 3, 4, 6, 8])
+@pytest.mark.parametrize("bits", [1, 2, 3, 4, 6, 8])
 @pytest.mark.parametrize("rank", [2, 3])
 def test_requantize_projection_uses_weighted_oq_arithmetic(bits, rank):
     from omlx.oq import _quantize_chunked
@@ -781,8 +781,8 @@ def test_official_oq3_reuses_signed_imatrix_and_applies_real_plan(
         assert all(table["bits"] == 4 for table in saved["engram_tables"].values())
 
 
-def test_official_oq3_refines_routed_expert_codes_in_place(tmp_path, monkeypatch):
-    """oQ3e re-picks the routed experts' codes and leaves every other tensor alone."""
+@pytest.mark.parametrize("level", [1.5, 3])
+def test_official_oq_refines_routed_expert_codes_in_place(tmp_path, monkeypatch, level):
     from test_deepseek_v41 import write_checkpoint
 
     from omlx import oq
@@ -804,7 +804,7 @@ def test_official_oq3_refines_routed_expert_codes_in_place(tmp_path, monkeypatch
     oq.quantize_oq_streaming(
         str(source),
         str(refined),
-        3,
+        level,
         enhanced=True,
         target_bpw=32,
         hard_cap_bpw=32,

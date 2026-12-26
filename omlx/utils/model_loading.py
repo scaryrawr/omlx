@@ -36,6 +36,8 @@ try:
 except ImportError:
     # mlx-vlm: absent from a CUDA cluster worker's venv (#4739).
     mlx_vlm_utils = None
+else:
+    from ..patches.mlx_vlm_one_bit import replace_one_bit_experts
 
 logger = logging.getLogger(__name__)
 
@@ -804,6 +806,8 @@ def maybe_apply_pre_load_patches(
     # wrapper chain bypasses us entirely.
     quant_cfg = config.get("quantization") or {}
     quant_bits = quant_cfg.get("bits") if isinstance(quant_cfg, dict) else None
+    if for_vlm and quant_bits == 1:
+        mlx_vlm_utils.replace_one_bit_modules = replace_one_bit_experts
     # Ordinary 1-bit and 2-bit affine checkpoints run on stock MLX kernels.
     has_t5_weights = quant_bits == 2 and _checkpoint_has_t5_weights(model_name)
     if has_t5_weights:

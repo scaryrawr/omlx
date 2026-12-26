@@ -31,7 +31,7 @@ from ...oq import (
 from ...oqh import format as oqh_format
 from ...oqh import remote_search
 from .convert import iter_source_weights, source_engram_tables, strip_draft_config
-from .oq_inventory import projection_inventory
+from .oq_inventory import AFFINE_BITS, projection_inventory
 from .oqh import (
     iter_layer_grams,
     plan_widths,
@@ -55,8 +55,8 @@ def requantize_projection(
     """Convert one projection with bounded floating workspace and oQe arithmetic."""
     from ...oq import _quantize_chunked
 
-    if bits not in (2, 3, 4, 6, 8):
-        raise ValueError("V4.1 affine projections require 2, 3, 4, 6 or 8 bits")
+    if bits not in AFFINE_BITS:
+        raise ValueError(f"V4.1 affine projection bits must be one of {AFFINE_BITS}")
     weight = values[name + ".weight"]
     if weight.ndim not in (2, 3):
         raise ValueError("Expected a dense or stacked expert projection")
@@ -710,6 +710,7 @@ def quantize(
                 widths,
                 shapes,
                 scores,
+                level=oq_level,
                 routed_scores=routed,
                 num_samples=imatrix_num_samples,
                 seq_length=imatrix_seq_length,

@@ -84,8 +84,8 @@ MAIN = r"""
         const int C = (kbase) / 16 + dt; \
         const int gw = (REM > 0 && (C >> 5) == K / 512) ? REM : 32; \
         const device uint4* tp = wrow + (C >> 5) * (W4 * 32) + (C & 31); \
-        c = tp[dg * gw]; \
-        pv = NB > 0 ? BWORDG(tp, dg == 0 ? 4 * NB - 1 : NB * dg - 1, gw) : tp[((dg + 3) & 3) * gw].w; \
+        c = trellis_group(tp, dg, gw, W4); \
+        pv = trellis_prev(tp, dg, gw, W4); \
         _Pragma("unroll") for (int i = 0; i < 8; ++i) e[i] = i < NB ? BWORDG(tp, NB * dg + i, gw) : 0u; }
     LOADW(k0)
 XSOURCE

@@ -9045,7 +9045,7 @@
 
             oqAvailableLevels() {
                 return this.oqSelectedModelType() === 'deepseek_v41'
-                    ? [2, 2.5, 2.7, 3, 4] : [2, 2.5, 2.7, 3, 3.5, 4, 5, 6, 8];
+                    ? [1, 1.5, 2, 2.5, 2.7, 3, 4] : [1, 1.5, 2, 2.5, 2.7, 3, 3.5, 4, 5, 6, 8];
             },
 
             oqApplyModelPolicy() {

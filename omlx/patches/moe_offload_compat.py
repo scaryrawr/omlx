@@ -256,7 +256,7 @@ def _quantized_sizes(store, raw, count, hidden, intermediate, paths):
             group = spec.get("group_size", 64)
             mode = spec.get("mode", "affine")
             if mode == "affine":
-                valid = bits in (2, 3, 4, 5, 6, 8)
+                valid = bits in (1, 2, 3, 4, 5, 6, 8)
             elif mode == "nvfp4":
                 valid = kind == "inkling2_loop" and (bits, group) == (4, 16)
             else:

@@ -3,7 +3,8 @@
 # Licensed under the Apache License, Version 2.0. Search rules and code tables from FITQ fitq/convert/enc/pm_viterbi.cu, pmsplit.cu and fitq/format/specs; the Metal kernel is new.
 """Trellis tile search: the code states of a 16 x 16 tile with the lowest squared error.
 
-A tile is a ring of 64 steps of 4 values. A beam search keeps the ``KEEP[code]``
+A tile is a ring of 64 steps of 4 values. The 1 and 1.5 bit searches keep one
+survivor per SIMD lane. From 2 bits up, the search keeps the ``KEEP[code]``
 cheapest partial state sequences per step; the next beam is the cheapest
 successors by (cost bits, state), the parent of each the first of its bucket
 in beam order. Pass 1 runs on the ring rolled by 32 steps, pass 2 starts and
@@ -31,6 +32,8 @@ import numpy as np
 from . import codes
 
 UNIT = {
+    "t1": 0.017,
+    "t1p5": 0.018,
     "t2": 0.01878814958035946,
     "t2p5": 0.020539404824376106,
     "t3": 0.02089974470436573,
@@ -40,6 +43,8 @@ UNIT = {
     "t6": 0.036778420209884644,
 }
 KEEP = {
+    "t1": 32,
+    "t1p5": 32,
     "t2": 1024,
     "t2p5": 512,
     "t3": 128,
@@ -138,7 +143,9 @@ constexpr uint LOWB = (KS < 8) ? 8 - KS : 0, LOWMASK = (1u << LOWB) - 1u;
 constexpr float CEN = @CEN@, UNIT = @UNIT@;
 constexpr uint NSG = TPB / 32;
 #define U2F(q) (as_type<float>(0x4B000000u | (q)) - 8388608.0f)
-#define SBK(x) (SPLIT ? (uint)(bG[mem[sst[x]]] & maskB) : (uint)sbk[x])
+// Slot order is bucket order. Append the winning parent below the symbol so
+// equal-cost transitions retain their ordering without a second search.
+static_assert(ulong(K) * K * R <= (1ul << 32), "trellis transition exceeds uint");
 #define BAR threadgroup_barrier(DEVB ? (mem_flags::mem_threadgroup | mem_flags::mem_device) : mem_flags::mem_threadgroup)
 #define BARD threadgroup_barrier(mem_flags::mem_threadgroup | mem_flags::mem_device)
 #define RLX memory_order_relaxed
@@ -157,7 +164,6 @@ threadgroup float xs[256];
 threadgroup uint bGt[DEVB ? 1 : K];
 threadgroup float bMt[DEVB ? 1 : K];
 threadgroup ushort mem[K];
-threadgroup ushort sbk[SPLIT ? 1 : K];
 threadgroup uint symK[SPLIT ? 512 : 256];
 threadgroup ushort sst[K + 1];
 threadgroup float elb[256];
@@ -337,7 +343,7 @@ for (uint pass = 1; pass <= 2; pass++) {
         for (uint w = 0; w < sg; w++) off += sc[w];
         uint all = nnb;
         for (uint w = 0; w < NSG; w++) all += sc[w];
-        if (isnew) { if (!SPLIT) sbk[off + pre] = (ushort)(key >> 16); sst[off + pre] = (ushort)i; }
+        if (isnew) sst[off + pre] = (ushort)i;
         nnb = all;
         BAR;
       }
@@ -407,7 +413,29 @@ for (uint pass = 1; pass <= 2; pass++) {
       }
     }
     BAR;
-    BITONIC(ulong, sk, 256u);
+    for (uint start = sg * 64; start < 256; start += NSG * 64)
+      sg_sort64<ulong>(sk + start, 64, lane, ~0ul);
+    BAR;
+    // The low byte is the unique symbol, so the position in the other
+    // sorted run plus the local rank gives a collision-free destination.
+    for (uint run = 64; run < 256; run *= 2) {
+      ulong keys[(256 + TPB - 1) / TPB];
+      uint dest[(256 + TPB - 1) / TPB];
+      for (uint i = tid; i < 256; i += TPB) {
+        const ulong key = sk[i];
+        const uint other = (i ^ run) & ~(run - 1);
+        uint lo = 0, hi = run;
+        while (lo < hi) {
+          uint mid = (lo + hi) >> 1;
+          if (sk[other + mid] < key) lo = mid + 1; else hi = mid;
+        }
+        keys[i / TPB] = key;
+        dest[i / TPB] = (i & ~run) + lo;
+      }
+      BAR;
+      for (uint i = tid; i < 256; i += TPB) sk[dest[i / TPB]] = keys[i / TPB];
+      BAR;
+    }
     for (uint i = tid; i < 256; i += TPB) {
       const uint lowb = (uint)(sk[i] & 0xFFu);
       const uint cc = SPLIT ? (lowb & (R - 1u)) : lowb;
@@ -577,13 +605,12 @@ for (uint pass = 1; pass <= 2; pass++) {
           uint u = 0;
           if (q < NQ) {
             const uint sl = q / nv, k = q % nv;
-            const uint bkt = SBK(sl);
+            const uint bkt = bG[mem[sst[sl]]] & maskB;
             uint c;
             bool ok;
             if (end_exact) { c = en & (R - 1); ok = bkt == ((en & maskG) >> KS); }
             else if (cbits >= (int)KS) { c = cval & (R - 1); ok = (bkt & ((1u << (cbits - KS)) - 1u)) == (cval >> KS); }
             else { c = (k << cbits) | cval; ok = true; }
-            u = (bkt << KS) | c;
             if (ok) {
               for (uint m = sst[sl]; m < sst[sl + 1]; m++) {
                 const uint jm = mem[m];
@@ -599,7 +626,7 @@ for (uint pass = 1; pass <= 2; pass++) {
                 e = fma(d2, d2, e);
                 e = fma(d3, d3, e);
                 const float cst = bM[jm] + e;
-                if (cst < best) best = cst;
+                if (cst < best) { best = cst; u = ((sl << KS) | c) * K + jm; }
               }
               hit = best < Tw;
             }
@@ -634,6 +661,8 @@ for (uint pass = 1; pass <= 2; pass++) {
               const float lbv = elb[r];
               const bool alive = mmin + lbv < Tw;
               float best = Tw;
+              uint par = j;
+              const uint c = SPLIT ? (uint)ro[r] : (((idx & HMASK) << 8) | ro[r]);
               if (alive && one) {
                 float e;
                 if (SPLIT) {
@@ -658,7 +687,6 @@ for (uint pass = 1; pass <= 2; pass++) {
                 best = mmin + e;
               } else if (alive) {
                 const float e0 = e0s[r];
-                const uint c = SPLIT ? (uint)ro[r] : (((idx & HMASK) << 8) | ro[r]);
                 for (uint m = m0; m < m1; m++) {
                   const uint jm = mem[m];
                   const float Mj = bM[jm];
@@ -684,11 +712,11 @@ for (uint pass = 1; pass <= 2; pass++) {
                     e = fma(d3, d3, e);
                   }
                   const float cst = Mj + e;
-                  if (cst < best) best = cst;
+                  if (cst < best) { best = cst; par = jm; }
                 }
               }
               const bool hit = alive && best < Tw;
-              COMMIT(hit, best, (bkt << KS) | (SPLIT ? (uint)ro[r] : (((idx & HMASK) << 8) | ro[r])));
+              COMMIT(hit, best, ((sl << KS) | c) * K + par);
             }
           }
         }
@@ -865,48 +893,10 @@ for (uint pass = 1; pass <= 2; pass++) {
       if (k < Kn) {
         const ulong kv = buf[k];
         const uint u = (uint)(kv & 0xFFFFFFFFu);
-        const uint bkt = u >> KS, c = u & (R - 1);
-        uint par = 0;
-        if (virt) {
-          par = bkt;
-        } else {
-          uint lo = 0, hi = nnb - 1;
-          while (lo < hi) { const uint mid = (lo + hi) >> 1; if (SBK(mid) < bkt) lo = mid + 1; else hi = mid; }
-          const uint m0 = sst[lo], m1 = sst[lo + 1];
-          if (m1 == m0 + 1) {
-            par = mem[m0];
-          } else {
-            float best = QINF;
-            for (uint m = m0; m < m1; m++) {
-              const uint j = mem[m];
-              const uint s = (bG[j] << KS) | c;
-              float e;
-              if (SPLIT) {
-                const uint A = s * SK0[ph];
-                uint cw = (A & 0x0F0F0F0Fu) + ((A >> 4) & 0x0F0F0F0Fu);
-                if (!Q2) cw += (s * SK1[ph]) & 0x0F0F0F0Fu;
-                e = tab[cw & 0xFFu] + tab[64 + ((cw >> 8) & 0xFFu)];
-                e = e + tab[128 + ((cw >> 16) & 0xFFu)];
-                e = e + tab[192 + (cw >> 24)];
-              } else {
-                const uint r1 = s * SYK[ph];
-                const uint w = ((r1 & 0x87878787u) * 0x11u) + r1;
-                const float d0 = fma(-(float(w & 0xFFu) - CEN), UNIT, x0);
-                const float d1 = fma(-(float((w >> 8) & 0xFFu) - CEN), UNIT, x1);
-                const float d2 = fma(-(float((w >> 16) & 0xFFu) - CEN), UNIT, x2);
-                const float d3 = fma(-(float(w >> 24) - CEN), UNIT, x3);
-                e = d0 * d0;
-                e = fma(d1, d1, e);
-                e = fma(d2, d2, e);
-                e = fma(d3, d3, e);
-              }
-              const float cst = bM[j] + e;
-              if (cst < best) { best = cst; par = j; }
-            }
-          }
-        }
+        const uint par = virt ? u >> KS : u % K;
+        const uint c = (virt ? u : u / K) & (R - 1);
         bpt[t * K + k] = (par << KS) | c;
-        nu[q] = u;
+        nu[q] = virt ? u : (bG[par] << KS) | c;
         nm[q] = as_type<float>((uint)(kv >> 32));
       }
     }
@@ -1041,6 +1031,56 @@ for (uint pass = 1; pass <= 2; pass++) {
 if (tid == 0) { status[tile] = status_v; npass[tile] = npass_total; }
 """
 
+_NARROW_SEARCH = r"""
+const uint tile = threadgroup_position_in_grid.x;
+const uint lane = thread_index_in_simdgroup;
+threadgroup uint history[64][32];
+threadgroup uchar parent[64][32];
+constexpr uint count = 1u << KS;
+uint seed = lane * 0x9e3779b9u;
+// Search across the seam first. The final pass must end with the same
+// 32 - KS bits that preceded its first symbol in the circular stream.
+for (int pass = 0; pass < 2; ++pass) {
+    uint state = seed;
+    float cost = pass && lane ? QINF : 0.0f;
+    const int steps = pass ? 64 : 32;
+    for (int t = 0; t < steps; ++t) {
+        const int q = pass ? t : (t + 48) & 63;
+        const float4 x = ((const device float4*)X)[tile * 64 + q];
+        float best = QINF;
+        uint next = 0, src = 0;
+        const int shift = (63 - t) * KS;
+        const int fixed = pass ? clamp(32 - int(KS) - shift, 0, int(KS)) : 0;
+        const uint suffix = fixed ? (seed >> shift) & ((1u << fixed) - 1) : 0;
+        // Partition all parent/symbol pairs across the lanes, keeping
+        // one survivor per lane. Forced suffixes retain every parent.
+        const uint branches = count >> fixed;
+        for (uint j = 0; j < branches; ++j) {
+            uint p = (lane + j) & 31;
+            uint symbol = (j << fixed) | suffix;
+            uint s = (simd_shuffle(state, ushort(p)) << KS) | symbol;
+            uint r = s * SYK[q & 3];
+            uint w = (r & 0x87878787u) * 0x11u + r;
+            float4 d = x - (float4(as_type<uchar4>(w)) - CEN) * UNIT;
+            float score = simd_shuffle(cost, ushort(p)) + dot(d, d);
+            if (score < best) { best = score; next = s; src = p; }
+        }
+        state = next;
+        cost = best;
+        history[t][lane] = state;
+        parent[t][lane] = uchar(src);
+    }
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+    uint winner = simd_min(cost == simd_min(cost) ? lane : 32u);
+    for (int t = steps - 1; t >= (pass ? 0 : 16); --t) {
+        if (pass && lane == uint(t & 31)) states[tile * 64 + t] = history[t][winner];
+        winner = parent[t][winner];
+    }
+    if (!pass) seed = history[15][winner];
+    simdgroup_barrier(mem_flags::mem_threadgroup);
+}
+"""
+
 _DECODE = r"""
 const uint i = thread_position_in_grid.x;
 if (i >= n_steps[0]) return;
@@ -1090,6 +1130,16 @@ def _launch(code: str) -> dict:
 
 @functools.cache
 def _search_kernel(code: str):
+    if codes.SPEC[code]["W"] < 16:
+        c = _constants(code)
+        return mx.fast.metal_kernel(
+            name=f"omlx_trellis_search_{code}",
+            input_names=["X"],
+            output_names=["states"],
+            source=f"constexpr int KS = {c['KS']};\n"
+            f"constexpr float CEN = {c['CEN']}, UNIT = {c['UNIT']};\n" + _NARROW_SEARCH,
+            header=_HEADER,
+        )
     launch = _launch(code)
     values = {
         **_constants(code),
@@ -1128,8 +1178,18 @@ def search(targets: mx.array, code: str) -> tuple[mx.array, mx.array, mx.array]:
     values of split codes, 4 bits per lane), ``status`` ``[B]`` int32, 0 for a
     finished tile. B must not exceed ``chunk_tiles(code)``.
     """
+    b = targets.shape[0]
+    if codes.SPEC[code]["W"] < 16:
+        (states,) = _search_kernel(code)(
+            inputs=[targets.astype(mx.float32)],
+            grid=(b * 32, 1, 1),
+            threadgroup=(32, 1, 1),
+            output_shapes=[(b, 64)],
+            output_dtypes=[mx.uint32],
+        )
+        return states, mx.zeros_like(states), mx.zeros((b,), mx.int32)
     launch = _launch(code)
-    threads, b = launch["threads"], targets.shape[0]
+    threads = launch["threads"]
     out = _search_kernel(code)(
         inputs=[targets.astype(mx.float32)],
         grid=(b * threads, 1, 1),

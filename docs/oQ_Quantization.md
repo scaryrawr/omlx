@@ -27,6 +27,8 @@ The output goes to your model directory, for example `Qwen3.5-9B-oQ4e`. Start wi
 
 | Level | Bits per weight | When to use |
 |---|---|---|
+| oQ1 | 1-bit routed expert codes | Experimental, large MoEs |
+| oQ1.5 | 1.5-bit routed trellis budget or mixed 1/2-bit affine | Experimental, large MoEs |
 | oQ2 | about 2.8 to 3.0 | Very large MoE models |
 | oQ2.5 | about 3.1 to 3.3 | Large MoE models |
 | oQ2.7 | about 3.25 to 3.35 | oQ2.5 with more 3-bit experts |
@@ -38,6 +40,13 @@ The output goes to your model directory, for example `Qwen3.5-9B-oQ4e`. Start wi
 | oQ8 | about 8.5 | Everything at 8-bit |
 
 Size in GB is about parameters × bits per weight ÷ 8. A 9B model at oQ4 is about 5.6 GB. Use the 2-bit levels for large MoE models. Start dense models at oQ3 or higher.
+
+### Experimental levels below oQ2
+
+Use these levels when routed experts dominate the checkpoint. Check quality against the source on your own workload before relying on the output. The level describes the expert codes. Scales, protected layers, vision weights and offloaded tables can raise the overall bits per weight considerably.
+
+- **oQ1h and oQ1.5h** use the oMLX v2 trellis loader. A 16 × 16 tile at 1 or 1.5 bits takes 8 or 12 packed 32-bit words respectively. Gate/up and down share a code within each routed expert layer. The planner can spend spare bytes from other groups on sensitive expert layers, so the average code width can exceed the selected level. Older oMLX versions cannot decode these widths.
+- **oQ1e** uses binary MLX affine weights. **oQ1.5e** raises routed down projections to 2 bits. At group size 64, two 16-bit metadata values per group add 0.5 bits per weight. Loading requires one-bit MLX support, including `gather_qmm` for experts. Some mlx-vlm releases only load one-bit dense layers; this fork handles stacked experts too.
 
 ## How it works
 
@@ -60,10 +69,10 @@ The imatrix is saved in `.oqe_imatrix` and reused by later builds. On an M3 Ultr
 - It rotates each layer's input and output with Hadamard transforms.
 - A GPU search turns each 16 x 16 tile into a short bit stream.
 - Each tile's error is carried into the next tiles.
-- Each planned width maps to a code of the same size, from 2 to 6 bits.
+- The planner chooses codes from 1 to 6 bits. Levels oQ2h and higher keep a 2-bit minimum.
 - Tensors planned at 8-bit become 6-bit codes. The saved bytes go to sensitive layers.
 
-The file stays the size of the plan. Building takes longer than oQe, under an hour for Qwen3.5-9B on an M5 Ultra.
+Below oQ2h the planner budgets routed trellis codes separately from affine scale and bias storage. Building takes longer than oQe, under an hour for Qwen3.5-9B on an M5 Ultra.
 
 ### What gets protected
 
@@ -164,7 +173,7 @@ and its SSD loader.
 
 Some models have their own rules:
 
-- **DeepSeek V4.1:** oQ2, oQ2.5, oQ2.7, oQ3 and oQ4 with bfloat16 output, from the original checkpoint. oQ4 keeps the original FP4/FP8 projection precision. Engram tables are 4-bit at `Auto`. The legacy API parameter `preserve_ngram_table=true` still copies the original tables and keeps the `-ngram` suffix.
+- **DeepSeek V4.1:** oQ1, oQ1.5, oQ2, oQ2.5, oQ2.7, oQ3 and oQ4 with bfloat16 output, from the original checkpoint. oQ4 keeps the original FP4/FP8 projection precision. Engram tables are 4-bit at `Auto`. The legacy API parameter `preserve_ngram_table=true` still copies the original tables and keeps the `-ngram` suffix.
 - **Hy4 Flash:** BF16 Engram can be copied with 16-bit, independently of the backbone output dtype. Explicit 8-bit affine uses BF16 scales and biases for the SSD loader.
 - **Qwen Flash-Next:** The 8-bit option on a source FP8 N-gram PLE copies the table shards and their shared weight scale. The 16-bit option preserves BF16 or FP16 table storage.
 - **DeepSeek V4:** float16 output is not supported.

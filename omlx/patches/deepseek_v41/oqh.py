@@ -165,6 +165,7 @@ def write_oqh(
     shapes: dict[str, tuple],
     layer_scores: dict,
     *,
+    level: float,
     routed_scores: dict | None = None,
     num_samples: int,
     seq_length: int,
@@ -177,7 +178,7 @@ def write_oqh(
     Returns {"entries": {module: config entry}, "bytes": written bytes}.
     """
     plan = targets.trellis_plan(
-        widths, shapes, layer_scores, routed_scores=routed_scores
+        widths, shapes, layer_scores, routed_scores=routed_scores, level=level
     )
     export = _ExportWriter(writer, plan, shapes, progress, search)
     grams = iter_layer_grams(

@@ -9,6 +9,8 @@ from pathlib import Path
 
 from .convert import mapped
 
+AFFINE_BITS = (1, 2, 3, 4, 6, 8)
+
 
 def projection_inventory(source, config, mapping, *, preserve_mtp=False):
     headers = {}
@@ -123,7 +125,7 @@ def build_affine_plan(
         oq_level,
         target_bpw=(target * total_params - 8 * fixed_bytes) / eligible_params,
         hard_cap_bpw=(cap * total_params - 8 * fixed_bytes) / eligible_params,
-        supported_bits=(2, 3, 4, 6, 8),
+        supported_bits=AFFINE_BITS,
     )
     specs = {
         name: plan.boost_map.get(
@@ -131,7 +133,7 @@ def build_affine_plan(
         )
         for name in shapes
     }
-    if any(spec["bits"] not in (2, 3, 4, 6, 8) for spec in specs.values()):
+    if any(spec["bits"] not in AFFINE_BITS for spec in specs.values()):
         raise ValueError("V4.1 allocation selected an unsupported affine width")
     output_bytes = fixed_bytes + sum(
         _tensor_quantized_bytes(

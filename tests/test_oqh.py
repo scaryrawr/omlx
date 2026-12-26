@@ -10,6 +10,8 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from omlx.utils.model_loading import maybe_apply_pre_load_patches
+
 mx = pytest.importorskip("mlx.core")
 nn = pytest.importorskip("mlx.nn")
 
@@ -1046,7 +1048,7 @@ def test_trellis_checkpoint_matches_its_decoded_weights(
 
 
 @pytest.mark.parametrize("k", [4096, 640, 2304])
-@pytest.mark.parametrize("code", ["t2", "t2p5", "t3p5", "t4", "t6"])
+@pytest.mark.parametrize("code", ["t1", "t1p5", "t2", "t2p5", "t3p5", "t4", "t6"])
 def test_trellis_linear_matches_its_decoded_weights(code, k):
     tensors, dense = _trellis_matrix(np.random.default_rng(1), code, 256, k)
     linear = TrellisLinear("p", {f"p.{n}": mx.array(v) for n, v in tensors.items()})
@@ -1287,8 +1289,8 @@ def test_glm5_next_streamed_sensitivity_matches_resident(tmp_path, monkeypatch):
     )
 
 
-@pytest.mark.parametrize("streamed", [True, False])
-def test_qwen4_exp_final_mixer_and_head_imatrix(tmp_path, monkeypatch, streamed):
+@pytest.mark.parametrize("streamed,level", [(True, 4), (False, 4), (True, 1.5)])
+def test_qwen4_exp_final_mixer_and_head_imatrix(tmp_path, monkeypatch, streamed, level):
     from omlx import oq
 
     _isolate_qwen4_runtime(monkeypatch)
@@ -1299,7 +1301,7 @@ def test_qwen4_exp_final_mixer_and_head_imatrix(tmp_path, monkeypatch, streamed)
     oq.quantize_oq_streaming(
         str(source),
         str(out),
-        4,
+        level,
         enhanced=True,
         stream_calibration=streamed,
         imatrix_num_samples=2,
@@ -1310,6 +1312,14 @@ def test_qwen4_exp_final_mixer_and_head_imatrix(tmp_path, monkeypatch, streamed)
     assert report["missing"] == []
     assert report["refine"]["status"] == "done"
     assert report["refine"]["tensors"] >= 31
+    if level == 1.5:
+        maybe_apply_pre_load_patches(str(out), for_vlm=True)
+        configure_qwen4_exp_runtime(out, mode="resident", mtp_enabled=False)
+        model = load_vlm_model(out, strict=True)
+        experts = model.language_model.model.layers[0].mlp.switch_mlp
+        assert experts.gate_proj.bits == experts.up_proj.bits == 1
+        assert experts.down_proj.bits == 2
+        assert mx.isfinite(model(tokens).logits).all().item()
 
 
 def test_imatrix_report_records_sensitivity_map(tmp_path, monkeypatch):
@@ -2323,8 +2333,16 @@ def test_affine_blocks_buy_whole_blocks_mixers_first():
     assert sorted(moved) == sorted(layer0_attn + layer1_mlp)
 
 
-def test_affine_blocks_rank_routed_experts_by_their_map():
-    shapes = {
+@pytest.mark.parametrize("shared_first", [False, True])
+def test_affine_blocks_rank_routed_experts_by_their_map(shared_first):
+    shapes = {}
+    if shared_first:
+        shapes = {
+            f"model.layers.{i}.mlp.shared_expert.{p}_proj": (256, 256)
+            for i in (0, 1)
+            for p in ("gate", "up", "down")
+        }
+    shapes |= {
         f"model.layers.{i}.mlp.switch_mlp.{p}_proj": (4, 256, 256)
         for i in (0, 1)
         for p in ("gate", "up", "down")
@@ -2341,6 +2359,29 @@ def test_affine_blocks_rank_routed_experts_by_their_map():
     shared, routed = {"0": 0.1, "1": 0.2}, {"0": 0.9, "1": 0.1}
     moved = targets.affine_blocks(plan, shapes, shared, affine, routed)
     assert sorted(moved) == sorted(block)
+
+
+def test_sub_two_bit_plan_spends_attention_slack_on_sensitive_experts():
+    shapes = {
+        f"model.layers.{layer}.mlp.switch_mlp.{proj}_proj": (4, 256, 256)
+        for layer in (0, 1)
+        for proj in ("gate", "up", "down")
+    }
+    bits = {path: 2 if "down_proj" in path else 1 for path in shapes}
+    attention = "model.layers.0.self_attn.q_proj"
+    shapes[attention] = (512, 512)
+    bits[attention] = 8
+    plan = targets.trellis_plan(
+        bits, shapes, {"0": 1, "1": 0}, routed_scores={"0": 0, "1": 1}, level=1.5
+    )
+    assert {p: spec["code"] for p, spec in plan["tensors"].items()} == {
+        attention: "t6",
+        **{
+            f"model.layers.{layer}.mlp.switch_mlp.{proj}_proj": code
+            for layer, code in [(0, "t1p5"), (1, "t2")]
+            for proj in ("gate", "up", "down")
+        },
+    }
 
 
 def test_trellis_plan_keeps_each_group_within_its_planned_bytes():
@@ -2401,6 +2442,20 @@ _SEARCH_DIGESTS = {
     "t5": "814aa67b9dae2c67",
     "t6": "9181c979c029222f",
 }
+
+
+@pytest.mark.parametrize("code,words", [("t1", 8), ("t1p5", 12)])
+def test_narrow_search_round_trips_the_circular_stream(code, words):
+    tiles = np.random.default_rng(42).standard_normal((128, 64, 4)).astype(np.float32)
+    states, fine = quantize.search_tiles(mx.array(tiles), code)
+    packed = encode.tile_words(np.array(states), np.array(fine), code)
+    assert packed.shape == (128, words)
+    decoded = _trellis_codes(packed, code).reshape(tiles.shape).astype(np.float32)
+    decoded = (decoded - codes.CENTRE[code]) * encode.UNIT[code]
+    np.testing.assert_allclose(decoded, np.array(encode.values(states, fine, code)))
+    assert np.mean((decoded - tiles) ** 2) < np.mean(
+        (np.sign(tiles) * 0.8 - tiles) ** 2
+    )
 
 
 @pytest.mark.parametrize("code", sorted(_SEARCH_DIGESTS))
@@ -2529,7 +2584,7 @@ def test_oqh_build_writes_trellis_tensors_that_load(tmp_path, monkeypatch, moe):
     assert mx.mean(mx.sum(mx.exp(lp) * (lp - lq), -1)).item() < 0.05
 
 
-@pytest.mark.parametrize("level", [2, 6])
+@pytest.mark.parametrize("level", [1, 1.5, 2, 6])
 def test_flint_routed_experts_round_trip(tmp_path, monkeypatch, level):
     source = tmp_path / "source"
     args = replace(
@@ -2560,8 +2615,9 @@ def test_flint_routed_experts_round_trip(tmp_path, monkeypatch, level):
         f"language_model.model.layers.2.mlp.switch_mlp.{proj}"
         for proj in ("gate_up_proj", "down_proj")
     }
-    if level == 6:
-        assert {spec["code"] for spec in entries.values()} == {"t6"}
+    expected = {1: "t1", 1.5: "t1p5", 6: "t6"}
+    if level in expected:
+        assert {spec["code"] for spec in entries.values()} == {expected[level]}
     require_native(config)
     install_load_hook()
     apply_flint_decode_patch()
@@ -2581,8 +2637,10 @@ def test_flint_routed_experts_round_trip(tmp_path, monkeypatch, level):
     _check_flint_offload(out, model, tokens, 0.01)
 
 
-@pytest.mark.parametrize("enhanced", [False, True])
-def test_flint_affine_routed_experts_offload(tmp_path, monkeypatch, enhanced):
+@pytest.mark.parametrize(
+    "level,enhanced", [(4, False), (4, True), (1, True), (1.5, True)]
+)
+def test_flint_affine_routed_experts_offload(tmp_path, monkeypatch, level, enhanced):
     source = tmp_path / "source"
     args = replace(
         _flint_config(),
@@ -2598,7 +2656,7 @@ def test_flint_affine_routed_experts_offload(tmp_path, monkeypatch, enhanced):
     oq.quantize_oq_streaming(
         str(source),
         str(out),
-        4,
+        level,
         enhanced=enhanced,
         stream_calibration=True,
         imatrix_num_samples=2,
@@ -2608,7 +2666,13 @@ def test_flint_affine_routed_experts_offload(tmp_path, monkeypatch, enhanced):
     config = json.loads((out / "config.json").read_text())
     assert fmt.CONFIG_KEY not in config
     apply_flint_decode_patch()
-    _check_flint_offload(out, load_vlm_model(out, strict=True), tokens, 1e-6)
+    maybe_apply_pre_load_patches(str(out), for_vlm=True)
+    model = load_vlm_model(out, strict=True)
+    if level < 2:
+        experts = model.language_model.model.layers[2].mlp.switch_mlp
+        assert experts.gate_proj.bits == experts.up_proj.bits == 1
+        assert experts.down_proj.bits == (2 if level == 1.5 else 1)
+    _check_flint_offload(out, model, tokens, 1e-6)
 
 
 def _check_flint_offload(out, model, tokens, tolerance):
@@ -2659,8 +2723,11 @@ _FAMILIES = {
 }
 
 
-@pytest.mark.parametrize("family", sorted(_FAMILIES))
-def test_oqh_build_serves_each_family(tmp_path, monkeypatch, family):
+@pytest.mark.parametrize(
+    "family,level",
+    [(family, 3) for family in sorted(_FAMILIES)] + [("qwen4_exp", 1.5)],
+)
+def test_oqh_build_serves_each_family(tmp_path, monkeypatch, family, level):
     spec = _FAMILIES[family]
     monkeypatch.setattr(mlx_lm_mtp, "_MTP_ACTIVE", mlx_lm_mtp.is_mtp_active())
     if family == "qwen4_exp":
@@ -2669,11 +2736,11 @@ def test_oqh_build_serves_each_family(tmp_path, monkeypatch, family):
     monkeypatch.setattr(oq, "_load_calibration_data", lambda *a, **kw: tokens)
     monkeypatch.setattr("mlx_lm.tokenizer_utils.load", lambda *a, **kw: object())
     monkeypatch.setattr(oq, "load_mlx_lm_tokenizer", lambda *a, **kw: object())
-    out = tmp_path / "oq3h"
+    out = tmp_path / f"oq{level}h"
     oq.quantize_oq_streaming(
         str(source),
         str(out),
-        3,
+        level,
         hadamard=True,
         stream_calibration=spec.get("streamed", True),
         imatrix_num_samples=int(tokens.shape[0]),
@@ -2830,7 +2897,8 @@ def test_oqh_resume_stops_on_a_unit_the_plan_dropped(tmp_path):
         writer.OqhWriter(refine, {"tensors": {}}, {}, None, 1, None, resume=True)
 
 
-def test_deepseek_v41_oqh_build_serves_trellis_experts(tmp_path, monkeypatch):
+@pytest.mark.parametrize("level", [1.5, 3])
+def test_deepseek_v41_oqh_build_serves_trellis_experts(tmp_path, monkeypatch, level):
     source, _ = write_checkpoint(
         tmp_path,
         vision=False,
@@ -2849,11 +2917,11 @@ def test_deepseek_v41_oqh_build_serves_trellis_experts(tmp_path, monkeypatch):
     monkeypatch.setattr(
         ShardWriter, "add", lambda self, v: add(self, v) or adds.append(set(v))
     )
-    out = tmp_path / "oq3h"
+    out = tmp_path / f"oq{level}h"
     quantize_v41(
         source,
         out,
-        oq_level=3,
+        oq_level=level,
         enhanced=True,
         hadamard=True,
         target_bpw=32,
@@ -2879,6 +2947,10 @@ def test_deepseek_v41_oqh_build_serves_trellis_experts(tmp_path, monkeypatch):
     try:
         experts = built.language_model.layers[0].ffn.experts
         assert type(experts).__name__ == "TrellisExperts"
+        if level == 1.5:
+            assert [
+                layer.ffn.experts.code for layer in built.language_model.layers
+            ] == ["t2p5", "t2p5", "t2p5", "t2", "t2"]
         assert experts._activation == ("silu", 7.0)
         assert all(
             layer.ffn.trellis_block() is not None

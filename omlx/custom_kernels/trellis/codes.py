@@ -3,15 +3,15 @@
 
 A trellis tile is 16 x 16 weights stored in ``W`` 32-bit words. Each of its 64
 quads (4 consecutive weights of one row) decodes to 4 bytes ``d`` from a window
-of the tile's bit stream: ``t2``..``t3`` multiply one 32-bit window by a
+of the tile's bit stream: ``t1``..``t3`` multiply one 32-bit window by a
 constant (the SyAv family), ``t3p5``..``t6`` add a coarse value from one or two
 multiplies to fine bits stored apart (the split family). The weight is
 ``unit * (byte - centre)`` in the rotated basis. Format and constants:
 FITQ FORMAT.md section 6 (https://github.com/Morrowmake/fitq, CC BY 4.0).
 
 Kernels read the words of a tile in groups of 4 quad rows: ``repack`` stores,
-for each 32-tile column group, the 4 leading words of every group first so one
-``uint4`` load per lane starts each group.
+for each 32-tile column group, up to 4 leading words of every group first.
+Groups narrower than 4 words share packed ``uint4`` vectors.
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from __future__ import annotations
 import numpy as np
 
 SPEC = {
+    "t1": dict(kind="syav", KS=4, W=8),
+    "t1p5": dict(kind="syav", KS=6, W=12),
     "t2": dict(kind="syav", KS=8, W=16),
     "t2p5": dict(kind="syav", KS=10, W=20),
     "t3": dict(kind="syav", KS=12, W=24),
@@ -28,6 +30,8 @@ SPEC = {
     "t6": dict(kind="step", L=32, KS=8, F=4, NN=3, SC=4, DELTA=3, W=48),
 }
 CENTRE = {
+    "t1": 32347 / 256,
+    "t1p5": 32347 / 256,
     "t2": 32347 / 256,
     "t2p5": 32347 / 256,
     "t3": 32347 / 256,
@@ -263,6 +267,21 @@ def repack(words: np.ndarray, code: str, n: int, k: int) -> np.ndarray:
 
 
 HELPERS = r"""
+inline uint4 trellis_group(const device uint4* p, int g, int stride, int width) {
+    if (width >= 4) return p[g * stride];
+    uint4 v = 0;
+    for (int j = 0; j < width; ++j) {
+        int i = g * width + j;
+        v[j] = p[(i >> 2) * stride][i & 3];
+    }
+    return v;
+}
+inline uint trellis_prev(const device uint4* p, int g, int stride, int width) {
+    int prev = (g + 3) & 3;
+    int i = width <= 4 ? (prev + 1) * width - 1 : 15 + (prev + 1) * (width - 4);
+    return p[(i >> 2) * stride][i & 3];
+}
+
 inline void fwht16(thread float* v) {
     #pragma unroll
     for (int h = 1; h < 16; h <<= 1) {
