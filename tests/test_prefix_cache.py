@@ -2897,8 +2897,10 @@ class TestArraysCacheLastBlockOnly:
         assert result.num_tokens == 8
         assert mock_ssd.save_block.call_count == 2
         block1_data = mock_ssd.save_block.call_args_list[1].kwargs["cache_data"]
-        saved_keys, _saved_values = block1_data[0]
+        saved_keys, saved_values = block1_data[0]
         assert saved_keys.shape == (1, 8, window, 64)
+        assert np.shares_memory(saved_keys, rot_keys)
+        assert np.shares_memory(saved_values, rot_values)
 
     def test_store_cache_retry_after_partial_failure_saves_only_missing_tail(self, mx):
         """Retry should preserve valid prefix and only save the missing tail block."""

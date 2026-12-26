@@ -2376,8 +2376,7 @@ class BlockAwarePrefixCache(CacheManager):
     ) -> list[Any] | None:
         """Build ``__cache_list__`` sub-tensors from an extracted layer dict.
 
-        Clones *all* sub-state elements (PoolingCache's third element
-        ``pooled`` must survive the round-trip) and wraps PoolingCache subs
+        Preserves all sub-state elements and wraps PoolingCache subs
         that carry a delta range as ``PoolingCacheDelta`` storage entries.
         Returns None when the state is not a usable list.
         """
@@ -2388,10 +2387,7 @@ class BlockAwarePrefixCache(CacheManager):
         for sub_idx, sub_state in enumerate(source_state):
             if not (isinstance(sub_state, (list, tuple)) and len(sub_state) >= 1):
                 continue
-            cloned = [
-                self._clone_tensor(elem) if hasattr(elem, "shape") else elem
-                for elem in sub_state
-            ]
+            elements = list(sub_state)
             delta_range = pooling_delta_ranges.get(str(sub_idx))
             sub_class = (
                 sub_class_names[sub_idx] if sub_idx < len(sub_class_names) else None
@@ -2401,18 +2397,18 @@ class BlockAwarePrefixCache(CacheManager):
                 and isinstance(delta_range, (list, tuple))
                 and len(delta_range) == 2
             ):
-                cloned.append(mx.array(delta_range, dtype=mx.int64))
+                elements.append(mx.array(delta_range, dtype=mx.int64))
                 sub_tensors.append(
                     _wrap_cachelist_sub_marker(
                         sub_idx,
-                        cloned,
+                        elements,
                         sub_class_names,
                         POOLING_CACHE_DELTA_CLASS,
                     )
                 )
             else:
                 sub_tensors.append(
-                    _wrap_cachelist_sub_marker(sub_idx, cloned, sub_class_names)
+                    _wrap_cachelist_sub_marker(sub_idx, elements, sub_class_names)
                 )
         return sub_tensors
 
@@ -2490,12 +2486,7 @@ class BlockAwarePrefixCache(CacheManager):
                         isinstance(snap_state, (list, tuple)) and len(snap_state) >= 2
                     ):
                         return True
-                    new_data.append(
-                        (
-                            self._clone_tensor(snap_state[0]),
-                            self._clone_tensor(snap_state[1]),
-                        )
-                    )
+                    new_data.append((snap_state[0], snap_state[1]))
                 elif type_name == "CacheList":
                     names = snap_layer.get("sub_class_names") or []
                     if not names:
@@ -2520,13 +2511,7 @@ class BlockAwarePrefixCache(CacheManager):
                         boundary_tc,
                     )
                     marker_class = V41_DELTA_CLASS if is_v41_delta(state) else type_name
-                    new_data.append(
-                        (
-                            "__nstate__",
-                            marker_class,
-                            [self._clone_tensor(elem) for elem in state],
-                        )
-                    )
+                    new_data.append(("__nstate__", marker_class, list(state)))
                 else:
                     # Other non-sliceable layouts (ArraysCache family) keep
                     # today's behavior; never persist a partially-filled
@@ -2639,6 +2624,7 @@ class BlockAwarePrefixCache(CacheManager):
             return None
 
         try:
+            # save_block copies tensors into owned bytes before queuing writes.
             block_slices = []
             for layer_idx, layer_state in enumerate(cache_data):
                 if "state" not in layer_state:
@@ -2690,7 +2676,6 @@ class BlockAwarePrefixCache(CacheManager):
                     )
                     block_slices.append((marker, (ks, vs)))
                 elif handler.supports_block_slicing:
-                    # save_block copies slice views into owned bytes before queuing writes.
                     state = layer_state["state"]
                     if not isinstance(state, (list, tuple)) or len(state) < 2:
                         # Placeholder from boundary snapshot (skipped sliceable layer).
@@ -2720,11 +2705,7 @@ class BlockAwarePrefixCache(CacheManager):
                                 )
                                 sliced_elements.append(elem[tuple(slices)])
                             else:
-                                sliced_elements.append(
-                                    self._clone_tensor(elem)
-                                    if hasattr(elem, "shape")
-                                    else elem
-                                )
+                                sliced_elements.append(elem)
                         block_slices.append(
                             ("__nstate__", cache_type_name, sliced_elements)
                         )
@@ -2799,11 +2780,7 @@ class BlockAwarePrefixCache(CacheManager):
                             else layer_state["state"]
                         )
                         if isinstance(state, (list, tuple)) and len(state) >= 2:
-                            keys = state[0]
-                            values = state[1]
-                            block_slices.append(
-                                (self._clone_tensor(keys), self._clone_tensor(values))
-                            )
+                            block_slices.append((state[0], state[1]))
                         else:
                             logger.debug(
                                 f"Layer {layer_idx}: RotatingKVCache unexpected state format"
@@ -2874,11 +2851,7 @@ class BlockAwarePrefixCache(CacheManager):
                                 # Non-sequence element (e.g. BatchKVCache
                                 # offset/left_padding metadata). Pass
                                 # through unsliced.
-                                sliced_elements.append(
-                                    self._clone_tensor(elem)
-                                    if hasattr(elem, "shape")
-                                    else elem
-                                )
+                                sliced_elements.append(elem)
                         return sliced_elements
 
                     # Per-member storage plan for mixed CacheLists (sliceable
@@ -2956,14 +2929,7 @@ class BlockAwarePrefixCache(CacheManager):
                                 if pm_has_snapshot
                                 else sub_state
                             )
-                            cloned = [
-                                (
-                                    self._clone_tensor(elem)
-                                    if hasattr(elem, "shape")
-                                    else elem
-                                )
-                                for elem in source
-                            ]
+                            elements = list(source)
                             # Preserve absolute pooled-row ranges for chain reconstruction.
                             delta_range = pm_pooling_delta_ranges.get(str(sub_idx))
                             sub_class = (
@@ -2976,24 +2942,20 @@ class BlockAwarePrefixCache(CacheManager):
                                 and isinstance(delta_range, (list, tuple))
                                 and len(delta_range) == 2
                             ):
-                                cloned.append(mx.array(delta_range, dtype=mx.int64))
+                                elements.append(mx.array(delta_range, dtype=mx.int64))
                                 sub_tensors.append(
                                     _wrap_sub_marker(
                                         sub_idx,
-                                        cloned,
+                                        elements,
                                         POOLING_CACHE_DELTA_CLASS,
                                     )
                                 )
                             else:
-                                sub_tensors.append(_wrap_sub_marker(sub_idx, cloned))
+                                sub_tensors.append(_wrap_sub_marker(sub_idx, elements))
                         block_slices.append(("__cache_list_pm__", sub_tensors))
                     else:
                         # Non-sliceable sub-caches: last-block-only or snapshot.
                         # This is the path PoolingCache takes (3D buf_kv).
-                        # Critical fix: clone *all* sub_state elements, not
-                        # just the first two, so PoolingCache's third element
-                        # `pooled` survives the round-trip. Dropping it was
-                        # the V4 cross-session corruption root cause.
                         # See the rotating-family branch above (A1): a
                         # missing boundary snapshot must fall to the
                         # placeholder path even on the last block, unless
@@ -3078,15 +3040,9 @@ class BlockAwarePrefixCache(CacheManager):
                         # N-tuple marker, including LFM2's lone conv state.
                         arity = len(state) if isinstance(state, (list, tuple)) else 0
                         if arity not in (0, 2):
-                            cloned = [
-                                (
-                                    self._clone_tensor(elem)
-                                    if hasattr(elem, "shape")
-                                    else elem
-                                )
-                                for elem in state
-                            ]
-                            block_slices.append(("__nstate__", marker_class, cloned))
+                            block_slices.append(
+                                ("__nstate__", marker_class, list(state))
+                            )
                         elif isinstance(state, (list, tuple)) and len(state) >= 2:
                             conv_state = (
                                 state[0] if state[0] is not None else mx.array([])
@@ -3189,22 +3145,6 @@ class BlockAwarePrefixCache(CacheManager):
                 return block_idx
 
         return None  # No valid fallback -- fall through to existing rejection
-
-    def _clone_tensor(self, tensor: Any) -> Any:
-        """Clone a tensor slice to avoid holding the full backing buffer."""
-        try:
-            if hasattr(mx, "copy"):
-                return mx.copy(tensor)
-        except Exception:
-            pass
-
-        if hasattr(tensor, "copy"):
-            try:
-                return tensor.copy()
-            except Exception:
-                pass
-
-        return mx.array(tensor)
 
     def _apply_window_padding(
         self,
