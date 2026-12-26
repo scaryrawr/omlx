@@ -1149,9 +1149,13 @@ def _constants(code: str) -> dict:
 
 @functools.cache
 def _launch(code: str) -> dict:
-    found = re.search(r"g(\d+)", mx.device_info().get("architecture", ""))
+    arch = mx.device_info().get("architecture", "")
+    found = re.search(r"g(\d+)", arch)
     gen = int(found[1]) if found else 15
-    return _LAUNCH[17 if gen >= 17 else 15 if gen >= 15 else 14][code]
+    launch = _LAUNCH[17 if gen >= 17 else 15 if gen >= 15 else 14][code]
+    if arch == "applegpu_g16s" and launch["threads"] == 1024:
+        return {**launch, "threads": 416}
+    return launch
 
 
 @functools.cache
