@@ -4498,7 +4498,9 @@ class BlockAwarePrefixCache(CacheManager):
                                     if any(d == 0 for d in first.shape):
                                         shape = list(first.shape)
                                         shape[2] = sum(c.shape[2] for c in column)
-                                        cat_elements.append(mx.zeros(tuple(shape)))
+                                        cat_elements.append(
+                                            mx.zeros(tuple(shape), dtype=first.dtype)
+                                        )
                                     else:
                                         cat_elements.append(
                                             mx.concatenate(column, axis=2)

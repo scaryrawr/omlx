@@ -3290,6 +3290,27 @@ class TestPrefixCacheCacheList:
         assert result[0][1][1][0].shape == (1, 1, 32, 128)
         assert result[0][1][1][1].shape == (1, 1, 32, 0)
 
+    def test_restore_cache_list_preserves_empty_indexer_dtype(self, tmp_path, mx):
+        cache, _, ssd = TestBlockAwarePrefixCache._make_ssd_prefix_cache(
+            tmp_path, hot_cache_max_bytes=1024**2, hot_cache_only=True
+        )
+        try:
+            keys = mx.ones((1, 1, 8, 4), dtype=mx.bfloat16)
+            empty = mx.zeros((1, 1, 8, 0), dtype=mx.bfloat16)
+            layer = {
+                "state": [(keys, keys), (keys, empty)],
+                "meta_state": (["KVCache", "KVCache"], [(), ()]),
+                "class_name": "CacheList",
+                "cache_type": "CacheList",
+            }
+            table = cache.store_cache("store", list(range(8)), [layer])
+            restored = cache.reconstruct_cache(table)
+            _, values = restored[0][1].keys_and_values()
+            assert values.shape == (1, 1, 8, 0)
+            assert values.dtype == mx.bfloat16
+        finally:
+            ssd.close()
+
     def test_validate_block_cache_data_cache_list(self, prefix_cache, mx):
         """Test _validate_block_cache_data with CacheList layers."""
         # CacheList as list format (last block)
