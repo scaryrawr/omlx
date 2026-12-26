@@ -2690,7 +2690,7 @@ class BlockAwarePrefixCache(CacheManager):
                     )
                     block_slices.append((marker, (ks, vs)))
                 elif handler.supports_block_slicing:
-                    # Standard 4D KV cache slicing
+                    # save_block copies slice views into owned bytes before queuing writes.
                     state = layer_state["state"]
                     if not isinstance(state, (list, tuple)) or len(state) < 2:
                         # Placeholder from boundary snapshot (skipped sliceable layer).
@@ -2718,9 +2718,7 @@ class BlockAwarePrefixCache(CacheManager):
                                 slices[info.sequence_axis] = slice(
                                     start_idx, actual_end
                                 )
-                                sliced_elements.append(
-                                    self._clone_tensor(elem[tuple(slices)])
-                                )
+                                sliced_elements.append(elem[tuple(slices)])
                             else:
                                 sliced_elements.append(
                                     self._clone_tensor(elem)
@@ -2770,13 +2768,7 @@ class BlockAwarePrefixCache(CacheManager):
                             keys_slice = keys[:, :, row_start:row_end, :]
                             values_slice = values[:, :, row_start:row_end, :]
 
-                    # Detach slices so block-level eviction can free memory
-                    block_slices.append(
-                        (
-                            self._clone_tensor(keys_slice),
-                            self._clone_tensor(values_slice),
-                        )
-                    )
+                    block_slices.append((keys_slice, values_slice))
                 elif CacheTypeRegistry.is_rotating_family(cache_type_name):
                     # RotatingKVCache: boundary-snapshot strategy, or live
                     # state only when the caller has verified nothing was

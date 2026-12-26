@@ -13,6 +13,7 @@ import types
 from pathlib import Path
 from unittest.mock import MagicMock, PropertyMock, patch
 
+import numpy as np
 import pytest
 
 import omlx.cache.prefix_cache as prefix_cache_module
@@ -286,6 +287,31 @@ class TestBlockAwarePrefixCache:
         assert hit_table is not None
         assert hit_table.block_ids == [table.block_ids[0]]
         assert remaining == tokens[4:]
+
+    def test_store_owns_bytes_after_slicing_strided_kv_views(self, tmp_path):
+        cache, _, ssd = self._make_ssd_prefix_cache(
+            tmp_path, hot_cache_max_bytes=1024**2, hot_cache_only=True
+        )
+        try:
+            keys = mx.arange(64, dtype=mx.float32).reshape(1, 2, 8, 4)
+            values = keys + 100
+            mx.eval(keys, values)
+            data = [{"state": (keys, values), "cache_type": "KVCache"}]
+            block = cache._extract_block_tensor_slice(data, 4, 8)
+            mx.eval(block)
+            for source, view in zip((keys, values), block[0], strict=True):
+                assert np.shares_memory(source, view)
+
+            table = cache.store_cache("store", list(range(8)), data)
+            np.asarray(keys).fill(-1)
+            np.asarray(values).fill(-1)
+            restored = cache.reconstruct_cache(table)
+            k, v = restored[0].keys_and_values()
+            expected = np.arange(64).reshape(1, 2, 8, 4)
+            np.testing.assert_array_equal(k, expected)
+            np.testing.assert_array_equal(v, expected + 100)
+        finally:
+            ssd.close()
 
     def test_exact_prefix_survives_ssd_manager_restart(self, tmp_path):
         """An exact static prefix includes its partial terminal block on SSD."""
