@@ -2434,6 +2434,8 @@ def test_trellis_plan_keeps_each_group_within_its_planned_bytes():
 
 
 _SEARCH_DIGESTS = {
+    "t1": "0532659ebfd3b0b9",
+    "t1p5": "5bdcf04c61c7cd39",
     "t2": "8a8b2077de80bea0",
     "t2p5": "441880dbbc92c817",
     "t3": "a697bf9d5f24042d",

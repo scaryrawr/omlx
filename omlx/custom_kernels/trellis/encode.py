@@ -4,7 +4,7 @@
 """Trellis tile search: the code states of a 16 x 16 tile with the lowest squared error.
 
 A tile is a ring of 64 steps of 4 values. The 1 and 1.5 bit searches keep one
-survivor per SIMD lane. From 2 bits up, the search keeps the ``KEEP[code]``
+survivor per thread. From 2 bits up, the search keeps the ``KEEP[code]``
 cheapest partial state sequences per step; the next beam is the cheapest
 successors by (cost bits, state), the parent of each the first of its bucket
 in beam order. Pass 1 runs on the ring rolled by 32 steps, pass 2 starts and
@@ -43,8 +43,8 @@ UNIT = {
     "t6": 0.036778420209884644,
 }
 KEEP = {
-    "t1": 32,
-    "t1p5": 32,
+    "t1": 128,
+    "t1p5": 128,
     "t2": 1024,
     "t2p5": 512,
     "t3": 128,
@@ -1033,51 +1033,77 @@ if (tid == 0) { status[tile] = status_v; npass[tile] = npass_total; }
 
 _NARROW_SEARCH = r"""
 const uint tile = threadgroup_position_in_grid.x;
-const uint lane = thread_index_in_simdgroup;
-threadgroup uint history[64][32];
-threadgroup uchar parent[64][32];
+const uint tid = thread_index_in_threadgroup;
+threadgroup uchar parent[64][K];
+threadgroup uint paths[2][K];
+threadgroup float costs[2][K];
+threadgroup uint midpoint[K];
+threadgroup uint seed;
+threadgroup uint winners[K / 32];
+threadgroup ushort symbols[64];
 constexpr uint count = 1u << KS;
-uint seed = lane * 0x9e3779b9u;
+constexpr uint stride = 13;
+static_assert(K >= count && K <= 256 && (K & (K - 1)) == 0);
 // Search across the seam first. The final pass must end with the same
 // 32 - KS bits that preceded its first symbol in the circular stream.
 for (int pass = 0; pass < 2; ++pass) {
-    uint state = seed;
-    float cost = pass && lane ? QINF : 0.0f;
+    paths[0][tid] = pass ? seed : tid * 0x9e3779b9u;
+    costs[0][tid] = pass && tid ? QINF : 0.0f;
     const int steps = pass ? 64 : 32;
+    float best = QINF;
     for (int t = 0; t < steps; ++t) {
         const int q = pass ? t : (t + 48) & 63;
         const float4 x = ((const device float4*)X)[tile * 64 + q];
-        float best = QINF;
+        best = QINF;
         uint next = 0, src = 0;
         const int shift = (63 - t) * KS;
         const int fixed = pass ? clamp(32 - int(KS) - shift, 0, int(KS)) : 0;
         const uint suffix = fixed ? (seed >> shift) & ((1u << fixed) - 1) : 0;
-        // Partition all parent/symbol pairs across the lanes, keeping
-        // one survivor per lane. Forced suffixes retain every parent.
+        // An odd stride permutes the beam for each symbol. This spreads
+        // siblings over different parent sets on the following step.
         const uint branches = count >> fixed;
+        threadgroup_barrier(mem_flags::mem_threadgroup);
         for (uint j = 0; j < branches; ++j) {
-            uint p = (lane + j) & 31;
+            uint p = (stride * tid + j) % K;
             uint symbol = (j << fixed) | suffix;
-            uint s = (simd_shuffle(state, ushort(p)) << KS) | symbol;
+            uint s = (paths[t & 1][p] << KS) | symbol;
             uint r = s * SYK[q & 3];
             uint w = (r & 0x87878787u) * 0x11u + r;
             float4 d = x - (float4(as_type<uchar4>(w)) - CEN) * UNIT;
-            float score = simd_shuffle(cost, ushort(p)) + dot(d, d);
+            float score = costs[t & 1][p] + dot(d, d);
             if (score < best) { best = score; next = s; src = p; }
         }
-        state = next;
-        cost = best;
-        history[t][lane] = state;
-        parent[t][lane] = uchar(src);
+        paths[1 - (t & 1)][tid] = next;
+        costs[1 - (t & 1)][tid] = best;
+        if (!pass && t == 15) midpoint[tid] = next;
+        parent[t][tid] = uchar(src);
     }
-    simdgroup_barrier(mem_flags::mem_threadgroup);
-    uint winner = simd_min(cost == simd_min(cost) ? lane : 32u);
-    for (int t = steps - 1; t >= (pass ? 0 : 16); --t) {
-        if (pass && lane == uint(t & 31)) states[tile * 64 + t] = history[t][winner];
-        winner = parent[t][winner];
+    uint winner = simd_min(best == simd_min(best) ? tid : uint(K));
+    if ((tid & 31) == 0) winners[tid / 32] = winner;
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+    if (tid == 0) {
+        for (int i = 1; i < K / 32; ++i) {
+            if (costs[0][winners[i]] < costs[0][winner]) winner = winners[i];
+        }
+        // A parent and child identify the symbol except at the constrained
+        // tail, whose complete symbols are in the final 32-bit window.
+        const uint tail = paths[0][winner];
+        for (int t = steps - 1; t >= (pass ? 0 : 16); --t) {
+            uint prev = parent[t][winner];
+            int shift = (63 - t) * KS;
+            symbols[t] = shift <= 32 - KS ? (tail >> shift) & (count - 1)
+                                          : (prev - stride * winner) % K;
+            winner = prev;
+        }
+        if (!pass) seed = midpoint[winner];
     }
-    if (!pass) seed = history[15][winner];
-    simdgroup_barrier(mem_flags::mem_threadgroup);
+    threadgroup_barrier(mem_flags::mem_threadgroup);
+}
+if (tid < 64) {
+    uint state = 0;
+    for (int i = 0; i * KS < 32; ++i)
+        state |= uint(symbols[(tid - i) & 63]) << (KS * i);
+    states[tile * 64 + tid] = state;
 }
 """
 
@@ -1136,7 +1162,7 @@ def _search_kernel(code: str):
             name=f"omlx_trellis_search_{code}",
             input_names=["X"],
             output_names=["states"],
-            source=f"constexpr int KS = {c['KS']};\n"
+            source=f"constexpr int KS = {c['KS']}, K = {c['K']};\n"
             f"constexpr float CEN = {c['CEN']}, UNIT = {c['UNIT']};\n" + _NARROW_SEARCH,
             header=_HEADER,
         )
@@ -1180,10 +1206,11 @@ def search(targets: mx.array, code: str) -> tuple[mx.array, mx.array, mx.array]:
     """
     b = targets.shape[0]
     if codes.SPEC[code]["W"] < 16:
+        threads = KEEP[code]
         (states,) = _search_kernel(code)(
             inputs=[targets.astype(mx.float32)],
-            grid=(b * 32, 1, 1),
-            threadgroup=(32, 1, 1),
+            grid=(b * threads, 1, 1),
+            threadgroup=(threads, 1, 1),
             output_shapes=[(b, 64)],
             output_dtypes=[mx.uint32],
         )
