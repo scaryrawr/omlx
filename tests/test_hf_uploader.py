@@ -261,6 +261,13 @@ class TestGenerateModelCard:
             "embedding table, or"
         ) in card
 
+    def test_extended_trellis_card_warns_even_for_an_older_name(self, tmp_path):
+        config = {"omlx_oqh": {"version": 2, "tensors": {"p": {"code": "t1p5"}}}}
+        card = _generate_model_card("Qwen-oQ1.5h", tmp_path, config)
+        assert "- oqx-trellis" in card.split("---")[1].splitlines()
+        assert "- oqh-trellis" not in card
+        assert "> This oQx checkpoint requires [scaryrawr/omlx]" in card
+
     def test_trellis_linears_report_logical_weights_and_tag(self, tmp_path):
         path = "language_model.model.layers.0.mlp.switch_mlp.down_proj"
         tensors = {

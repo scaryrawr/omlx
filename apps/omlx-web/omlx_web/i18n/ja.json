@@ -1,4 +1,5 @@
 {
+  "models.oq.extended_runtime": "oQx には scaryrawr/omlx が必要です",
   "cluster.device.ssh_user": "SSHユーザー名",
   "cluster.device.ssh_user_help": "リモートコンピューターのアカウントの短縮名を入力します。空白のままにすると、登録済みのログインまたは SSH 設定が使用されます。",
   "cluster.device.ssh_user_save": "SSHユーザー名を保存",

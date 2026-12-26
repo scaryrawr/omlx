@@ -2650,17 +2650,26 @@ class TestSearchModels:
         trellis.tags = ["mlx", "oqh-trellis"]
         plain = _make_mock_model("org/model-oQ2e", disk_size_bytes=4_000_000_000)
         plain.tags = ["mlx", "oq"]
+        extended = _make_mock_model("org/model-oQ1x", disk_size_bytes=3_000_000_000)
+        extended.tags = ["mlx", "oqx-trellis"]
 
         with patch("omlx.admin.hf_downloader.HfApi") as mock_api_cls:
             mock_api = MagicMock()
-            mock_api.list_models.return_value = [trellis, plain]
+            mock_api.list_models.return_value = [trellis, plain, extended]
             mock_api_cls.return_value = mock_api
 
             result = await HFDownloader.search_models(query="model")
 
         assert "tags" in mock_api.list_models.call_args[1]["expand"]
         flags = {m["repo_id"]: m["oqh_trellis"] for m in result["models"]}
-        assert flags == {"org/model-oQ2h": True, "org/model-oQ2e": False}
+        assert flags == {
+            "org/model-oQ2h": True,
+            "org/model-oQ2e": False,
+            "org/model-oQ1x": False,
+        }
+        assert [m["repo_id"] for m in result["models"] if m["oqx_trellis"]] == [
+            "org/model-oQ1x"
+        ]
 
     @pytest.mark.asyncio
     async def test_search_oqh_format_filters_by_trellis_tag(self):

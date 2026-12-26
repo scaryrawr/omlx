@@ -2650,6 +2650,13 @@ def test_flint_routed_experts_round_trip(tmp_path, monkeypatch, level):
     expected = {1: "t1", 1.5: "t1p5", 6: "t6"}
     if level in expected:
         assert {spec["code"] for spec in entries.values()} == {expected[level]}
+    if level < 2:
+        assert config[fmt.CONFIG_KEY]["variant"] == "extended"
+        assert config[fmt.CONFIG_KEY]["required_features"] == [
+            f"trellis_{expected[level]}"
+        ]
+    else:
+        assert "required_features" not in config[fmt.CONFIG_KEY]
     require_native(config)
     install_load_hook()
     apply_flint_decode_patch()

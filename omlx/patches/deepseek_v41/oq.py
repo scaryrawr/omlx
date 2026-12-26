@@ -766,10 +766,7 @@ def quantize(
         "quantization_report": report,
     }
     if oqh_report is not None:
-        config[oqh_format.CONFIG_KEY] = {
-            "version": oqh_format.TRELLIS_VERSION,
-            "tensors": oqh_report["entries"],
-        }
+        config[oqh_format.CONFIG_KEY] = oqh_format.trellis_config(oqh_report["entries"])
     for name in (
         "tokenizer.json",
         "tokenizer_config.json",

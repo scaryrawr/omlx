@@ -1009,8 +1009,13 @@ def _gguf_architecture(model) -> str | None:
     return architecture if isinstance(architecture, str) else None
 
 
-def _is_oqh_trellis(model) -> bool:
-    return oqh_format.TRELLIS_HUB_TAG in (getattr(model, "tags", None) or [])
+def _trellis_flags(model) -> dict[str, bool]:
+    tags = getattr(model, "tags", None) or []
+    extended = oqh_format.EXTENDED_HUB_TAG in tags
+    return {
+        "oqh_trellis": not extended and oqh_format.TRELLIS_HUB_TAG in tags,
+        "oqx_trellis": extended,
+    }
 
 
 def _fetch_safetensors_blob_bytes(api: HfApi, repo_id: str) -> int:
@@ -1518,7 +1523,7 @@ class HFDownloader(_QueuePersistenceMixin):
                         "repo_id": model.id,
                         "name": model.id.split("/")[-1],
                         "architecture": _gguf_architecture(model),
-                        "oqh_trellis": _is_oqh_trellis(model),
+                        **_trellis_flags(model),
                         "downloads": model.downloads or 0,
                         "likes": model.likes or 0,
                         "trending_score": model.trending_score or 0,
@@ -1645,7 +1650,7 @@ class HFDownloader(_QueuePersistenceMixin):
                     "repo_id": m.id,
                     "name": m.id,
                     "architecture": _gguf_architecture(m),
-                    "oqh_trellis": _is_oqh_trellis(m),
+                    **_trellis_flags(m),
                     "downloads": m.downloads or 0,
                     "likes": m.likes or 0,
                     "trending_score": m.trending_score or 0,

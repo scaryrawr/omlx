@@ -1,4 +1,5 @@
 {
+  "models.oq.extended_runtime": "oQx benötigt scaryrawr/omlx",
   "cluster.device.ssh_user": "SSH-Benutzername",
   "cluster.device.ssh_user_help": "Geben Sie den Kurznamen des Benutzerkontos auf dem entfernten Computer ein. Lassen Sie das Feld leer, um den bei der Registrierung hinterlegten Benutzernamen oder die SSH-Konfiguration zu verwenden.",
   "cluster.device.ssh_user_save": "SSH-Benutzernamen speichern",

@@ -1,4 +1,5 @@
 {
+  "models.oq.extended_runtime": "oQx 需要 scaryrawr/omlx",
   "cluster.device.ssh_user": "SSH 使用者名稱",
   "cluster.device.ssh_user_help": "輸入遠端電腦的帳號短名稱。留空則使用已登記的登入名稱或 SSH 設定。",
   "cluster.device.ssh_user_save": "儲存 SSH 使用者名稱",

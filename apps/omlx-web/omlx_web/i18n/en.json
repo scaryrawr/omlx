@@ -1,4 +1,5 @@
 {
+  "models.oq.extended_runtime": "oQx requires scaryrawr/omlx",
   "cluster.device.ssh_user": "SSH username",
   "cluster.device.ssh_user_help": "Enter the remote computer’s account short name. Leave blank to use the enrolled login or SSH configuration.",
   "cluster.device.ssh_user_save": "Save SSH username",

@@ -1,4 +1,5 @@
 {
+  "models.oq.extended_runtime": "Для oQx требуется scaryrawr/omlx",
   "cluster.device.ssh_user": "Имя пользователя SSH",
   "cluster.device.ssh_user_help": "Введите короткое имя учётной записи удалённого компьютера. Оставьте поле пустым, чтобы использовать зарегистрированную учётную запись или конфигурацию SSH.",
   "cluster.device.ssh_user_save": "Сохранить имя пользователя SSH",

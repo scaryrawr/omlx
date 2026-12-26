@@ -107,7 +107,9 @@ class QuantTask:
 
     @property
     def variant(self) -> str:
-        return "h" if self.hadamard else ("e" if self.enhanced else "")
+        return oqh_format.quant_variant(
+            self.oq_level, hadamard=self.hadamard, enhanced=self.enhanced
+        )
 
     def to_dict(self) -> dict:
         """Serialize task to JSON-compatible dict."""
@@ -547,8 +549,7 @@ class OQManager:
                 and task.status in _ACTIVE_STATUSES
             ):
                 raise ValueError(
-                    f"Quantization for '{model_name}' at oQ{oq_level:g}"
-                    f"{'h' if hadamard else ('e' if enhanced else '')} "
+                    f"Quantization for '{model_name}' at oQ{oq_level:g}{task.variant} "
                     f"({dtype}) is already in progress"
                 )
             # A failed job removes its output directory.
@@ -907,17 +908,18 @@ class OQManager:
     def _phase_label(phase: str, oq_level: float, variant: str = "") -> str:
         """Human-readable phase label."""
         oq_label = f"oQ{oq_level:g}{variant}"
+        trellis_label = "oQx" if variant == "x" else "oQh"
         labels = {
             "loading": "Loading model...",
             "imatrix": "Collecting oQe imatrix...",
             "quantizing": f"Quantizing to {oq_label}...",
             "refine": "Refining oQe codes...",
-            "oqh": "Writing oQh tensors...",
+            "oqh": f"Writing {trellis_label} tensors...",
             "saving": "Saving quantized model...",
         }
         if phase.startswith("oqh|"):
             _, pct, eta = phase.split("|")
-            return f"Writing oQh tensors: {pct}% ({eta} remaining)"
+            return f"Writing {trellis_label} tensors: {pct}% ({eta} remaining)"
         # Handle progress: "quantizing_eta|792|879|0:02"
         if phase.startswith("quantizing_eta|"):
             parts = phase.split("|")

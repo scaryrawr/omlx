@@ -765,6 +765,20 @@ class TestHelpers:
 
 
 class TestResolveOutputName:
+    def test_extended_trellis_suffix(self):
+        name = resolve_output_name(
+            "Qwen-oQ1.5h",
+            1.5,
+            enhanced=True,
+            hadamard=True,
+            preserve_mtp=True,
+            engram_precision="8",
+        )
+        assert name == "Qwen-oQ1.5x-engram8-mtp"
+        assert resolve_output_name(name, 1, hadamard=True) == "Qwen-oQ1x"
+        assert resolve_output_name(name, 1, enhanced=True) == "Qwen-oQ1e"
+        assert resolve_output_name(name, 2, hadamard=True) == "Qwen-oQ2h"
+
     def test_basic(self):
         assert resolve_output_name("Qwen3.5-122B-A10B", 4) == "Qwen3.5-122B-A10B-oQ4"
 

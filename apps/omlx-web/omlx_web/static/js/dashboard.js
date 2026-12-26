@@ -9062,7 +9062,17 @@
             },
 
             oqLevelLabel(level) {
-                return `oQ${level}${{oq: '', oqe: 'e', oqh: 'h'}[this.oqPrecision]}`;
+                const suffix = {oq: '', oqe: 'e', oqh: this.oqTrellisSuffix(level)};
+
+                return `oQ${level}${suffix[this.oqPrecision]}`;
+            },
+
+            oqTrellisSuffix(level) {
+                return level < 2 ? 'x' : 'h';
+            },
+
+            oqTrellisText(key) {
+                return window.t(key).replace('oQh', `oQ${this.oqTrellisSuffix(this.oqLevel)}`);
             },
 
             oqSelectedModelSupportsOqh() {

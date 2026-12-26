@@ -57,6 +57,7 @@ AFFINE_GROUP_SIZE = 128
 TENSOR_PARALLEL_TYPES = frozenset({"glm5_next", "deepseek_v41"})
 TRELLIS_VERSION = 2
 TRELLIS_HUB_TAG = "oqh-trellis"
+EXTENDED_HUB_TAG = "oqx-trellis"
 TRELLIS_TYPES = frozenset(
     {
         "flint",
@@ -75,6 +76,28 @@ TRELLIS_TYPES = frozenset(
         "mistral_large5",
     }
 )
+
+
+def quant_variant(level: float, *, hadamard: bool, enhanced: bool) -> str:
+    """Return the variant suffix for a requested oQ build."""
+    if hadamard:
+        return "x" if level < 2 else "h"
+    return "e" if enhanced else ""
+
+
+def extended_codes(entries: dict) -> list[str]:
+    """Identify trellis codes requiring the extended decoder, including older exports."""
+    return sorted({spec["code"] for spec in entries.values()} & {"t1", "t1p5"})
+
+
+def trellis_config(entries: dict) -> dict:
+    """Record the decoder requirements of the tensors actually exported."""
+    config = {"version": TRELLIS_VERSION, "tensors": entries}
+    required = extended_codes(entries)
+    if required:
+        config["variant"] = "extended"
+        config["required_features"] = [f"trellis_{code}" for code in required]
+    return config
 
 
 def block_for(in_dim: int, row_parallel: bool = False) -> int:

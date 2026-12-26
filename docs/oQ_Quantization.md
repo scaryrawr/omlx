@@ -1,12 +1,13 @@
 # oQ: oMLX Quantization
 
-oQ makes a full-precision model smaller. It comes in three grades.
+oQ makes a full-precision model smaller.
 
 | Grade | Format | Runs in | Choose it for |
 |---|---|---|---|
 | oQ | MLX affine | oMLX, mlx-lm, mlx-vlm, other MLX apps | Quick builds, widest compatibility |
 | oQe (enhanced) | MLX affine, better rounding | Same as oQ | Better quality, still standard MLX |
 | oQh (high precision) | oQh trellis codes | oMLX only | Best quality per size at low bits |
+| oQx (extended) | Sub-2-bit trellis codes | [scaryrawr/omlx](https://github.com/scaryrawr/omlx) | Experimental compression for large MoEs |
 
 - oQ and oQe are standard MLX models. Any MLX app can load them.
 - oQh is more accurate than oQe at the same size, most of all at 2 to 3.5 bits.
@@ -18,7 +19,7 @@ All grades are mixed precision. oQ measures each layer and gives more bits to th
 
 1. Open the admin dashboard and go to **Models > oQ Quantization**.
 2. Pick a **Source Model** and an **oQ Level**.
-3. Pick a **Precision**: oQ, oQe or oQh. oQe is the default. oQh shows only for models that support it.
+3. Pick a **Precision**. oQe is the default. On supported models the trellis option is labeled oQx below level 2 and oQh otherwise.
 4. Press **Start**. The queue shows progress and time left.
 
 The output goes to your model directory, for example `Qwen3.5-9B-oQ4e`. Start with **oQ4e** for most models. For low bits, use oQh if your model supports it.
@@ -45,7 +46,8 @@ Size in GB is about parameters × bits per weight ÷ 8. A 9B model at oQ4 is abo
 
 Use these levels when routed experts dominate the checkpoint. Check quality against the source on your own workload before relying on the output. The level describes the expert codes. Scales, protected layers, vision weights and offloaded tables can raise the overall bits per weight considerably.
 
-- **oQ1h and oQ1.5h** use the oMLX v2 trellis loader. A 16 × 16 tile at 1 or 1.5 bits takes 8 or 12 packed 32-bit words respectively. Gate/up and down share a code within each routed expert layer. The planner can spend spare bytes from other groups on sensitive expert layers, so the average code width can exceed the selected level. Older oMLX versions cannot decode these widths.
+- **oQ1x and oQ1.5x** require [scaryrawr/omlx](https://github.com/scaryrawr/omlx). The `x` suffix identifies extended trellis support. Earlier experimental builds named `oQ1h` or `oQ1.5h` still load in this fork. Renaming a checkpoint does not change which decoder it needs.
+- A 16 × 16 tile at 1 or 1.5 bits takes 8 or 12 packed 32-bit words respectively. Gate/up and down share a code within each routed expert layer. The planner can spend spare bytes from other groups on sensitive expert layers, so the average code width can exceed the selected level.
 - For routed experts encoded below 2 bits, the converter adjusts the stored row scales to restore each matrix's original Frobenius norm. This adds no checkpoint bytes or inference steps.
 - **oQ1e** uses binary MLX affine weights. **oQ1.5e** raises routed down projections to 2 bits. At group size 64, two 16-bit metadata values per group add 0.5 bits per weight. Loading requires one-bit MLX support, including `gather_qmm` for experts. Some mlx-vlm releases only load one-bit dense layers; this fork handles stacked experts too.
 

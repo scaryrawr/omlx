@@ -282,11 +282,22 @@ def _generate_model_card(
     has_mtp = "MTP head" in components or draft is not None
     oqh = config.get(oqh_format.CONFIG_KEY) or {}
     trellis = oqh.get("version") == oqh_format.TRELLIS_VERSION
+    extended = trellis and bool(oqh_format.extended_codes(oqh.get("tensors", {})))
     tags = ["mlx", "oq", "quantized"]
-    tags += [oqh_format.TRELLIS_HUB_TAG] if trellis else []
+    if trellis:
+        tags.append(
+            oqh_format.EXTENDED_HUB_TAG if extended else oqh_format.TRELLIS_HUB_TAG
+        )
     tags += ["mtp"] if has_mtp else []
     lines = ["---", "library_name: mlx", "tags:", *(f"- {tag}" for tag in tags)]
     lines += ["---", "", f"# {model_name}", ""]
+    if extended:
+        lines += [
+            "> [!IMPORTANT]",
+            "> This oQx checkpoint requires [scaryrawr/omlx](https://github.com/scaryrawr/omlx) "
+            "with sub-2-bit trellis support. Standard oMLX releases cannot decode these weights.",
+            "",
+        ]
     if redownload_notice:
         today = date.today().isoformat()
         lines += [_REDOWNLOAD_NOTICE.format(date=today, version=__version__), ""]
@@ -295,8 +306,9 @@ def _generate_model_card(
     )
     if engram and all(table.get("mode") == "mxfp8" for table in engram):
         lines += ["N-gram (Engram) tables are kept at the original FP8 precision.", ""]
+    owner = "scaryrawr" if extended else "jundot"
     lines += [
-        "This model was quantized using [oQ](https://github.com/jundot/omlx) "
+        f"This model was quantized using [oQ](https://github.com/{owner}/omlx) "
         f"(oMLX v{__version__}) mixed-precision quantization.",
         "",
     ]

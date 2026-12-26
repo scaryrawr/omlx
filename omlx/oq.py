@@ -43,7 +43,6 @@ try:
     from mlx_lm.utils import _get_classes
 
     from omlx import oq_sensitivity
-    from omlx.oqh import format as oqh_format
     from omlx.oqh import remote_search
     from omlx.oqh import targets as oqh_targets
     from omlx.oqh.writer import OqhWriter
@@ -89,6 +88,7 @@ from omlx.model_discovery import (
     decision_kind,
 )
 from omlx.model_settings import QWEN4_EXP_MODEL_TYPES, is_qwen4_exp_model_type
+from omlx.oqh import format as oqh_format
 from omlx.patches.bailing_moe_v3_vl import MODEL_TYPE as LING_VL_MODEL_TYPE
 from omlx.patches.bailing_moe_v3_vl import apply_ling_vl_patch, with_nextn_default
 
@@ -2526,7 +2526,7 @@ def keeps_bundled_draft(source: str | Path, text_only: bool = False) -> bool:
 
 def resolve_output_name(
     model_name: str,
-    oq_level: int,
+    oq_level: float,
     dtype: str = "bfloat16",
     preserve_mtp: bool = False,
     enhanced: bool = False,
@@ -2553,7 +2553,7 @@ def resolve_output_name(
             + preserve_mtp -> "DeepSeek-V4.1-Flash-oQ4e-ngram-mtp"
     """
     pattern = re.compile(
-        r"-(oQ[\d.]+[eh]?|[0-9]+[_-]?bit|fp\d+|bf\d+|engram(?:8|16)|ngram|mtp)$",
+        r"-(oQ[\d.]+[ehx]?|[0-9]+[_-]?bit|fp\d+|bf\d+|engram(?:8|16)|ngram|mtp)$",
         flags=re.IGNORECASE,
     )
     base = model_name
@@ -2562,8 +2562,8 @@ def resolve_output_name(
         if new == base:
             break
         base = new
-    level_str = f"{oq_level:g}"
-    suffix = f"-oQ{level_str}{'h' if hadamard else ('e' if enhanced else '')}"
+    variant = oqh_format.quant_variant(oq_level, hadamard=hadamard, enhanced=enhanced)
+    suffix = f"-oQ{oq_level:g}{variant}"
     if dtype == "float16":
         suffix += "-fp16"
     if preserve_ngram_table:
@@ -9301,10 +9301,9 @@ def quantize_oq_streaming(
     output_config["quantization"] = quant_info
     output_config["quantization_config"] = quant_info
     if oqh_report is not None:
-        output_config[oqh_format.CONFIG_KEY] = {
-            "version": oqh_format.TRELLIS_VERSION,
-            "tensors": oqh_report.pop("entries"),
-        }
+        output_config[oqh_format.CONFIG_KEY] = oqh_format.trellis_config(
+            oqh_report.pop("entries")
+        )
         if imatrix_report is not None:
             imatrix_report["oqh"] = oqh_report
     if minimax_nvfp4_experts:
