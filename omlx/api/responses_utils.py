@@ -547,16 +547,7 @@ def _tool_defer_loading(tool: ResponsesTool) -> bool:
     return bool(extra.get("defer_loading"))
 
 
-def _tool_search_declaration(
-    tool: ResponsesTool, enabled: bool
-) -> dict[str, Any] | None:
-    """Render a declared tool_search tool as a model-visible function.
-
-    Deferred tools are unreachable without the discovery round trip, so the
-    declaration is only surfaced when Responses tool search is enabled.
-    """
-    if not enabled:
-        return None
+def _tool_search_declaration(tool: ResponsesTool) -> dict[str, Any]:
     func_def: dict[str, Any] = {"name": TOOL_SEARCH_TOOL_NAME}
     func_def["description"] = tool.description or (
         "Search for deferred tools by name, description, or parameter. "
@@ -589,7 +580,6 @@ def convert_responses_tools(
     declared: Iterable[str] = (),
     *,
     deferred: DeferredToolSet | None = None,
-    tool_search_enabled: bool = False,
 ) -> list[dict[str, Any]] | None:
     """Convert Responses API flat tool format to Chat Completions nested format.
 
@@ -604,18 +594,18 @@ def convert_responses_tools(
     A member already in ``aliases`` keeps its wire name, and new wire names
     avoid the ones in ``declared``.
 
-    With tool search enabled and declared, tools flagged ``defer_loading``
+    With tool search declared, tools flagged ``defer_loading``
     are excluded from the active list. When ``deferred`` is supplied they are
     registered there for tool_search instead, and their wire-name alias is
     still recorded so a later call resolves to (namespace, name).
-    ``tool_search_enabled`` renders a declared tool_search tool as a callable
-    function. Non-function tool types (local_shell, mcp, web_search, etc.)
+    A declared tool_search tool is rendered as a callable function.
+    Non-function tool types (local_shell, mcp, web_search, etc.)
     are skipped since they are not supported by local model chat templates.
     """
     if not tools:
         return None
 
-    defer_tools = tool_search_enabled and any(t.type == "tool_search" for t in tools)
+    defer_tools = any(t.type == "tool_search" for t in tools)
     result = []
     known = {identity: wire for wire, identity in (aliases or {}).items()}
     taken = {
@@ -627,9 +617,7 @@ def convert_responses_tools(
     taken.update(declared)
     for tool in tools:
         if tool.type == "tool_search":
-            declaration = _tool_search_declaration(tool, tool_search_enabled)
-            if declaration:
-                result.append(declaration)
+            result.append(_tool_search_declaration(tool))
             continue
         if tool.type == "namespace" and tool.name:
             for member in getattr(tool, "tools", None) or []:

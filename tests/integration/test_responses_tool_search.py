@@ -251,13 +251,13 @@ def _body(response, stream):
 
 @pytest.fixture()
 def make_client():
-    """Build a TestClient over a scripted engine with the feature flag set."""
+    """Build a TestClient over a scripted engine."""
     from omlx.api.responses_utils import ResponseStore
     from omlx.server import _server_state, app
 
     originals = {}
 
-    def _make(rounds, *, enabled=True):
+    def _make(rounds):
         engine = ScriptedEngine(rounds)
         originals.update(
             engine_pool=_server_state.engine_pool,
@@ -274,7 +274,6 @@ def make_client():
         _server_state.responses_store = ResponseStore()
         _server_state.global_settings = SimpleNamespace(
             server=SimpleNamespace(
-                responses_tool_search=enabled,
                 preserve_mid_system_cache=True,
                 sse_keepalive_mode="chunk",
             ),
@@ -444,15 +443,17 @@ class TestServerSideToolSearch:
             assert [e["output_index"] for e in done] == list(range(len(done)))
             assert [e["item"] for e in done] == body["output"]
 
-    def test_deferred_tools_remain_callable_when_disabled(self, make_client):
-        client, engine = make_client([MockOutput(text="ok")], enabled=False)
+    def test_deferred_tools_remain_callable_without_search_declaration(
+        self, make_client
+    ):
+        client, engine = make_client([MockOutput(text="ok")])
         resp = client.post(
             "/v1/responses",
             json={
                 "model": "test-model",
                 "input": "hi",
                 "store": False,
-                "tools": [CORE_TOOL, CALENDAR_DEFERRED, TOOL_SEARCH_DECL],
+                "tools": [CORE_TOOL, CALENDAR_DEFERRED],
             },
         )
         assert resp.status_code == 200
@@ -1041,9 +1042,7 @@ class TestHostedSearchContinuation:
             tools=[CALENDAR_DEFERRED, {"type": "tool_search"}],
         )
         pool = DeferredToolSet()
-        tools = convert_responses_tools(
-            request.tools, deferred=pool, tool_search_enabled=True
-        )
+        tools = convert_responses_tools(request.tools, deferred=pool)
         generator = server.stream_responses_api(
             engine,
             [{"role": "user", "content": "find calendar"}],
@@ -1101,15 +1100,12 @@ class TestHostedSearchContinuation:
             await generator.aclose()
 
     @pytest.mark.asyncio
-    @pytest.mark.parametrize("enabled", [False, True])
-    async def test_codex_catalog_reads_capability_from_server_status(
-        self, make_client, enabled
-    ):
+    async def test_codex_catalog_advertises_tool_search(self, make_client):
         from omlx import server
         from omlx.integrations.base import IntegrationContext
         from omlx.integrations.codex import codex_model_catalog
 
-        make_client([], enabled=enabled)
+        make_client([])
         status = await server.list_models_status()
         catalog = codex_model_catalog(
             IntegrationContext(
@@ -1119,7 +1115,7 @@ class TestHostedSearchContinuation:
                 models_status_map={model["id"]: model for model in status["models"]},
             )
         )
-        assert catalog["models"][0]["supports_search_tool"] is enabled
+        assert catalog["models"][0]["supports_search_tool"] is True
 
     @pytest.mark.parametrize("stream", [False, True])
     def test_hosted_search_rounds_are_bounded(self, make_client, stream):

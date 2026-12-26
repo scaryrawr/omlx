@@ -2277,7 +2277,6 @@ class TestHasCliOverrides:
             ("paged_ssd_cache_max_size", "2GB"),
             ("hot_cache_max_size", "1GB"),
             ("no_cache", True),
-            ("responses_tool_search", True),
             ("initial_cache_blocks", 64),
             ("tls_port", 9443),
             ("tls_cert", "/tmp/chain.pem"),

@@ -436,15 +436,14 @@ user-set compaction limit can trigger earlier compaction. Relaunch Codex after
 changing server context limits; already-running sessions can retain older model
 metadata.
 
-Deferred tool loading is opt-in. Start the server with `--responses-tool-search`
-(or set `server.responses_tool_search` to `true` in `settings.json`), then relaunch
-Codex through oMLX to refresh its `supports_search_tool` catalog capability.
-Deferred function schemas stay out of the model prompt until discovered.
+Deferred tool loading is supported by default, and generated Codex catalogs
+advertise `supports_search_tool`. When a request declares `tool_search`, deferred
+function schemas stay out of the model prompt until discovered.
 Hosted `tool_search` runs BM25 search on the server (eight results by default);
 explicit `execution: "client"` searches are handed back to Codex. Loaded tools
 remain available through `previous_response_id` chains or replayed
-`tool_search_output` history. With the setting off, declared functions remain
-eagerly loaded and the catalog does not advertise search support.
+`tool_search_output` history. Without a `tool_search` declaration, functions
+remain eagerly loaded.
 
 Requires a Codex version supporting
 [`model_catalog_json`](https://developers.openai.com/codex/config-reference/#model_catalog_json).

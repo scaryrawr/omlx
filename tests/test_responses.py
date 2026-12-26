@@ -1646,29 +1646,26 @@ class TestDeferredToolConversion:
                     ),
                     ResponsesTool(type="tool_search"),
                 ],
-                tool_search_enabled=True,
             )
 
-    @pytest.mark.parametrize("enabled", [False, True])
     @pytest.mark.parametrize("declared", [False, True])
     @pytest.mark.parametrize("deferred", [False, True])
-    def test_flat_tool_search_name_cannot_collide_with_enabled_discovery(
-        self, enabled, declared, deferred
+    def test_flat_tool_search_name_cannot_collide_with_discovery(
+        self, declared, deferred
     ):
         from omlx.exceptions import InvalidRequestError
 
         tools = [ResponsesTool(name="tool_search", defer_loading=deferred)]
         if declared:
             tools.append(ResponsesTool(type="tool_search"))
-        if enabled and declared:
+        if declared:
             with pytest.raises(InvalidRequestError, match="reserved"):
-                convert_responses_tools(tools, tool_search_enabled=enabled)
+                convert_responses_tools(tools)
         else:
-            active = convert_responses_tools(tools, tool_search_enabled=enabled)
+            active = convert_responses_tools(tools)
             assert [tool["function"]["name"] for tool in active] == ["tool_search"]
 
-    @pytest.mark.parametrize("enabled", [False, True])
-    def test_deferral_requires_an_enabled_search_declaration(self, enabled):
+    def test_deferral_requires_a_search_declaration(self):
         from omlx.api.responses_tool_search import DeferredToolSet
 
         pool = DeferredToolSet()
@@ -1681,7 +1678,6 @@ class TestDeferredToolConversion:
                 ),
             ],
             deferred=pool,
-            tool_search_enabled=enabled,
         )
         assert {tool["function"]["name"] for tool in active} == {
             "planning_center__calendar_events",
@@ -1703,7 +1699,6 @@ class TestDeferredToolConversion:
             [ResponsesTool(**t) for t in tools],
             aliases,
             deferred=deferred,
-            tool_search_enabled=True,
         )
         names = {t["function"]["name"] for t in active}
         assert names == {"shell", "tool_search"}
@@ -1732,7 +1727,6 @@ class TestDeferredToolConversion:
                 ResponsesTool(type="tool_search"),
             ],
             deferred=deferred,
-            tool_search_enabled=True,
         )
         assert [t["function"]["name"] for t in active] == ["visible", "tool_search"]
         assert "secret_tool" in deferred
@@ -1746,7 +1740,6 @@ class TestDeferredToolConversion:
         active = convert_responses_tools(
             [ResponsesTool(**ns), ResponsesTool(type="tool_search")],
             deferred=deferred,
-            tool_search_enabled=True,
         )
         assert [t["function"]["name"] for t in active] == [
             "planning_center__eager_two",
@@ -1754,7 +1747,7 @@ class TestDeferredToolConversion:
         ]
         assert "planning_center__deferred_one" in deferred
 
-    def test_tool_search_declaration_rendered_when_enabled(self):
+    def test_tool_search_declaration_rendered_by_default(self):
         declared = {
             "type": "tool_search",
             "execution": "client",
@@ -1765,18 +1758,9 @@ class TestDeferredToolConversion:
                 "required": ["query"],
             },
         }
-        active = convert_responses_tools(
-            [ResponsesTool(**declared)], tool_search_enabled=True
-        )
+        active = convert_responses_tools([ResponsesTool(**declared)])
         assert active and active[0]["function"]["name"] == "tool_search"
         assert active[0]["function"]["description"] == "# Tool discovery"
-
-    def test_tool_search_declaration_skipped_when_disabled(self):
-        active = convert_responses_tools(
-            [ResponsesTool(**{"type": "tool_search", "execution": "client"})],
-            tool_search_enabled=False,
-        )
-        assert active is None
 
 
 class TestToolSearchBM25:
@@ -1894,7 +1878,6 @@ class TestToolSearchHistory:
             [ResponsesTool(**namespace), ResponsesTool(type="tool_search")],
             aliases,
             deferred=pool,
-            tool_search_enabled=True,
         )
         flat_name = "planning_center__calendar_events"
         parameters = {"type": "object", "properties": {"flat_arg": {"type": "string"}}}
@@ -1941,9 +1924,7 @@ class TestToolSearchHistory:
             else function
         )
         aliases, pool = {}, DeferredToolSet()
-        eager = convert_responses_tools(
-            [ResponsesTool(**tool)], aliases, deferred=pool, tool_search_enabled=True
-        )
+        eager = convert_responses_tools([ResponsesTool(**tool)], aliases, deferred=pool)
         state = ToolSearchState(enabled=True, pool=pool)
         state.restore_loaded(
             [{"type": "function", "name": "lookup", "parameters": {}}],
@@ -2051,7 +2032,6 @@ class TestToolSearchHistory:
             ],
             aliases,
             deferred=pool,
-            tool_search_enabled=True,
         )
         state = ToolSearchState(enabled=True, pool=pool)
         state.run_search({"query": "calendar"})
@@ -2109,7 +2089,6 @@ class TestToolSearchHistory:
             ],
             aliases,
             deferred=pool,
-            tool_search_enabled=True,
         )
         state = ToolSearchState(enabled=True, pool=pool)
         state.run_search({"query": "calendar"})

@@ -4450,7 +4450,6 @@ async def list_models_status(_: bool = Depends(verify_api_key)):
         m["max_context_window"] = get_max_context_window(model_id)
         # The chat UI's stops, for clients that offer effort per model.
         m["reasoning_levels"] = reasoning_levels(m)
-        m["responses_tool_search"] = _responses_tool_search_enabled()
         source_model_id = m.get("source_model_id") or model_id
 
         # Let clients advertise thinking per model/profile instead of guessing
@@ -9371,17 +9370,6 @@ def _store_response_state(
     _server_state.responses_store.put(public_response["id"], record)
 
 
-def _responses_tool_search_enabled() -> bool:
-    """Global Responses deferred-tool/tool_search feature flag."""
-    return bool(
-        getattr(
-            getattr(_server_state.global_settings, "server", None),
-            "responses_tool_search",
-            False,
-        )
-    )
-
-
 def _resolve_chain_loaded_tool_specs(previous_response_id: str) -> list[dict]:
     """Walk a previous_response_id chain collecting loaded deferred specs."""
     snapshots: list[list[dict]] = []
@@ -9615,42 +9603,35 @@ async def create_response(
 
         # Convert tools: flat → nested. namespace_aliases maps each expanded
         # namespace member's wire name back for the return path.
-        search_enabled = _responses_tool_search_enabled()
         namespace_aliases: dict = {}
         deferred_tools = DeferredToolSet()
         openai_tools = convert_responses_tools(
             request.tools,
             namespace_aliases,
             deferred=deferred_tools,
-            tool_search_enabled=search_enabled,
         )
 
-        ts_state: ToolSearchState | None = None
-        if search_enabled:
-            # Tools loaded by earlier tool_search rounds: Codex replays
-            # tool_search_output items in full history, while
-            # previous_response_id chains carry them in stored state.
-            loaded_specs = collect_tool_search_results(request.input)
-            if request.previous_response_id:
-                loaded_specs = (
-                    _resolve_chain_loaded_tool_specs(request.previous_response_id)
-                    + loaded_specs
-                )
-            declaration = next(
-                (tool for tool in request.tools or [] if tool.type == "tool_search"),
-                None,
+        # Codex replays tool_search_output history; previous_response_id
+        # chains carry the loaded schemas in stored state.
+        loaded_specs = collect_tool_search_results(request.input)
+        if request.previous_response_id:
+            loaded_specs = (
+                _resolve_chain_loaded_tool_specs(request.previous_response_id)
+                + loaded_specs
             )
-            ts_state = ToolSearchState(
-                enabled=declaration is not None,
-                pool=deferred_tools,
-                execution=getattr(declaration, "execution", None) or "server",
-            )
-            ts_state.restore_loaded(loaded_specs, namespace_aliases, openai_tools or [])
-            # Loaded tools become part of the active tool set — rendered with
-            # full schemas from this turn onward.
-            loaded_defs = ts_state.loaded_tool_defs()
-            if loaded_defs:
-                openai_tools = (openai_tools or []) + loaded_defs
+        declaration = next(
+            (tool for tool in request.tools or [] if tool.type == "tool_search"),
+            None,
+        )
+        ts_state = ToolSearchState(
+            enabled=declaration is not None,
+            pool=deferred_tools,
+            execution=(declaration.execution or "server") if declaration else "server",
+        )
+        ts_state.restore_loaded(loaded_specs, namespace_aliases, openai_tools or [])
+        loaded_defs = ts_state.loaded_tool_defs()
+        if loaded_defs:
+            openai_tools = (openai_tools or []) + loaded_defs
         is_diffusion = getattr(engine, "is_diffusion_model", False)
         tools_disabled = (
             request.tool_choice == "none"
@@ -9732,7 +9713,7 @@ async def create_response(
         # returns plain dicts in {"role": str, "content": str} format.
         # Those extract functions expect Pydantic Message objects from OpenAI/Anthropic requests.
 
-        if tools_disabled and ts_state is not None:
+        if tools_disabled:
             ts_state.enabled = False
         effective_tools = None if tools_disabled else openai_tools
         tools_for_template = (
@@ -10109,8 +10090,7 @@ async def create_response(
                                 pass
 
                 if (
-                    ts_state is not None
-                    and ts_state.enabled
+                    ts_state.enabled
                     and ts_state.execution == "server"
                     and search_rounds >= max_search_rounds
                     and any(
@@ -10130,7 +10110,6 @@ async def create_response(
                 # matched tools promoted into the active tool set.
                 if (
                     not tools_disabled
-                    and ts_state is not None
                     and ts_state.enabled
                     and ts_state.execution == "server"
                     and tool_calls
@@ -10230,8 +10209,7 @@ async def create_response(
                         continue
                     namespace, name = split_namespace_tool_name(name, namespace_aliases)
                     if (
-                        ts_state is not None
-                        and ts_state.enabled
+                        ts_state.enabled
                         and ts_state.execution == "client"
                         and namespace is None
                         and name == TOOL_SEARCH_TOOL_NAME
@@ -10289,9 +10267,7 @@ async def create_response(
                 _store_response_state(
                     response_obj.model_dump(exclude_none=True),
                     input_messages=current_input_messages,
-                    loaded_tool_specs=(
-                        ts_state.serialize_loaded_specs() if ts_state else None
-                    ),
+                    loaded_tool_specs=ts_state.serialize_loaded_specs(),
                 )
 
             return response_obj.model_dump_json()
