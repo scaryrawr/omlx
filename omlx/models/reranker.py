@@ -43,7 +43,11 @@ from ..utils.model_loading import (
     ensure_model_code_trusted,
     normalize_encoder_quantization_config,
 )
-from .base_model import ENCODER_BATCH_TOKEN_BUDGET, token_budget_batches
+from .base_model import (
+    ENCODER_BATCH_TOKEN_BUDGET,
+    token_budget_batches,
+    uses_compiled_forward,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -1340,7 +1344,11 @@ class MLXRerankerModel:
         self, input_ids: mx.array, attention_mask: mx.array
     ) -> mx.array:
         """Run one padded batch and return its classification logits."""
-        if self._is_compiled and self._compiled_seq_logits is not None:
+        if (
+            self._is_compiled
+            and self._compiled_seq_logits is not None
+            and uses_compiled_forward(input_ids)
+        ):
             try:
                 return self._compiled_seq_logits(
                     {"input_ids": input_ids, "attention_mask": attention_mask}

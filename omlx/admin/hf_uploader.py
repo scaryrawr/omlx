@@ -21,7 +21,11 @@ from pathlib import Path
 
 from huggingface_hub.errors import LocalTokenNotFoundError
 
-from ..model_discovery import CLEF_HEAD_WEIGHTS, D3_READOUT_WEIGHTS
+from ..model_discovery import (
+    CLEF_HEAD_WEIGHTS,
+    D3_READOUT_WEIGHTS,
+    model_directory_access_error,
+)
 from ..oq import (
     _is_audio_tensor,
     _is_mtp_tensor,
@@ -674,7 +678,7 @@ class HFUploader:
             seen: set[str] = set()
 
             for model_dir in self._model_dirs:
-                if not model_dir.exists():
+                if model_directory_access_error(model_dir) is not None:
                     continue
                 for subdir in sorted(model_dir.iterdir()):
                     if not subdir.is_dir():
@@ -725,7 +729,7 @@ class HFUploader:
             seen: set[str] = set()
 
             for model_dir in self._model_dirs:
-                if not model_dir.exists():
+                if model_directory_access_error(model_dir) is not None:
                     continue
                 for subdir in sorted(model_dir.iterdir()):
                     if not subdir.is_dir():

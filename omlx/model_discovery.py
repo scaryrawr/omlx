@@ -46,6 +46,7 @@ from .model_classification import (
 from .model_settings import QWEN4_EXP_MODEL_TYPES
 from .patches.inkling2 import INKLING2_MODEL_TYPES
 from .patches.mistral_large5 import config as mistral_large5
+from .settings import create_model_dir
 from .utils.safetensors_shards import select_safetensors_weight_files
 from .video_registry import detect_video_family, load_video_spec
 from .weight_storage import open_weights, original_size, tensor_keys
@@ -156,6 +157,7 @@ VLM_MODEL_TYPES = {
 # models and adapts their language model to oMLX's scheduler.
 VLM_NATIVE_TEXT_MODEL_TYPES = {
     "cohere2_moe",
+    "kolibri1",
     "minicpm5_moe",
     "flint",
     # Same mlx-vlm text tower as LFM3-VL, LFM3-Audio and LFM3-Omni.
@@ -2069,11 +2071,10 @@ def model_directory_access_error(path: Path) -> str | None:
 def model_directory_write_error(path: Path, *, create: bool = False) -> str | None:
     """Return a user-facing error if a model directory cannot be written."""
     try:
-        if not path.exists():
-            if create:
-                path.mkdir(parents=True, exist_ok=True)
-            else:
-                return f"Model directory does not exist: {path}"
+        if create:
+            create_model_dir(path)
+        elif not path.exists():
+            return f"Model directory does not exist: {path}"
         if not path.is_dir():
             return f"Model directory is not a directory: {path}"
     except OSError as e:

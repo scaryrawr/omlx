@@ -163,6 +163,7 @@ class VLMModelAdapter(nn.Module):
         self._qwen4_step_text_positions = False
         # Full prompt ids for the next prefill call (see bind_prefill_prompt_ids).
         self._prefill_prompt_ids: list[int] | None = None
+        self.suppress_token_ids: tuple[int, ...] = ()
         # Native-head MTP reuses mlx-lm's GenerationBatch. Embeddings-prefilled
         # rows stay on standard decode because prompt-history priming skips
         # inputs_embeds forwards.
@@ -977,6 +978,13 @@ class VLMModelAdapter(nn.Module):
             prompt_priming.maybe_capture(
                 self, input_ids, result.hidden_states[-1], cache
             )
+        if self.suppress_token_ids and not skip_lm_head:
+            logits = (
+                result[0]
+                if isinstance(result, tuple)
+                else getattr(result, "logits", result)
+            )
+            logits[..., list(self.suppress_token_ids)] = -mx.inf
         if return_hidden and hasattr(result, "logits"):
             return result
         if hasattr(result, "logits"):

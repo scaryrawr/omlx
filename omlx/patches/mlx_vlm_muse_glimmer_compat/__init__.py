@@ -15,6 +15,7 @@ from mlx_vlm.models.cache import (
     RotatingKVCache,
 )
 
+from ...affine4 import Affine4KVCache
 from ..mlx_lm_mtp import packed_rows
 from ..qwen35_deferred_realign import tails
 from ..qwen35_verify_qmm import _is_armed as is_verify_armed
@@ -160,11 +161,13 @@ def _packed_attention(self, x, spans, cache, layout):
         keys = self.rope(keys, offset=layout.positions)
     keys, values = cache.append_rows(keys.squeeze(2), values, layout)
     packed = queries.transpose(2, 1, 0, 3)
-    if span_attention.reads(packed, keys):
+    if isinstance(keys, mx.array) and span_attention.reads(packed, keys):
         output = span_attention.span_attention(
             packed, keys, values, self.scale, spans, layout.leads, gate
         )
         return project(output, self.o_proj)[0]
+    if not isinstance(keys, mx.array):
+        keys, values = cache.dequantize(keys_state=keys, values_state=values)
     columns = mx.arange(keys.shape[2])
     seen = (columns >= spans[:, :1]) & (columns < spans[:, 1:2])
     behind = mx.clip(spans[:, 1:2] - 1 - columns, 0, 31)
@@ -191,6 +194,22 @@ def apply_mlx_vlm_muse_glimmer_compat_patch() -> bool:
 
     module = importlib.import_module("mlx_vlm.models.muse_glimmer")
     module.Model.encode_image = encode_image
+    module.Model.bf16_only_prefixes = (
+        "vision_tower.",
+        "vision_adapter.",
+        "vision_projection.",
+    )
+    processing = importlib.import_module(
+        "mlx_vlm.models.muse_glimmer.processing_muse_glimmer"
+    )
+    original_processor = processing.MuseGlimmerProcessor.__call__
+
+    def process(self, *args, add_special_tokens=False, **kwargs):
+        return original_processor(
+            self, *args, add_special_tokens=add_special_tokens, **kwargs
+        )
+
+    processing.MuseGlimmerProcessor.__call__ = process
     language = importlib.import_module("mlx_vlm.models.muse_glimmer.language")
     original_norm = language.CenteredRMSNorm.__call__
     original_cache = language.LanguageModel.make_cache
@@ -297,7 +316,11 @@ def apply_mlx_vlm_muse_glimmer_compat_patch() -> bool:
         return project(language.swiglu(gate, up), self.down_proj)[0]
 
     def packs_rows(cache):
-        return all(hasattr(type(layer), "open_rows") for layer in cache)
+        return all(
+            hasattr(type(layer), "open_rows")
+            and (not isinstance(layer, Affine4KVCache) or layer.attends_rows())
+            for layer in cache
+        )
 
     def takes_spans(self):
         return span_attention.takes(

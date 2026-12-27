@@ -17,6 +17,7 @@ from ..moe_routes import sort_routes
 from ..qwen35_verify_qmm import is_row_exact_armed
 from .config import TextConfig
 from .kernels import (
+    a8_or_none,
     clamped_relu2_fast,
     mxfp4_relu2,
     mxfp4_switch_mlp,
@@ -189,17 +190,19 @@ class SwitchClampedReLU2MLP(nn.Module):
         if do_sort:
             x_tok, row_map, idx, inv_order = sort_routes(x, indices)
             if type(w) is QuantizedSwitchLinear:
-                h = sorted_gather_qmm_rows(
-                    x_tok,
-                    row_map,
-                    w.weight,
-                    w.scales,
-                    w.get("biases"),
-                    idx,
-                    group_size=w.group_size,
-                    bits=w.bits,
-                    mode=w.mode,
-                )
+                h = a8_or_none(w, x_tok, row_map, idx)
+                if h is None:
+                    h = sorted_gather_qmm_rows(
+                        x_tok,
+                        row_map,
+                        w.weight,
+                        w.scales,
+                        w.get("biases"),
+                        idx,
+                        group_size=w.group_size,
+                        bits=w.bits,
+                        mode=w.mode,
+                    )
             x = x_tok[row_map]
         if fused:
             h = mxfp4_relu2(x, w.weight, w.scales, indices, self.clamp_scale)
@@ -379,12 +382,30 @@ class MistralLatentMoE(nn.Module):
         )
         return inds, weights
 
-    def __call__(self, ffn_input: mx.array, shortcut_input: mx.array) -> mx.array:
-        inds, weights = self._route(shortcut_input)
-        routed_in = project(self.routed_expert_down_proj, shortcut_input)
-        routed_out = self.switch_mlp(routed_in, inds, scores=weights, weighted_sum=True)
+    def _routed_inputs(self, shortcut_input, routes=None):
+        if routes is None:
+            routes = self._route(shortcut_input)
+        return project(self.routed_expert_down_proj, shortcut_input), *routes
+
+    def _combine(self, ffn_input, routed_out, shared_out=None):
         routed_out = project(
             self.routed_expert_up_proj, self.routed_expert_norm(routed_out)
         )
-        shared_out = self.shared_experts(ffn_input)
+        if shared_out is None:
+            shared_out = self.shared_experts(ffn_input)
         return routed_out + shared_out
+
+    def __call__(
+        self,
+        ffn_input: mx.array,
+        shortcut_input: mx.array,
+        routes: tuple[mx.array, mx.array, mx.array | None] | None = None,
+    ) -> mx.array:
+        inputs = self._routed_inputs(shortcut_input, routes)
+        if routes is None:
+            routed_out = self.switch_mlp(*inputs, weighted_sum=True)
+            return self._combine(ffn_input, routed_out)
+        routed_out, shared_out = self.switch_mlp.decode(
+            self.shared_experts, ffn_input, *inputs
+        )
+        return self._combine(ffn_input, routed_out, shared_out)

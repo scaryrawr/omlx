@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: Apache-2.0
 """Tokenizer and Pixtral multimodal processor loading for Mistral Large 5."""
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -16,6 +17,7 @@ from transformers.integrations.mistral import MistralConverter
 from ..effort_history import EffortHistory, EffortPlan
 from .config import ModelConfig
 
+# transformers: continue_final_message reaches Jinja only as this tag in the content.
 CHAT_TEMPLATE = """\
 {{- bos_token -}}
 {%- if reasoning_effort is defined and reasoning_effort in ['low', 'high', 'max', 'none', 'minimal'] -%}
@@ -64,14 +66,15 @@ CHAT_TEMPLATE = """\
         {%- endif -%}
         {{- '[/INST]' -}}
     {%- elif message['role'] == 'assistant' -%}
-        {%- if message.get('reasoning_content') -%}
+        {%- set keep_thinking = preserve_thinking is not false or (loop.last and 'CONTINUE_FINAL_MESSAGE_TAG' in (message.get('content') | string)) -%}
+        {%- if keep_thinking and message.get('reasoning_content') -%}
             {{- '[THINK]' + message['reasoning_content'] + '[/THINK]' -}}
         {%- endif -%}
         {%- if message.get('content') is string and message['content'] -%}
             {{- message['content'] -}}
         {%- elif message.get('content') is iterable -%}
             {%- for chunk in message['content'] -%}
-                {%- if chunk['type'] == 'thinking' -%}
+                {%- if keep_thinking and chunk['type'] == 'thinking' -%}
                     {{- '[THINK]' + chunk['thinking'] + '[/THINK]' -}}
                 {%- elif chunk['type'] == 'text' -%}
                     {{- chunk['text'] -}}
@@ -105,6 +108,11 @@ CHAT_TEMPLATE = """\
     {%- endif -%}
 {%- endfor -%}
 """
+
+_FIRST_TEMPLATE_SHA256 = (
+    "e7f66419f8075f348f368375c02e04c63b2e740fd8e58540e9c9a17459e207d5",
+    "6dbed5e28ceee019c3e2ef3f5385c178d7dbafe8871489e9c5cb0baf63ada078",
+)
 
 
 _EFFORT_ALIASES = {
@@ -280,6 +288,9 @@ def load_tokenizer(path: Path, *, trust_remote_code: bool = False) -> Any:
     tokenizer.tool_call_start = mistral.tool_call_start
     tokenizer.tool_call_end = mistral.tool_call_end
     tokenizer.tool_parser = mistral.parse_tool_call
+    template = str(tokenizer.chat_template).encode()
+    if hashlib.sha256(template).hexdigest() in _FIRST_TEMPLATE_SHA256:
+        tokenizer.chat_template = CHAT_TEMPLATE
     vocab = tokenizer.get_added_vocab()
     if "[THINK]" in vocab and "[/THINK]" in vocab:
         tokenizer.think_start_id = vocab["[THINK]"]

@@ -35,7 +35,7 @@ from omlx.utils.hardware import get_apple_gpu_generation
 from omlx.oqh.trellis import TrellisLinear
 from omlx.patches.mlx_vlm_qwen4_exp_compat.ple_load_resources import register_ple_resource
 from omlx.patches.kv_roll import _roll_logical_prefix
-from omlx.patches import half_products
+from omlx.patches import half_products, moe_verify_gather
 from omlx.patches import qwen35_deferred_realign as _deferred
 from omlx.patches.vlm_batch_kv_capacity import _ladder_capacity
 from omlx.patches import live_rows, qwen4_gdn_packed_step, row_exact_gemv, row_exact_qmv
@@ -6835,8 +6835,14 @@ class Qwen4ExpModel(nn.Module):
                 captured[index - 1] = draft_features.pop()
             if defer_write:
                 hidden_states, write = hidden_states[0], hidden_states[1:]
-            if eager and (
-                index < _EAGER_DISPATCH_WARMUP or index % _EAGER_DISPATCH_EVERY == 0
+            reads = moe_verify_gather.pending_reads.get()
+            if (
+                eager
+                and (reads is None or reads.slots is None)
+                and (
+                    index < _EAGER_DISPATCH_WARMUP
+                    or index % _EAGER_DISPATCH_EVERY == 0
+                )
             ):
                 mx.async_eval(hidden_states, *(write or ()))
             if (
@@ -7108,12 +7114,19 @@ class LanguageModel(Qwen3_5LanguageModel):
         if mtp_capture:
             kwargs["capture_layer_ids"] = []
         verify = mtp_capture or capture_verify
+        text_ids = inputs_embeds is None and inputs is not None
+        single_token = text_ids and tuple(inputs.shape) == (1, 1)
+        batched_decode = (
+            text_ids
+            and cache is not None
+            and inputs.shape[0] > 1
+            and (inputs.shape[1] == 1 or mtp_capture)
+        )
         # One-row windows (the activation step, depth-0 cycles) have no draft to
         # reject, so they run the serial decode step rather than a verify forward.
         one_row_step = (
             (mtp_capture or (capture_verify and drafter is not None))
-            and inputs_embeds is None
-            and tuple(inputs.shape) == (1, 1)
+            and single_token
             and cache is not None
             and not any(getattr(c, "_speculation", None) is not None for c in cache)
         )
@@ -7126,7 +7139,12 @@ class LanguageModel(Qwen3_5LanguageModel):
         prefix = kwargs.pop("qsa_masked_prefix", 0)
         split = _QSA_MASKED_PREFIX.set(prefix) if prefix else None
         try:
-            with half_products.scope(0 if inputs is None else inputs.shape[-1]):
+            with (
+                half_products.scope(0 if inputs is None else inputs.shape[-1]),
+                moe_verify_gather.read_scope(
+                    single_token or batched_decode or _row_exact_verify_armed()
+                ),
+            ):
                 output = super().__call__(inputs, inputs_embeds, mask, cache, **kwargs)
             if mtp_capture and output.hidden_states:
                 output.hidden_states = [output.hidden_states[0]]

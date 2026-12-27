@@ -12,6 +12,7 @@ RELEASE_VISION_PREFIXES = (
     "pre_mm_projector_norm.",
     "vision_language_adapter.",
 )
+MAX_VERIFY_ROWS = 8
 
 _HYBRID_MIXER_SYMBOLS = {
     "M": "linear_attention",

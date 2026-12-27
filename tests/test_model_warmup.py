@@ -13,17 +13,21 @@ from fastapi.testclient import TestClient
 import omlx.server as server
 from omlx.engine_pool import EngineEntry
 from omlx.exceptions import EnginePoolError
+from omlx.model_settings import ModelSettingsManager
 from omlx.server import ServerState, load_model_public
 
 
 @pytest.fixture
-async def state(monkeypatch):
+async def state(monkeypatch, tmp_path):
     pool = MagicMock()
     pool.get_entry.return_value = EngineEntry(
         "model", "/models/model", "llm", "batched", 0
     )
     pool.get_engine = AsyncMock()
-    state = ServerState(engine_pool=pool)
+    state = ServerState(
+        engine_pool=pool,
+        settings_manager=ModelSettingsManager(tmp_path),
+    )
     monkeypatch.setattr(server, "_server_state", state)
     yield state
     tasks = list(state.model_load_tasks.values())

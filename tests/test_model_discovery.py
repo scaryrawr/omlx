@@ -712,6 +712,7 @@ class TestDetectModelType:
             ("Flint", "FlintForCausalLM", "llm"),
             ("ernie5_5_moe", "Ernie5_5_MoeForCausalLM", "vlm"),
             ("minicpm5_moe", "MiniCPM5MoEForCausalLM", "vlm"),
+            ("kolibri1", "Kolibri1ForCausalLM", "vlm"),
         ],
     )
     def test_detect_native_text_model(

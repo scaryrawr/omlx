@@ -635,6 +635,34 @@ class TestEmbeddingCompileFallback:
         assert model._is_compiled is False
         assert result.embeddings[0] == pytest.approx([0.1, 0.2, 0.3], abs=1e-5)
 
+    def test_only_one_short_row_runs_compiled(self, monkeypatch):
+        forwards = []
+
+        def forward(input_ids, attention_mask):
+            forwards.append(input_ids.shape)
+            return SimpleNamespace(text_embeds=input_ids.astype(mx.float32))
+
+        def prepare(texts, **kwargs):
+            shape = (len(texts), len(texts[0]))
+            return {
+                "input_ids": mx.zeros(shape, dtype=mx.int32),
+                "attention_mask": mx.ones(shape, dtype=mx.int32),
+            }
+
+        monkeypatch.setattr("omlx.models.base_model.MAX_COMPILED_TOKENS", 2)
+        model = MLXEmbeddingModel("test-model")
+        model._loaded = True
+        model.model = forward
+        model.processor = prepare
+        model._is_compiled = model._try_compile()
+
+        for texts in (["aa"], ["aaa"], ["a", "a"]) * 2:
+            model.embed(texts)
+
+        assert forwards.count((1, 2)) == 1
+        assert forwards.count((1, 3)) == 2
+        assert forwards.count((2, 1)) == 2
+
     def test_eager_forward_receives_the_attention_mask(self):
         model = _eager_model(
             _WordTokenizer(), _text_embeds_model([[0.5, 0.6], [0.1, 0.2]])

@@ -45,6 +45,7 @@ from .base_model import (
     mean_pooling,
     normalize_embeddings,
     token_budget_batches,
+    uses_compiled_forward,
 )
 from .jina_omni_embedding import JinaOmniInputs, JinaOmniModel
 
@@ -1000,6 +1001,10 @@ class MLXEmbeddingModel:
                 language_model._position_ids = None
                 language_model._rope_deltas = None
 
+    def _embed_forward(self, inputs: dict[str, Any]) -> mx.array:
+        outputs = self._forward(inputs)
+        return self._extract_embeddings_array(outputs, inputs.get("attention_mask"))
+
     def _try_compile(self) -> bool:
         """
         Compile a primitive-output embedding forward function.
@@ -1010,15 +1015,7 @@ class MLXEmbeddingModel:
         - We compile a narrower function that returns only the final embedding array.
         """
         try:
-
-            def _compiled_embed(inputs):
-                outputs = self._forward(inputs)
-                # The mask travels with the request; mask-aware pooling needs it.
-                return self._extract_embeddings_array(
-                    outputs, inputs.get("attention_mask")
-                )
-
-            self._compiled_embed = mx.compile(_compiled_embed)
+            self._compiled_embed = mx.compile(self._embed_forward)
 
             # Real requests arrive with a traced attention_mask (the tokenizer
             # path always emits one). A mask-less probe lets a model whose
@@ -1322,7 +1319,12 @@ class MLXEmbeddingModel:
                     if not isinstance(inputs, dict):
                         inputs = dict(inputs)
                     total_tokens = self._count_prepared_tokens(inputs)
-                    embeddings_array = self._compiled_embed(inputs)
+                    forward = (
+                        self._compiled_embed
+                        if uses_compiled_forward(inputs["input_ids"])
+                        else self._embed_forward
+                    )
+                    embeddings_array = forward(inputs)
                 except Exception as e:
                     logger.warning(
                         f"compiled embedding path failed for {self.model_name}: {e}; "

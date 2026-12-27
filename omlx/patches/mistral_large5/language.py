@@ -12,8 +12,9 @@ from mlx_lm.models.cache import ArraysCache, CacheList, KVCache
 from mlx_vlm.models.base import LanguageModelOutput
 from mlx_vlm.speculative.cache_state import _trim_append_caches
 
-from .. import qwen35_verify_qmm, row_exact_qmv
+from .. import qwen35_verify_qmm
 from ..mlx_lm_mtp import prompt_priming
+from ..moe_verify_gather import ExpertReads
 from .config import MistralLarge5LayerSpec, TextConfig
 from .gdp import MistralGDPAttention, gdp_recurrence
 from .kernels import (
@@ -91,6 +92,7 @@ class MistralLarge5DecoderLayer(nn.Module):
         cache: Any | None = None,
         shared_topk_idx: _SharedTopK = None,
         gdn_sink: list[Any] | None = None,
+        expert_reads: ExpertReads | None = None,
     ) -> tuple[mx.array, _SharedTopK]:
         if (
             self.is_linear_attention
@@ -110,7 +112,9 @@ class MistralLarge5DecoderLayer(nn.Module):
         ):
             output = self._verify_gdp(streams, cache, gdn_sink)
             return output, shared_topk_idx
-        return self._forward(streams, mask, cache, shared_topk_idx, gdn_sink)
+        return self._forward(
+            streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads
+        )
 
     def _verify_gdp(
         self, streams: mx.array, cache: ArraysCache, sink: list | None
@@ -144,12 +148,13 @@ class MistralLarge5DecoderLayer(nn.Module):
                 y, conv, state = block(streams, cache[0], cache[1])
             cache[0], cache[1] = conv, state
             cache.advance(streams.shape[1])
-        if armed and self.layer_idx == 8:
-            mx.async_eval(y)
         return y
 
-    def _forward(self, streams, mask, cache, shared_topk_idx, gdn_sink):
+    def _prepare_ffn(
+        self, streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads=None
+    ):
         shortcut_in = None
+        routes = None
         if isinstance(self.mlp, MistralLatentMoE):
             assert self.mlp.shortcut_wide_residual is not None
             assert self.mlp.shortcut_norm is not None
@@ -161,6 +166,17 @@ class MistralLarge5DecoderLayer(nn.Module):
                 self.mlp.shortcut_norm.weight,
                 self.input_layernorm.eps,
             )
+            switch = self.mlp.switch_mlp
+            if (
+                expert_reads is not None
+                and switch.offloaded
+                and switch.can_overlap(streams.shape, self.mlp.top_k)
+            ):
+                routes = switch.prepare_routes(
+                    *self.mlp._route(shortcut_in), expert_reads
+                )
+            elif expert_reads is not None:
+                expert_reads.settle()
         else:
             mixer_in = self.attention_wide_residual.read_normed(
                 streams, self.input_layernorm
@@ -195,20 +211,34 @@ class MistralLarge5DecoderLayer(nn.Module):
 
         streams = self.attention_wide_residual.write(streams, mixer_out)
 
+        ffn_in = None
         if self.mlp is not None:
             assert self.ffn_wide_residual is not None
             assert self.post_attention_layernorm is not None
             ffn_in = self.ffn_wide_residual.read_normed(
                 streams, self.post_attention_layernorm
             )
+        return streams, next_topk, ffn_in, shortcut_in, routes
+
+    def _forward(
+        self, streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads=None
+    ):
+        streams, next_topk, ffn_in, shortcut_in, routes = self._prepare_ffn(
+            streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads
+        )
+        if self.mlp is not None:
             if isinstance(self.mlp, MistralLatentMoE):
                 assert shortcut_in is not None
-                ffn_out = self.mlp(ffn_in, shortcut_in)
+                ffn_out = self.mlp(ffn_in, shortcut_in, routes)
             else:
                 ffn_out = self.mlp(ffn_in)
             streams = self.ffn_wide_residual.write(streams, ffn_out)
 
         return streams, next_topk
+
+
+_HAND_OFF_MIN_TOKENS = 256
+_DECODE_HAND_OFF_LAYERS = 8
 
 
 class MistralLarge5Model(nn.Module):
@@ -242,6 +272,7 @@ class MistralLarge5Model(nn.Module):
         gdn_sink: list[Any] | None = None,
         capture_layer_ids: list[int] | None = None,
         captures: list[mx.array] | None = None,
+        expert_batch_step: int = 0,
     ) -> mx.array:
         if inputs_embeds is not None:
             h = inputs_embeds
@@ -252,6 +283,12 @@ class MistralLarge5Model(nn.Module):
         layer_caches: list[Any] = (
             cache if cache is not None else [None] * len(self.layers)
         )
+        streams = mx.broadcast_to(
+            mx.expand_dims(h, axis=-2),
+            (h.shape[0], h.shape[1], self.num_residual_streams, h.shape[2]),
+        )
+        if expert_batch_step:
+            return self._wide_prefill(streams, layer_caches, expert_batch_step)
 
         fa_mask: Any | None = None
         if self.fa_idx is not None:
@@ -265,11 +302,7 @@ class MistralLarge5Model(nn.Module):
             else None
         )
 
-        streams = mx.broadcast_to(
-            mx.expand_dims(h, axis=-2),
-            (h.shape[0], h.shape[1], self.num_residual_streams, h.shape[2]),
-        )
-
+        prefill = h.shape[1] > _HAND_OFF_MIN_TOKENS and cache is not None
         shared_topk: _SharedTopK = None
         verify_rows = (
             h.shape[1] > 1
@@ -285,22 +318,65 @@ class MistralLarge5Model(nn.Module):
             and (h.shape[1] == 1 or verify_rows)
             and mx.default_device() == mx.gpu
         )
-        for layer, layer_cache in zip(self.layers, layer_caches):
-            mask = ssm_mask if layer.is_linear_attention else fa_mask
-            streams, shared_topk = layer(
-                streams,
-                mask=mask,
-                cache=layer_cache,
-                shared_topk_idx=shared_topk,
-                gdn_sink=gdn_sink,
-            )
-            if submit and not layer.is_linear_attention:
-                mx.async_eval(streams)
-            if capture_layer_ids and layer.layer_idx in capture_layer_ids:
-                assert captures is not None
-                captures.append(self.wide_residual_readout.read(streams))
+        with ExpertReads() as expert_reads:
+            for layer, layer_cache in zip(self.layers, layer_caches):
+                mask = ssm_mask if layer.is_linear_attention else fa_mask
+                streams, shared_topk = layer(
+                    streams,
+                    mask=mask,
+                    cache=layer_cache,
+                    shared_topk_idx=shared_topk,
+                    gdn_sink=gdn_sink,
+                    expert_reads=expert_reads,
+                )
+                if prefill and layer is not self.layers[-1]:
+                    mx.async_eval(streams, layer_cache.state)
+                elif (
+                    submit
+                    and not layer.is_linear_attention
+                    or (
+                        cache is not None
+                        and not prefill
+                        and expert_reads.slots is None
+                        and (layer.layer_idx + 1) % _DECODE_HAND_OFF_LAYERS == 0
+                    )
+                ):
+                    mx.async_eval(streams)
+                if capture_layer_ids and layer.layer_idx in capture_layer_ids:
+                    assert captures is not None
+                    captures.append(self.wide_residual_readout.read(streams))
 
         return self.wide_residual_readout.read_normed(streams, self.norm)
+
+    def _wide_prefill(self, streams, caches, step):
+        chunks = mx.split(streams, list(range(step, streams.shape[1], step)), axis=1)
+        topk = [None] * len(chunks)
+        for layer, cache in zip(self.layers, caches):
+            kv = cache[0] if isinstance(cache, CacheList) else cache
+            shared, routes = [], []
+            for i, chunk in enumerate(chunks):
+                mask = (
+                    create_ssm_mask(chunk, cache)
+                    if layer.is_linear_attention
+                    else create_attention_mask(chunk, kv)
+                )
+                if not layer.spec.is_moe:
+                    chunks[i], topk[i] = layer(chunk, mask, cache, topk[i])
+                    continue
+                chunks[i], topk[i], ffn_in, shortcut, _ = layer._prepare_ffn(
+                    chunk, mask, cache, topk[i], None
+                )
+                shared.append(ffn_in)
+                routes.append(layer.mlp._routed_inputs(shortcut))
+            if routes:
+                outputs = layer.mlp.switch_mlp.prefill(routes)
+                chunks = [
+                    layer.ffn_wide_residual.write(x, layer.mlp._combine(f, y))
+                    for x, f, y in zip(chunks, shared, outputs)
+                ]
+        return self.wide_residual_readout.read_normed(
+            mx.concatenate(chunks, axis=1), self.norm
+        )
 
 
 class LanguageModel(nn.Module):
@@ -308,6 +384,9 @@ class LanguageModel(nn.Module):
 
     _omlx_mtp_row_exact_verify = True
     _omlx_mtp_independent_verify = True
+    _omlx_mtp_max_verify_rows = 256
+    _omlx_mtp_wide_copy_rows = 256
+    _omlx_mtp_wide_after_one_window = True
 
     def __init__(self, config: TextConfig) -> None:
         super().__init__()
@@ -398,10 +477,6 @@ class LanguageModel(nn.Module):
                 and "bias" not in head
                 and mx.default_device() == mx.gpu
             ):
-                if qwen35_verify_qmm.is_row_exact_armed():
-                    if h.shape[0] == 1:
-                        return row_exact_qmv.quantized_linear(head, h)
-                    return head(h)
                 if h.shape[0] * h.shape[1] > 10:
                     return head(h)
                 out = affine_decode_head(
@@ -409,6 +484,14 @@ class LanguageModel(nn.Module):
                 )
                 return out.reshape(*h.shape[:2], -1)
             return project(head, h)
+        if qwen35_verify_qmm.is_row_exact_armed() and h.shape[1] > 1:
+            return mx.concatenate(
+                [
+                    self.model.embed_tokens.as_linear(row)
+                    for row in mx.split(h, h.shape[1], axis=1)
+                ],
+                axis=1,
+            )
         return self.model.embed_tokens.as_linear(h)
 
     def _get_mtp_draft_lm_head(
@@ -600,6 +683,7 @@ class LanguageModel(nn.Module):
             gdn_sink=gdn_sink,
             capture_layer_ids=capture_layer_ids,
             captures=captures,
+            expert_batch_step=kwargs.get("expert_batch_step", 0),
         )
         if (
             not return_hidden
