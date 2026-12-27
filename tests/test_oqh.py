@@ -852,7 +852,7 @@ def _trellis_experts(rng, code, n, k, isign=None):
     return tensors, np.stack([m[1] for m in mats])
 
 
-def _tiny_trellis_qwen(tmp_path, shared_code):
+def _tiny_trellis_qwen(tmp_path, shared_code, routed_codes):
     moe = shared_code is not None
     config = {
         "model_type": "qwen3_5_moe" if moe else "qwen3_5",
@@ -903,11 +903,12 @@ def _tiny_trellis_qwen(tmp_path, shared_code):
     tied_router = mx.zeros((8, 512), dtype=mx.bfloat16)
     for layer in range(2) if moe else ():
         mlp = f"language_model.model.layers.{layer}.mlp"
+        routed = routed_codes[layer]
         weights[f"{mlp}.gate.weight"] = twin[f"{mlp}.gate.weight"] = tied_router
         isign = _sign_bits(rng, 512)
         experts = {
-            "switch_mlp.gate_up_proj": _trellis_experts(rng, code, 1024, 512, isign),
-            "switch_mlp.down_proj": _trellis_experts(rng, code, 512, 512),
+            "switch_mlp.gate_up_proj": _trellis_experts(rng, routed, 1024, 512, isign),
+            "switch_mlp.down_proj": _trellis_experts(rng, routed, 512, 512),
             "shared_expert.gate_up_proj": _trellis_matrix(
                 rng, shared_code, 1024, 512, isign
             ),
@@ -934,15 +935,17 @@ def _tiny_trellis_qwen(tmp_path, shared_code):
 
 
 @pytest.mark.parametrize(
-    "shared_code", [None, "t3", "t4"], ids=["dense", "moe", "moe-shared-t4"]
+    "shared_code,routed_codes",
+    [(None, ()), ("t3", ("t3", "t3")), ("t4", ("t3", "t3")), ("t6", ("t1", "t1p5"))],
+    ids=["dense", "moe", "moe-shared-t4", "moe-sub-2-bit"],
 )
 def test_trellis_checkpoint_matches_its_decoded_weights(
-    tmp_path, monkeypatch, shared_code
+    tmp_path, monkeypatch, shared_code, routed_codes
 ):
     call = Qwen3_5BatchInvariantForward.__call__
     if getattr(call, "_omlx_oqh", False):
         monkeypatch.setattr(Qwen3_5BatchInvariantForward, "__call__", call.__wrapped__)
-    path, config, ref = _tiny_trellis_qwen(tmp_path, shared_code)
+    path, config, ref = _tiny_trellis_qwen(tmp_path, shared_code, routed_codes)
     require_native(config)
     install_load_hook()
     model, _ = load_model(path)
@@ -968,7 +971,7 @@ def test_trellis_checkpoint_matches_its_decoded_weights(
 
 
 @pytest.mark.parametrize("k", [4096, 640, 2304])
-@pytest.mark.parametrize("code", ["t2", "t2p5", "t3p5", "t4"])
+@pytest.mark.parametrize("code", ["t1", "t1p5", "t2", "t2p5", "t3p5", "t4"])
 def test_trellis_linear_matches_its_decoded_weights(code, k):
     tensors, dense = _trellis_matrix(np.random.default_rng(1), code, 256, k)
     linear = TrellisLinear("p", {f"p.{n}": mx.array(v) for n, v in tensors.items()})

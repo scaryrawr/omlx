@@ -424,8 +424,8 @@ GEMM_SIMD = r"""
         const int C = k / 16 + dtc;
         const int gw = (REM > 0 && (C >> 5) == K / 512) ? REM : 32;
         const device uint4* tp = wb + size_t(R) * (K / 16) * W4 + (C >> 5) * (W4 * 32) + (C & 31);
-        const uint4 c = tp[dg * gw];
-        const uint pv = NB > 0 ? BWORDG(tp, dg == 0 ? 4 * NB - 1 : NB * dg - 1, gw) : tp[((dg + 3) & 3) * gw].w;
+        const uint4 c = trellis_group(tp, dg, gw, W4);
+        const uint pv = trellis_prev(tp, dg, gw, W4);
         uint e[8];
         #pragma unroll
         for (int i = 0; i < 8; ++i) e[i] = i < NB ? BWORDG(tp, NB * dg + i, gw) : 0u;
@@ -536,8 +536,8 @@ GEMM_NAX = r"""
         const int C = k / 16 + dtc;
         const int gw = (REM > 0 && (C >> 5) == K / 512) ? REM : 32;
         const device uint4* tp = wb + size_t(R) * (K / 16) * W4 + (C >> 5) * (W4 * 32) + (C & 31);
-        const uint4 c = tp[dg * gw];
-        const uint pv = NB > 0 ? BWORDG(tp, dg == 0 ? 4 * NB - 1 : NB * dg - 1, gw) : tp[((dg + 3) & 3) * gw].w;
+        const uint4 c = trellis_group(tp, dg, gw, W4);
+        const uint pv = trellis_prev(tp, dg, gw, W4);
         uint e[8];
         #pragma unroll
         for (int i = 0; i < 8; ++i) e[i] = i < NB ? BWORDG(tp, NB * dg + i, gw) : 0u;

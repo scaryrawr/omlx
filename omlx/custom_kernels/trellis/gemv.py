@@ -146,8 +146,8 @@ ROTATE_SMALL = r"""
 PREFETCH = r"""
     const int gw0 = (REM > 0 && MI == 1) ? REM : 32;
     const bool live0 = gw0 == 32 || int(lane) < REM;
-    uint4 cn = live0 ? tbase[0] : uint4(0u);
-    uint pn = live0 ? BWORDG(tbase, 4 * NB - 1, gw0) : 0u;
+    uint4 cn = live0 ? trellis_group(tbase, 0, gw0, W4) : uint4(0u);
+    uint pn = live0 ? tbase[(W4 - 1) * gw0].w : 0u;
     uint en[8];
     #pragma unroll
     for (int i = 0; i < 8; ++i) en[i] = (live0 && i < NB) ? BWORDG(tbase, i, gw0) : 0u;
@@ -164,8 +164,8 @@ NEXT_GROUP = r"""
             const int gw = (REM > 0 && m1 == MI - 1) ? REM : 32;
             const bool live1 = gw == 32 || int(lane) < REM;
             const device uint4* tp = tbase + m1 * (W4 * 32);
-            cn = live1 ? tp[g1 * gw] : uint4(0u);
-            pn = !live1 ? 0u : NB > 0 ? BWORDG(tp, g1 == 0 ? 4 * NB - 1 : NB * g1 - 1, gw) : tp[((g1 + 3) & 3) * gw].w;
+            cn = live1 ? trellis_group(tp, g1, gw, W4) : uint4(0u);
+            pn = live1 ? trellis_prev(tp, g1, gw, W4) : 0u;
             #pragma unroll
             for (int i = 0; i < 8; ++i) en[i] = (live1 && i < NB) ? BWORDG(tp, NB * g1 + i, gw) : 0u;
         }

@@ -86,7 +86,7 @@ oQh stores weights as trellis codes. oMLX's own engine, built for Apple GPUs, ha
 - Metal kernels decode them in decode, prefill and MoE.
 - Qwen4, GLM-5.3 and DeepSeek V4.1 keep fused fast paths.
 
-The code types follow the FITQ specification.
+The loader also accepts v2 checkpoints with 1-bit (`t1`) and 1.5-bit (`t1p5`) trellis codes, sometimes labeled `oQx`. Each 16 x 16 tile uses 8 or 12 packed 32-bit words, respectively. The tensor dimensions identify the code even if the model directory is renamed.
 
 - **Models:** Qwen3.5, Qwen3.6, Qwen3.8, Qwen4, Qwen3.8-Flash-Next, GLM-5.3, DeepSeek V4.1, Hy4, Hy4-flash, ERNIE 5.5 Flash, Inkling 2 Mini and RecursiveSI Flint.
 - **Flint:** oQh encodes the routed experts. The dense layers, router and shared experts use the ordinary oQ plan. MoE expert offload supports Flint oQ, oQe and oQh v2 builds.
@@ -165,4 +165,5 @@ oQ and oQe against uniform 4-bit, before the refit ([#2057](https://github.com/j
 - The least-squares refit was prompted by @tacos8me's m5-ultra project.
 - The output check follows the Flip-Refinement step of [MACaQ](https://arxiv.org/abs/2611.10649) (Huawei Computing Systems Lab).
 - oQh builds on QTIP's trellis quantization for LLMs.
+- [JANGHT](https://github.com/jjang-ai/jangq) inspired the use of 1-bit and 1.5-bit trellis codes for routed experts.
 - oQh code types follow the [FITQ](https://github.com/Morrowmake/fitq) spec by Morrowmake (CC BY 4.0). Its tile search rules and rounding are adapted from the FITQ converter (Apache-2.0) and rewritten for Metal.
