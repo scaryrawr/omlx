@@ -2,6 +2,7 @@
 """Tests for the GLM-5.2 (glm_moe_dsa) native MTP patch."""
 
 import sys
+from types import ModuleType
 
 import mlx.core as mx
 import mlx.utils as mu
@@ -10,6 +11,21 @@ from test_glm_moe_dsa_patch import _glm_generate_patch_installed
 
 from omlx.patches.glm_moe_dsa import apply_glm_moe_dsa_patch
 from omlx.patches.mlx_lm_mtp import apply_mlx_lm_mtp_patch, set_mtp_active
+from omlx.patches.mlx_lm_mtp.glm_moe_dsa_model import apply as apply_glm_mtp_patch
+
+
+def test_native_glm_module_is_left_untouched(monkeypatch):
+    native = ModuleType("mlx_lm.models.glm_moe_dsa")
+
+    class ModelArgs:
+        pass
+
+    native.ModelArgs = ModelArgs
+    native.Model = object
+    monkeypatch.setitem(sys.modules, native.__name__, native)
+
+    assert apply_glm_mtp_patch() is False
+    assert not hasattr(ModelArgs, "_omlx_mtp_args_patched")
 
 
 @pytest.fixture(scope="module")
