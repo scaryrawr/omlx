@@ -11,7 +11,7 @@ from ...custom_kernels.sparse_index import fast as index_fast
 from ..glm_moe_dsa.indexer_nax import indexer_scores_nax, max_rows_per_call
 from . import sparse_mqa_metal3, sparse_mqa_nax
 from .config import TextConfig
-from .kernels import _get_kernel, indexer_scores_d128
+from .kernels import FP8_HEADER, _get_kernel, indexer_scores_d128
 
 _NATIVE_TOPK_SIZES = (512, 2048)
 _NAX_INDEXER_MIN_ROWS = 8
@@ -29,39 +29,114 @@ _ROUND_FP8 = """
     }
     peak = simd_max(peak);
     const float scale = exp2(ceil(log2(max(as_type<float>(peak) / 448.0f, 0x1p-126f))));
+    const uint block = (base / 128) * 129;
+    if (PACK && base % 128 == 0) {
+        y[block + 128] = peak >= 0x7f800000u ? 255u : as_type<uint>(scale) >> 23;
+    }
     for (uint i = 0; i < 4; ++i) {
         const float a = clamp(v[i] / scale, -448.0f, 448.0f);
         // E4M3 has three fraction bits and a minimum normal exponent of -6.
         const uint exponent = as_type<uint>(max(abs(a), 0x1p-6f)) & 0x7f800000u;
         const float step = as_type<float>(exponent) * 0.125f;
-        y[base + i] = bfloat16_t(peak >= 0x7f800000u ? NAN : rint(a / step) * step * scale);
+        const float rounded = rint(a / step) * step;
+        if constexpr (PACK) {
+            const uint mag = as_type<uint>(abs(rounded));
+            const uint code = mag < 0x3c800000u ? uint(abs(rounded) * 512) : (mag >> 20) - 960u;
+            y[block + base % 128 + i] = uchar(code | ((as_type<uint>(rounded) >> 24) & 128u));
+        } else {
+            y[base + i] = bfloat16_t(peak >= 0x7f800000u ? NAN : rounded * scale);
+        }
     }
 """
 
 
-def _round_fp8(x: mx.array, width: int) -> mx.array:
+def _round_fp8(x: mx.array, width: int, *, pack: bool = False) -> mx.array:
     if width == 128 and x.dtype == mx.bfloat16 and mx.default_device() == mx.gpu:
         kernel = _get_kernel("ml5_round_fp8", ["x"], ["y"], _ROUND_FP8)
         output: mx.array
         (output,) = kernel(
             inputs=[x],
+            template=[("PACK", pack)],
             grid=(x.size // 4, 1, 1),
             threadgroup=(256, 1, 1),
-            output_shapes=[x.shape],
-            output_dtypes=[x.dtype],
+            output_shapes=[
+                (*x.shape[:-1], x.shape[-1] // 128 * 129) if pack else x.shape
+            ],
+            output_dtypes=[mx.uint8 if pack else x.dtype],
         )
         return output
-    return _round_fp8_mlx(x, width)
+    return _round_fp8_mlx(x, width, pack)
 
 
 @mx.compile
-def _round_fp8_mlx(x: mx.array, width: int) -> mx.array:
+def _round_fp8_mlx(x: mx.array, width: int, pack: bool = False) -> mx.array:
     blocks = x.reshape(-1, width).astype(mx.float32)
     peak = mx.max(mx.abs(blocks), axis=1, keepdims=True)
     exponent = mx.ceil(mx.log2(mx.maximum(peak / 448, 2.0**-126)))
     scale = mx.power(2.0, exponent)
     codes = mx.to_fp8(mx.clip(blocks / scale, -448, 448))
+    if pack:
+        scales = (exponent + 127).astype(mx.uint8)
+        return mx.concatenate([codes, scales], axis=1).reshape(*x.shape[:-1], -1)
     return (mx.from_fp8(codes, mx.float32) * scale).astype(x.dtype).reshape(x.shape)
+
+
+_EXPAND_FP8 = """
+    const uint i = thread_position_in_grid.x * 4;
+    const auto v = ml5_load4(x + (i / 128) * 129, i % 128);
+    for (uint j = 0; j < 4; ++j) y[i + j] = v[j];
+"""
+
+
+def _expand_fp8(x: mx.array, dtype: mx.Dtype) -> mx.array:
+    if x.dtype != mx.uint8:
+        return x
+    shape = (*x.shape[:-1], x.shape[-1] // 129 * 128)
+    if dtype == mx.bfloat16 and mx.default_device() == mx.gpu:
+        kernel = _get_kernel("ml5_expand_fp8", ["x"], ["y"], _EXPAND_FP8, FP8_HEADER)
+        output: mx.array
+        (output,) = kernel(
+            inputs=[x],
+            grid=(x.size // 129 * 32, 1, 1),
+            threadgroup=(256, 1, 1),
+            output_shapes=[shape],
+            output_dtypes=[dtype],
+        )
+        return output
+    blocks = x.reshape(-1, 129)
+    scale = mx.power(2.0, blocks[:, 128:].astype(mx.float32) - 127)
+    return (
+        (mx.from_fp8(blocks[:, :128], mx.float32) * scale).astype(dtype).reshape(shape)
+    )
+
+
+_GATHER_FP8 = """
+    const uint i = thread_position_in_grid.x * 4;
+    const uint row = i / 256;
+    const uint pos = min(uint(idx[row]), uint(k_shape[2] - 1));
+    const auto keys = ml5_load4(k + pos * 258, i % 256);
+    const auto vals = ml5_load4(v + pos * 258, i % 256);
+    for (uint j = 0; j < 4; ++j) {
+        ko[i + j] = keys[j];
+        vo[i + j] = vals[j];
+    }
+"""
+
+
+def _gather_fp8(
+    keys: mx.array, values: mx.array, idx: mx.array
+) -> tuple[mx.array, mx.array]:
+    kernel = _get_kernel(
+        "ml5_gather_fp8", ["k", "v", "idx"], ["ko", "vo"], _GATHER_FP8, FP8_HEADER
+    )
+    k, v = kernel(
+        inputs=[keys, values, idx],
+        grid=(idx.size * 64, 1, 1),
+        threadgroup=(256, 1, 1),
+        output_shapes=[(*idx.shape, 256)] * 2,
+        output_dtypes=[mx.bfloat16] * 2,
+    )
+    return k, v
 
 
 def _select_topk(scores: mx.array, topk: int) -> mx.array:
@@ -114,6 +189,8 @@ class MistralLarge5Indexer(nn.Module):
     ) -> mx.array:
         batch, lc, _, head_dim = q_chunk.shape
         kv_len = k.shape[2]
+        if q_chunk.dtype != mx.bfloat16:
+            k = _expand_fp8(k, q_chunk.dtype)
 
         # M5 NAX tensor-unit path: head_dim=128, bf16, single-batch causal.
         if (
@@ -123,12 +200,12 @@ class MistralLarge5Indexer(nn.Module):
             and head_dim == 128
             and lc >= _NAX_INDEXER_MIN_ROWS
             and q_chunk.dtype == mx.bfloat16
-            and k.dtype == mx.bfloat16
+            and k.dtype in (mx.bfloat16, mx.uint8)
             and is_nax_available()
         ):
             out = indexer_scores_nax(
                 mx.contiguous(q_chunk[0]),
-                mx.contiguous(k[0, 0]),
+                mx.contiguous(_expand_fp8(k, q_chunk.dtype).squeeze((0, 1))),
                 mx.contiguous(w_chunk[0].astype(mx.bfloat16)),
                 q_offset,
                 kv_len,
@@ -163,7 +240,7 @@ class MistralLarge5Indexer(nn.Module):
             and lc < _NAX_INDEXER_MIN_ROWS
             and head_dim == 128
             and q_chunk.shape[2] in (4, 8)
-            and q_chunk.dtype == k.dtype
+            and (q_chunk.dtype == k.dtype or k.dtype == mx.uint8)
             and q_chunk.dtype in (mx.bfloat16, mx.float16)
         ):
             use_native_topk = (
@@ -179,6 +256,7 @@ class MistralLarge5Indexer(nn.Module):
                 sentinel=-1e30 if use_native_topk else -float("inf"),
             )
 
+        k = _expand_fp8(k, q_chunk.dtype)
         q_h = q_chunk.transpose(0, 2, 1, 3)
         dots = mx.matmul(q_h, k.swapaxes(-1, -2)).astype(mx.float32)
         scores = mx.sum(
@@ -215,6 +293,8 @@ class MistralLarge5Indexer(nn.Module):
         x: mx.array,
         mask: Any | None = None,
         cache: Any | None = None,
+        *,
+        pack: bool = False,
     ) -> mx.array | None:
         batch, q_len, _ = x.shape
         q = self.wq_b(self.q_input_norm(x)).reshape(
@@ -222,7 +302,7 @@ class MistralLarge5Indexer(nn.Module):
         )
         k = self.k_norm(self.wk(x)).reshape(batch, 1, q_len, self.head_dim)
         if self.fp8:
-            k = _round_fp8(k, self.head_dim)
+            k = _round_fp8(k, self.head_dim, pack=pack)
         weights = self.weights_proj(x).astype(mx.float32) * self.weights_scale
 
         if cache is not None:
@@ -289,6 +369,7 @@ class MistralSparseMQAAttention(nn.Module):
         self.fp8_kv_cache = config.fp8_kv_cache
         topk = config.index_topk
         self.has_indexer = bool(has_indexer and topk is not None)
+        self.packed_mqa = self.has_indexer and config.packed_mqa
         if self.has_indexer:
             assert topk is not None
             self.indexer: MistralLarge5Indexer | None = MistralLarge5Indexer(
@@ -320,14 +401,25 @@ class MistralSparseMQAAttention(nn.Module):
         if isinstance(mask, mx.array) and mask.ndim == 4 and mask.dtype == mx.bool_:
             valid = valid & mx.take_along_axis(mask[:, 0], topk_idx, axis=-1)
 
+        fused_gather = (
+            keys.dtype == mx.uint8
+            and queries.dtype == mx.bfloat16
+            and batch == 1
+            and mx.default_device() == mx.gpu
+        )
         if q_len == 1:
-            idx_1 = topk_idx[:, 0, :]
-            k_sel = mx.take_along_axis(keys.squeeze(1), idx_1[:, :, None], axis=1)[
-                :, None, :, :
-            ]
-            v_sel = mx.take_along_axis(values.squeeze(1), idx_1[:, :, None], axis=1)[
-                :, None, :, :
-            ]
+            if fused_gather:
+                k_sel, v_sel = _gather_fp8(keys, values, topk_idx)
+            else:
+                idx_1 = topk_idx[:, 0, :]
+                k_sel = mx.take_along_axis(keys.squeeze(1), idx_1[:, :, None], axis=1)[
+                    :, None, :, :
+                ]
+                v_sel = mx.take_along_axis(
+                    values.squeeze(1), idx_1[:, :, None], axis=1
+                )[:, None, :, :]
+                k_sel = _expand_fp8(k_sel, queries.dtype)
+                v_sel = _expand_fp8(v_sel, queries.dtype)
             sel_mask = valid[:, None, :, :]
             return mx.fast.scaled_dot_product_attention(
                 queries, k_sel, v_sel, scale=self.scale, mask=sel_mask
@@ -339,10 +431,13 @@ class MistralSparseMQAAttention(nn.Module):
             and q_len >= _SPARSE_MQA_BATCHED_ROWS
             and sparse_mqa_nax.supports(queries, keys, values, topk_idx)
         ):
-            kernel = sparse_mqa_nax if is_nax_available() else sparse_mqa_metal3
-            return kernel.sparse_mqa_attention(
-                queries, keys, values, topk_idx, self.scale
-            )
+            if is_nax_available():
+                attention = sparse_mqa_nax.sparse_mqa_attention
+                keys = _expand_fp8(keys, queries.dtype)
+                values = _expand_fp8(values, queries.dtype)
+            else:
+                attention = sparse_mqa_metal3.sparse_mqa_attention
+            return attention(queries, keys, values, topk_idx, self.scale)
 
         outs: list[mx.array] = []
         # Integer indexing the singleton batch in MLX copies the entire KV prefix.
@@ -357,13 +452,17 @@ class MistralSparseMQAAttention(nn.Module):
             q_c = queries[:, :, start:end, :].transpose(0, 2, 1, 3)
             idx_c = topk_idx[:, start:end, :]
             val_c = valid[:, start:end, :]
-            if b_idx is None:
+            if fused_gather:
+                k_sel, v_sel = _gather_fp8(keys, values, idx_c)
+            elif b_idx is None:
                 k_sel = mx.take(k_flat.reshape(-1, k_flat.shape[-1]), idx_c, axis=0)
                 v_sel = mx.take(v_flat.reshape(-1, v_flat.shape[-1]), idx_c, axis=0)
             else:
                 k_sel = k_flat[b_idx, idx_c]
                 v_sel = v_flat[b_idx, idx_c]
 
+            k_sel = _expand_fp8(k_sel, queries.dtype)
+            v_sel = _expand_fp8(v_sel, queries.dtype)
             bias = None
             if isinstance(mask, mx.array) and mask.ndim == 4 and mask.dtype != mx.bool_:
                 bias = mx.take_along_axis(mask[:, 0, start:end, :], idx_c, axis=-1)
@@ -416,9 +515,10 @@ class MistralSparseMQAAttention(nn.Module):
             batch, q_len, self.num_kv_heads, self.v_head_dim
         ).transpose(0, 2, 1, 3)
 
+        pack = self.packed_mqa and cache is not None
         if self.fp8_kv_cache:
-            keys = _round_fp8(keys, min(self.head_dim, 128))
-            values = _round_fp8(values, min(self.v_head_dim, 128))
+            keys = _round_fp8(keys, min(self.head_dim, 128), pack=pack)
+            values = _round_fp8(values, min(self.v_head_dim, 128), pack=pack)
 
         kv_cache = (
             cache[0] if (cache is not None and self.indexer is not None) else cache
@@ -432,11 +532,13 @@ class MistralSparseMQAAttention(nn.Module):
 
         topk_idx = shared_topk_idx
         if self.indexer is not None:
-            topk_idx = self.indexer(x, mask=mask, cache=idx_cache)
+            topk_idx = self.indexer(x, mask=mask, cache=idx_cache, pack=pack)
 
         if topk_idx is not None:
             output = self._sparse_mqa(queries, keys, values, topk_idx, mask)
         else:
+            keys = _expand_fp8(keys, queries.dtype)
+            values = _expand_fp8(values, queries.dtype)
             output = mx.fast.scaled_dot_product_attention(
                 queries, keys, values, scale=self.scale, mask=mask
             )

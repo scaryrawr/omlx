@@ -133,7 +133,11 @@ needs_nax = pytest.mark.skipif(
 
 
 def _tiny_config(
-    *, with_vision: bool = False, index_topk: int = 8, pattern: str = "M-M*E"
+    *,
+    with_vision: bool = False,
+    index_topk: int = 8,
+    pattern: str = "M-M*E",
+    packed: bool = False,
 ) -> ModelConfig:
     text = TextConfig(
         vocab_size=128,
@@ -174,6 +178,17 @@ def _tiny_config(
             "dsa": {"topk": index_topk, "n_heads": 2, "head_dim": 16, "norm_eps": 1e-6},
         },
     )
+    if packed:
+        text = replace(
+            text,
+            num_attention_heads=16,
+            head_dim=256,
+            v_head_dim=256,
+            index_n_heads=4,
+            index_head_dim=128,
+            fp8_kv_cache=True,
+            fp8_indexer=True,
+        )
     vis = (
         VisionConfig(
             hidden_size=32,
@@ -347,6 +362,37 @@ def test_fp8_attention_rounding_matches_mlx_across_bf16_scales() -> None:
     expected = mistral5_sparse_mqa._round_fp8_mlx(x, 128)
     actual = mistral5_sparse_mqa._round_fp8(x, 128)
     assert mx.array_equal(actual.view(mx.uint16), expected.view(mx.uint16)).item()
+    packed = mistral5_sparse_mqa._round_fp8(x, 128, pack=True)
+    restored = mistral5_sparse_mqa._expand_fp8(packed, x.dtype)
+    assert mx.array_equal(restored.view(mx.uint16), expected.view(mx.uint16)).item()
+
+
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16])
+def test_packed_mqa_preserves_scores_and_selected_rows(dtype) -> None:
+    mx.random.seed(31)
+    cfg = _tiny_config(packed=True, index_topk=512)
+    attn = mistral5_sparse_mqa.MistralSparseMQAAttention(cfg.text_config)
+    attn.set_dtype(dtype)
+    cache = CacheList(KVCache(), KVCache())
+    tokens = mx.random.normal((1, 577, 64)).astype(dtype)
+    expected, picks = attn(tokens)
+    got, cached_picks = attn(tokens, cache=cache)
+    assert mx.array_equal(picks, cached_picks).item()
+    assert mx.array_equal(expected.view(mx.uint16), got.view(mx.uint16)).item()
+    for member, widths in zip(cache.caches, [(258, 258), (129, 0)], strict=True):
+        k, v = member.keys_and_values()
+        assert (k.dtype, v.dtype) == (mx.uint8, mx.uint8)
+        assert (k.shape[-1], v.shape[-1]) == widths
+        assert member.offset == tokens.shape[1]
+
+    for count in (1, 4):
+        q = mx.random.normal((1, 16, count, 256)).astype(dtype)
+        selected = picks[:, -count:]
+        k, v = cache[0].keys_and_values()
+        unpacked = [mistral5_sparse_mqa._expand_fp8(x, dtype) for x in (k, v)]
+        ref = attn._sparse_mqa(q, *unpacked, selected, None)
+        out = attn._sparse_mqa(q, k, v, selected, None)
+        assert mx.array_equal(out.view(mx.uint16), ref.view(mx.uint16)).item()
 
 
 def test_tiny_model_prefill_decode_equivalence_and_sparse_topk() -> None:
@@ -935,10 +981,13 @@ def test_native_reasoning_and_mid_system_prefix_stability() -> None:
     )
 
 
-def test_scheduler_hot_cache_only_prefix_hit_mistral_large5() -> None:
-    cfg = _tiny_config(with_vision=False, index_topk=8)
+@pytest.mark.parametrize("packed", [False, True])
+def test_scheduler_hot_cache_only_prefix_hit_mistral_large5(packed: bool) -> None:
+    cfg = _tiny_config(with_vision=False, index_topk=8, packed=packed)
     model = Model(cfg)
     adapter = VLMModelAdapter(model)
+    revision = numerics_revision_for_model(adapter)
+    assert ("mistral5-packed-mqa-1" in revision.split(",")) == packed
 
     class _FakeTok:
         eos_token_id = 2
@@ -1196,11 +1245,15 @@ def test_indexer_distinguishes_last_query_from_single_row_prefill() -> None:
 
 @pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
 @pytest.mark.parametrize("rows", [1, 4])
-def test_indexer_scores_read_the_key_cache_in_place(rows: int) -> None:
+@pytest.mark.parametrize("packed", [False, True])
+def test_indexer_scores_read_the_key_cache_in_place(rows: int, packed: bool) -> None:
     mx.random.seed(11)
     length = 100_000
     buffer = mx.random.normal((1, 1, length + 256, 128)).astype(mx.bfloat16)
     alone = buffer[..., :length, :] + 0
+    if packed:
+        alone = mistral5_sparse_mqa._round_fp8(alone, 128)
+        buffer = mistral5_sparse_mqa._round_fp8(buffer, 128, pack=True)
     q = mx.random.normal((1, rows, 4, 128)).astype(mx.bfloat16)
     w = mx.random.normal((1, rows, 4))
     mx.eval(buffer, alone, q, w)
@@ -2610,7 +2663,8 @@ def test_gdp_decode_compile_preserves_verify_mode_and_rollback(
         assert mx.array_equal(a.view(mx.uint8), b.view(mx.uint8)).item()
 
 
-def test_sparse_mqa_verify_does_not_copy_the_full_kv_cache() -> None:
+@pytest.mark.parametrize("packed", [False, True])
+def test_sparse_mqa_verify_does_not_copy_the_full_kv_cache(packed: bool) -> None:
     cfg = TextConfig(
         hidden_size=128,
         num_attention_heads=16,
@@ -2624,6 +2678,9 @@ def test_sparse_mqa_verify_does_not_copy_the_full_kv_cache() -> None:
     q = mx.ones((1, 16, 3, 256), dtype=mx.bfloat16)
     keys = mx.zeros((1, 1, 65536, 256), dtype=mx.bfloat16)
     values = mx.ones_like(keys)
+    if packed:
+        keys = mistral5_sparse_mqa._round_fp8(keys, 128, pack=True)
+        values = mistral5_sparse_mqa._round_fp8(values, 128, pack=True)
     idx = mx.broadcast_to(mx.arange(2048), (1, 3, 2048))
     mx.eval(q, keys, values, idx)
     mx.synchronize()
@@ -3030,9 +3087,10 @@ def test_dflash_prefill_and_verify_capture_post_block_readouts() -> None:
     assert mx.allclose(hidden, lm.model.norm(expected), atol=1e-5).item()
 
 
-def test_mtp_verify_matches_serial_across_sparse_cutoff() -> None:
+@pytest.mark.parametrize("packed", [False, True])
+def test_mtp_verify_matches_serial_across_sparse_cutoff(packed: bool) -> None:
     mx.random.seed(37)
-    cfg = _tiny_config(index_topk=8)
+    cfg = _tiny_config(index_topk=8, packed=packed)
     cfg.text_config.linear_key_head_dim = 128
     cfg.text_config.linear_value_head_dim = 64
     lm = Model(cfg).language_model
@@ -3188,9 +3246,10 @@ def test_mtp_draft_head_projects_through_q4_copy(
     assert draft.shape == (2, 1, 65536)
 
 
-def test_batched_rollback_ragged_accepted_matches_serial() -> None:
+@pytest.mark.parametrize("packed", [False, True])
+def test_batched_rollback_ragged_accepted_matches_serial(packed: bool) -> None:
     mx.random.seed(11)
-    lm = Model(_tiny_config(pattern="M-M*E*")).language_model
+    lm = Model(_tiny_config(pattern="M-M*E*", packed=packed)).language_model
     mx.eval(lm.parameters())
     prompts = [
         [1, 4, 7, 11, 15, 19],

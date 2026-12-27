@@ -284,9 +284,9 @@ def supports(
         and keys.shape[1] == 1
         and queries.shape[1] % HEADS_PER_TILE == 0
         and queries.shape[-1] == HEAD_DIM
-        and values.shape[-1] == HEAD_DIM
+        and values.shape[-1] == (258 if keys.dtype == mx.uint8 else HEAD_DIM)
         and queries.dtype == mx.bfloat16
-        and keys.dtype == mx.bfloat16
+        and keys.dtype in (mx.bfloat16, mx.uint8)
         and topk_idx.shape[-1] % 32 == 0
     )
 

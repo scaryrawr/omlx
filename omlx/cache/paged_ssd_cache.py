@@ -443,6 +443,10 @@ def numerics_revision_for_model(model: Any) -> str | None:
                 revisions.add("mistral5-fp8-indexer-1")
             if module.config.fp8_kv_cache:
                 revisions.add("mistral5-fp8-kv-1")
+            if module.config.packed_mqa and any(
+                spec.has_indexer for spec in module.specs
+            ):
+                revisions.add("mistral5-packed-mqa-1")
     # Set by cast_bf16_params_to_fp16: KV computed before the recast is bf16.
     revisions.update(
         "fp16-recast-lm" if getattr(module, "bf16_only_prefixes", ()) else "fp16-recast"

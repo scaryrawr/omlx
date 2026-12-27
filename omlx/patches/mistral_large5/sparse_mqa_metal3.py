@@ -7,6 +7,8 @@ import functools
 
 import mlx.core as mx
 
+from .kernels import FP8_HEADER
+
 HEAD_DIM = 256
 HEADS_PER_TILE = 16
 INDEXER_HEADS = 4
@@ -81,7 +83,7 @@ _SPARSE_MQA_SG4_BK32_SOURCE = r"""
             const int col = (c & 63) * 4;
             const int raw = sel[s0 + r];
             const int krow = clamp(raw, 0, kL - 1);
-            const vec<T, 4> kv = *(const device vec<T, 4>*)(k + size_t(krow) * skl + col);
+            const vec<T, 4> kv = ml5_load4(k + size_t(krow) * skl, col);
             kv_s[(col + 0) * LDK + r] = kv[0];
             kv_s[(col + 1) * LDK + r] = kv[1];
             kv_s[(col + 2) * LDK + r] = kv[2];
@@ -123,7 +125,7 @@ _SPARSE_MQA_SG4_BK32_SOURCE = r"""
             const int raw = sel[s0 + r];
             const int krow = clamp(raw, 0, kL - 1);
             *(threadgroup vec<T, 4>*)(kv_s + r * LDV + col) =
-                *(const device vec<T, 4>*)(v + size_t(krow) * svl + col);
+                ml5_load4(v + size_t(krow) * svl, col);
         }
 
         float rmax = -INFINITY;
@@ -241,7 +243,7 @@ _INDEXER_TILED_32X32_SOURCE = r"""
         const int n = c >> 5;
         const int k4 = (c & 31) * 4;
         const int ns = min(c_col + n, N - 1);
-        const vec<T, 4> kv = *(const device vec<T, 4>*)(k + size_t(ns) * D + k4);
+        const vec<T, 4> kv = ml5_load4(k + size_t(ns) * k_shape[2], k4);
         buf_bt[(k4 + 0) * BT_STRIDE + n] = kv[0];
         buf_bt[(k4 + 1) * BT_STRIDE + n] = kv[1];
         buf_bt[(k4 + 2) * BT_STRIDE + n] = kv[2];
@@ -347,7 +349,7 @@ def _sparse_mqa_kernel():
         input_names=["q", "k", "v", "idx", "params", "scale"],
         output_names=["out"],
         source=_SPARSE_MQA_SG4_BK32_SOURCE,
-        header=_METAL3_SG_HEADER,
+        header=_METAL3_SG_HEADER + FP8_HEADER,
         ensure_row_contiguous=False,
     )
 
@@ -359,7 +361,7 @@ def _indexer_tiled_kernel():
         input_names=["q", "k", "w", "params", "sentinel"],
         output_names=["out"],
         source=_INDEXER_TILED_32X32_SOURCE,
-        header=_METAL3_SG_HEADER,
+        header=_METAL3_SG_HEADER + FP8_HEADER,
     )
 
 
@@ -405,10 +407,10 @@ def supports_indexer(q_chunk: mx.array, k: mx.array, w_chunk: mx.array) -> bool:
         and k.shape[2] > 0
         and q_chunk.shape[2] == INDEXER_HEADS
         and q_chunk.shape[3] == INDEXER_HEAD_DIM
-        and k.shape[3] == INDEXER_HEAD_DIM
+        and k.shape[3] == INDEXER_HEAD_DIM + (k.dtype == mx.uint8)
         and w_chunk.shape == (1, q_chunk.shape[1], INDEXER_HEADS)
         and q_chunk.dtype == mx.bfloat16
-        and k.dtype == mx.bfloat16
+        and k.dtype in (mx.bfloat16, mx.uint8)
     )
 
 

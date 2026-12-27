@@ -2168,12 +2168,12 @@ def estimate_mistral_large5_kv_bytes_per_token(
     if not isinstance(config, MistralLarge5TextConfig):
         return None
     kv_width = config.num_key_value_heads * (config.head_dim + config.v_head_dim)
-    elements = sum(
-        kv_width + config.index_head_dim * spec.has_indexer
+    return sum(
+        (kv_width + config.index_head_dim * spec.has_indexer)
+        * (129 / 128 if spec.has_indexer and config.packed_mqa else dtype_size)
         for spec in config.layer_specs()
         if not spec.is_linear_attention
     )
-    return float(elements * dtype_size)
 
 
 # Per-layer caches that hold recurrent state instead of attention KV.
@@ -2367,9 +2367,11 @@ def set_model_info_from_model(monitor: MemoryMonitor, model: Any) -> None:
             except Exception:
                 pass
 
-        kv_bytes_per_token = estimate_qwen4_exp_kv_bytes_per_token(
-            config, cache_list, dtype_size
-        ) or estimate_mla_kv_bytes_per_token(config, cache_list, dtype_size)
+        kv_bytes_per_token = (
+            estimate_qwen4_exp_kv_bytes_per_token(config, cache_list, dtype_size)
+            or estimate_mla_kv_bytes_per_token(config, cache_list, dtype_size)
+            or estimate_mistral_large5_kv_bytes_per_token(config, dtype_size)
+        )
 
         # Truthiness alone isn't enough — MagicMock proxies leaking through the
         # descent (test scaffolds that don't fully spec ``model.config``) are

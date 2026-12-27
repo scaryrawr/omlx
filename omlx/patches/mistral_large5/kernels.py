@@ -341,6 +341,31 @@ _WIDE_WRITE_SOURCE = """
     }
 """
 
+FP8_HEADER = """
+// A cache block holds 128 E4M3 codes followed by their shared biased exponent.
+inline float ml5_fp8(uint code, uint e) {
+    const uint mag = code & 127u;
+    const uint sign = (code & 128u) << 24;
+    const float value = mag < 8u ? float(mag) * 0x1p-9f
+                                : as_type<float>((mag + (120u << 3)) << 20);
+    return e == 255u ? NAN : as_type<float>(sign | as_type<uint>(value)) * as_type<float>(e << 23);
+}
+
+template <typename T>
+inline vec<T, 4> ml5_load4(const device T* row, uint col) {
+    return *(const device vec<T, 4>*)(row + col);
+}
+
+inline vec<bfloat, 4> ml5_load4(const device uchar* row, uint col) {
+    const device uchar* block = row + (col / 128) * 129;
+    vec<bfloat, 4> values;
+    for (uint i = 0; i < 4; ++i) {
+        values[i] = bfloat(ml5_fp8(block[col % 128 + i], block[128]));
+    }
+    return values;
+}
+"""
+
 _INDEXER_SCORES_D128_SOURCE = """
     // Fused NoPE DSA indexer score kernel for H heads of D=128 (decode, MTP verify & non-NAX).
     // Grid: (32, ceil(kv_len / 16), B * L), threadgroup: (32, 1, 1).
@@ -374,7 +399,7 @@ _INDEXER_SCORES_D128_SOURCE = """
     }
 
     const uint k_end = min(k_start + 16, kv_len);
-    const uint k_batch_base = b * kv_len * 128;
+    const uint k_batch_base = b * kv_len * k_shape[2];
     const uint out_base = bl * kv_len;
 
     for (uint kp = k_start; kp < k_end; ++kp) {
@@ -384,11 +409,11 @@ _INDEXER_SCORES_D128_SOURCE = """
             }
             continue;
         }
-        const uint k_off = k_batch_base + kp * 128 + lane * 4;
-        float k0 = float(k[k_off + 0]);
-        float k1 = float(k[k_off + 1]);
-        float k2 = float(k[k_off + 2]);
-        float k3 = float(k[k_off + 3]);
+        const auto key = ml5_load4(k + k_batch_base + kp * k_shape[2], lane * 4);
+        float k0 = float(key[0]);
+        float k1 = float(key[1]);
+        float k2 = float(key[2]);
+        float k3 = float(key[3]);
 
         float d[H];
         for (uint h = 0; h < H; ++h) {
@@ -1664,6 +1689,7 @@ def indexer_scores_d128(
         ["q", "k", "w", "q_offset", "sentinel"],
         ["out"],
         _INDEXER_SCORES_D128_SOURCE,
+        header=FP8_HEADER,
     )
     n_tiles = (kv_len + 15) // 16
     (out,) = kernel(

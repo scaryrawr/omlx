@@ -156,6 +156,17 @@ class TextConfig:
         if self.num_nextn_predict_layers == 0 and isinstance(self.mtp_config, dict):
             self.num_nextn_predict_layers = int(self.mtp_config.get("n_layers", 1))
 
+    @property
+    def packed_mqa(self) -> bool:
+        """Whether indexed attention stores both caches in 128-value FP8 blocks."""
+        return (
+            self.fp8_kv_cache
+            and self.fp8_indexer
+            and self.num_key_value_heads == 1
+            and self.head_dim == self.v_head_dim == 256
+            and self.index_head_dim == 128
+        )
+
     def layer_specs(self) -> list[MistralLarge5LayerSpec]:
         use_dsa = self.index_topk is not None
         specs: list[MistralLarge5LayerSpec] = []

@@ -25,6 +25,7 @@ from omlx.memory_monitor import (
     collect_kv_layer_specs,
     estimate_mla_kv_bytes_per_token,
     estimate_qwen4_exp_kv_bytes_per_token,
+    set_model_info_from_model,
 )
 from omlx.patches.mistral_large5.config import ModelConfig, TextConfig
 from omlx.scheduler import Scheduler, SchedulerConfig
@@ -135,9 +136,12 @@ def test_qwen4_qsa_memory_includes_indexer_and_mrope_state():
     assert estimate == 12 * (2 * 2 * 128 * 2 + 128 * 2 + 3 * 8)
 
 
-def test_scheduler_prices_mistral_large5_indexer_cache_as_keys_only():
+@pytest.mark.parametrize("packed, expected", [(False, 10240), (True, 5160)])
+def test_scheduler_prices_mistral_large5_indexer_cache_as_keys_only(packed, expected):
     text_config = TextConfig(
-        hybrid_layer_pattern="M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-"
+        hybrid_layer_pattern="M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-",
+        fp8_kv_cache=packed,
+        fp8_indexer=packed,
     )
     sched = _make_scheduler()
     sched.memory_monitor = MagicMock()
@@ -147,7 +151,12 @@ def test_scheduler_prices_mistral_large5_indexer_cache_as_keys_only():
     sched._set_model_info_for_monitor()
 
     kwargs = sched.memory_monitor.set_model_info.call_args.kwargs
-    assert kwargs["kv_bytes_per_token"] == 8 * (2 * 256 + 128) * 2
+    assert kwargs["kv_bytes_per_token"] == expected
+    rank_monitor = MagicMock()
+    set_model_info_from_model(rank_monitor, SimpleNamespace(config=sched.model.config))
+    assert (
+        rank_monitor.set_model_info.call_args.kwargs["kv_bytes_per_token"] == expected
+    )
 
 
 def test_qwen4_prefill_profile_gathered_core_caps_score_matrix():
