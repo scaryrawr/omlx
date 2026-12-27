@@ -85,6 +85,7 @@ from omlx.patches.bailing_moe_v3_vl import apply_ling_vl_patch, with_nextn_defau
 logger = logging.getLogger(__name__)
 
 OQ_LEVELS = {2, 2.5, 2.7, 3, 3.5, 4, 5, 6, 8}
+OQX_LEVELS = {1, 1.5}
 
 OQ_DTYPES: tuple[str, ...] = ("bfloat16", "float16")
 
@@ -308,6 +309,8 @@ _PROXY_QUANT_BITS = 4
 _PROXY_QUANT_GROUP_SIZE = 64
 
 _LEVEL_BITS: dict[float, int] = {
+    1: 1,
+    1.5: 1,
     2: 2,
     2.5: 2,
     2.7: 2,
@@ -333,9 +336,11 @@ _LEVEL_PROTECTION: dict[float, str] = {
 
 # Fractional levels that reserve a blanket Super Weights floor.
 # 3.5 -> routed expert down_proj 4-bit.
-_LEVEL_EXPERT_DOWN_BOOST: dict[float, int] = {3.5: 1}
+_LEVEL_EXPERT_DOWN_BOOST: dict[float, int] = {1.5: 1, 3.5: 1}
 
 _OQ_BPW_TARGETS: dict[float, tuple[float, float]] = {
+    1: (1.8, 2.0),
+    1.5: (2.3, 2.5),
     2: (2.8, 3.0),
     2.5: (3.1, 3.3),
     2.7: (3.25, 3.35),
@@ -1472,7 +1477,7 @@ def _build_quant_plan(
     target_bpw: float = 4.6,
     hard_cap_bpw: float = 4.7,
     fixed_overrides: dict[str, dict] | None = None,
-    supported_bits: tuple[int, ...] = _VALID_QUANT_BITS,
+    supported_bits: tuple[int, ...] = (1, *_VALID_QUANT_BITS),
 ) -> QuantPlan:
     """Allocate byte-budgeted boosts using sensitivity-driven allocation.
 
@@ -2098,9 +2103,21 @@ def keeps_bundled_draft(source: str | Path, text_only: bool = False) -> bool:
     return not text_only and minimax_dspark.bundled_dspark_path(source) is not None
 
 
+def oq_levels(hadamard: bool) -> set[float]:
+    """Return the levels available for the selected weight format."""
+    return OQ_LEVELS | OQX_LEVELS if hadamard else OQ_LEVELS
+
+
+def oq_variant(level: float, *, hadamard: bool, enhanced: bool) -> str:
+    """Return the suffix for the requested quantization format."""
+    if hadamard:
+        return "x" if level in OQX_LEVELS else "h"
+    return "e" if enhanced else ""
+
+
 def resolve_output_name(
     model_name: str,
-    oq_level: int,
+    oq_level: float,
     dtype: str = "bfloat16",
     preserve_mtp: bool = False,
     enhanced: bool = False,
@@ -2126,7 +2143,7 @@ def resolve_output_name(
             + preserve_mtp -> "DeepSeek-V4.1-Flash-oQ4e-ngram-mtp"
     """
     pattern = re.compile(
-        r"-(oQ[\d.]+[eh]?|[0-9]+[_-]?bit|fp\d+|bf\d+|ngram|mtp)$",
+        r"-(oQ[\d.]+[ehx]?|[0-9]+[_-]?bit|fp\d+|bf\d+|ngram|mtp)$",
         flags=re.IGNORECASE,
     )
     base = model_name
@@ -2135,8 +2152,8 @@ def resolve_output_name(
         if new == base:
             break
         base = new
-    level_str = f"{oq_level:g}"
-    suffix = f"-oQ{level_str}{'h' if hadamard else ('e' if enhanced else '')}"
+    variant = oq_variant(oq_level, hadamard=hadamard, enhanced=enhanced)
+    suffix = f"-oQ{oq_level:g}{variant}"
     if dtype == "float16":
         suffix += "-fp16"
     if preserve_ngram_table:
@@ -7491,10 +7508,19 @@ def _resolve_stream_calibration(
     return (model_exceeds_ram or block_fp8) and supported
 
 
+def supports_oqx(config: dict) -> bool:
+    """Whether a routed MoE can use the standard trellis export path below oQ2."""
+    return (
+        oqh_targets.supports(config)
+        and _config_expects_moe_expert_counts(config)
+        and config.get("model_type") not in ("deepseek_v41", "mistral_large5")
+    )
+
+
 def quantize_oq_streaming(
     model_path: str,
     output_path: str,
-    oq_level: int,
+    oq_level: float,
     group_size: int = 64,
     progress_callback: Callable[[str, float], None] | None = None,
     text_only: bool = False,
@@ -7525,7 +7551,7 @@ def quantize_oq_streaming(
     Args:
         model_path: Path to source model directory.
         output_path: Path for output (must not exist).
-        oq_level: Quantization level from OQ_LEVELS.
+        oq_level: Quantization level from oq_levels(hadamard).
         group_size: Default quantization group size.
         progress_callback: Optional fn(phase_name, progress_pct) for updates.
         text_only: Skip vision encoder weights for VLM models.
@@ -7598,9 +7624,10 @@ def quantize_oq_streaming(
         search_helpers: Node ids of paired CUDA helpers that share the oQh
             trellis search with this Mac. Empty searches on this Mac only.
     """
-    if oq_level not in OQ_LEVELS:
+    levels = oq_levels(hadamard)
+    if oq_level not in levels:
         raise ValueError(
-            f"Invalid oQ level {oq_level}. Must be one of {sorted(OQ_LEVELS)}"
+            f"Invalid oQ level {oq_level}. Must be one of {sorted(levels)}"
         )
     if dtype not in OQ_DTYPES:
         raise ValueError(f"Invalid dtype {dtype!r}. Must be one of {OQ_DTYPES}")
@@ -7655,6 +7682,8 @@ def quantize_oq_streaming(
         raise ValueError(
             f"oQh does not support model_type {config.get('model_type')!r}"
         )
+    if oq_level in OQX_LEVELS and not supports_oqx(config):
+        raise ValueError("oQx requires a supported routed MoE model")
     if resume and normalized_model_type in ("deepseek_v41", "ernie5_5_moe"):
         raise ValueError(f"Output directory already exists: {output_path}")
     oqh_cap = hadamard and oqh_targets.scheme_for(config).max_level
@@ -8272,6 +8301,7 @@ def quantize_oq_streaming(
             config.get("_oq_sensitivity_map") or {},
             oqh_targets.scheme_for(config).group_size(oq_level),
             config.get("_oq_routed_sensitivity_map"),
+            level=oq_level,
         )
         top = {"bits": 8, "group_size": _OQ_DEFAULT_GROUP_SIZE, "mode": "affine"}
         as_top = {
@@ -8313,7 +8343,8 @@ def quantize_oq_streaming(
     out_shard_data = {}
     out_shard_idx = 0
     weight_map = {}
-    base_bits = _base_bits_for_level(oq_level)
+    # mlx-vlm cannot load stacked one-bit affine experts outside the trellis plan.
+    base_bits = max(2, _base_bits_for_level(oq_level))
     base_mode = _mode_for_bits(base_bits)
     base_gs = _gs_for_mode(base_bits, group_size)
     quantization_config = {"group_size": base_gs, "bits": base_bits, "mode": base_mode}
@@ -8434,6 +8465,8 @@ def quantize_oq_streaming(
                     del w_mx
                     processed_bytes += tensor_bytes
                     continue
+                if bits == 1:
+                    bits = base_bits
                 if bits is not None and len(shape) >= 2 and shape[-1] % gs == 0:
                     # Cast to target dtype before quantize: scales/biases inherit
                     # the input dtype, which drives inference speed on Apple

@@ -812,6 +812,17 @@ async def test_start_rejects_output_dir_of_active_task(fp_model_dir, monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_sub_two_bit_levels_require_trellis_and_a_routed_model(fp_model_dir):
+    manager = OQManager(model_dirs=[str(fp_model_dir)])
+    source = str(fp_model_dir / "Llama-3B")
+    with pytest.raises(ValueError, match="Invalid oQ level"):
+        await manager.start_quantization(source, 1.5, enhanced=True)
+    with pytest.raises(ValueError, match="supported routed MoE"):
+        await manager.start_quantization(source, 1.5, hadamard=True)
+    assert manager._tasks == {}
+
+
+@pytest.mark.asyncio
 async def test_start_continues_an_unfinished_oqh_output(fp_model_dir, monkeypatch):
     manager = OQManager(model_dirs=[str(fp_model_dir)])
 

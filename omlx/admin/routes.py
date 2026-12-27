@@ -10635,14 +10635,15 @@ async def start_oq_quantization(
     is_admin: bool = Depends(require_admin),
 ):
     """Start an oQ quantization task."""
-    from ..oq import OQ_LEVELS
+    from ..oq import oq_levels
 
     if _oq_manager is None:
         raise HTTPException(status_code=503, detail="oQ quantizer not initialized")
-    if request.oq_level not in OQ_LEVELS:
+    levels = oq_levels(request.hadamard)
+    if request.oq_level not in levels:
         raise HTTPException(
             status_code=400,
-            detail=f"Invalid oQ level. Must be one of {sorted(OQ_LEVELS)}",
+            detail=f"Invalid oQ level. Must be one of {sorted(levels)}",
         )
     if request.dtype not in ("bfloat16", "float16"):
         raise HTTPException(

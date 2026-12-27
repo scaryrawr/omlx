@@ -29,7 +29,7 @@ except ImportError:
 
 from ..model_discovery import _decode_hf_cache_model_id, _has_vision_subconfig
 from ..model_settings import is_qwen4_exp_model_type
-from ..oq import source_config
+from ..oq import OQX_LEVELS, oq_levels, oq_variant, source_config, supports_oqx
 from ..oqh import format as oqh_format
 from ..utils.proc_memory import release_free_malloc_memory
 
@@ -103,7 +103,7 @@ class QuantTask:
 
     @property
     def variant(self) -> str:
-        return "h" if self.hadamard else ("e" if self.enhanced else "")
+        return oq_variant(self.oq_level, hadamard=self.hadamard, enhanced=self.enhanced)
 
     def to_dict(self) -> dict:
         """Serialize task to JSON-compatible dict."""
@@ -295,6 +295,9 @@ class OQManager:
                                 "has_bundled_dspark": bundled_inkling2_dspark_path(path)
                                 is not None,
                                 "oqh_supported": oqh_targets.supports(config),
+                                "oqx_levels": (
+                                    sorted(OQX_LEVELS) if supports_oqx(config) else []
+                                ),
                                 "oqh_max_level": getattr(
                                     oqh_targets.scheme_for(config), "max_level", None
                                 ),
@@ -351,7 +354,7 @@ class OQManager:
 
         Args:
             model_path: Path to source model directory.
-            oq_level: oQ level from OQ_LEVELS.
+            oq_level: oQ level from oq_levels(hadamard).
             dtype: Target fp dtype for non-quantized weights and quant
                 scales/biases. "bfloat16" (default) or "float16".
             mtp_assistant_model_path: Optional checkpoint whose MTP head is
@@ -374,7 +377,6 @@ class OQManager:
         from ..oq import (
             GEMMA4_ASSISTANT_TYPES,
             OQ_DTYPES,
-            OQ_LEVELS,
             _validate_oq_dtype_for_model,
             _validate_v41_oq_settings,
             keeps_bundled_draft,
@@ -384,9 +386,10 @@ class OQManager:
         )
         from ..utils.model_loading import _checkpoint_has_mtp_weights
 
-        if oq_level not in OQ_LEVELS:
+        levels = oq_levels(hadamard)
+        if oq_level not in levels:
             raise ValueError(
-                f"Invalid oQ level {oq_level}. Must be one of {sorted(OQ_LEVELS)}"
+                f"Invalid oQ level {oq_level}. Must be one of {sorted(levels)}"
             )
         if dtype not in OQ_DTYPES:
             raise ValueError(f"Invalid dtype {dtype!r}. Must be one of {OQ_DTYPES}")
@@ -396,6 +399,8 @@ class OQManager:
             raise ValueError(f"Model not found: {model_path}")
 
         config = source_config(source)
+        if oq_level in OQX_LEVELS and not supports_oqx(config):
+            raise ValueError("oQx requires a supported routed MoE model")
         if config.get("model_type") == "deepseek_v41":
             _validate_v41_oq_settings(oq_level, dtype, group_size)
         elif preserve_ngram_table and not is_qwen4_exp_model_type(
@@ -482,8 +487,7 @@ class OQManager:
                 and task.status in _ACTIVE_STATUSES
             ):
                 raise ValueError(
-                    f"Quantization for '{model_name}' at oQ{oq_level:g}"
-                    f"{'h' if hadamard else ('e' if enhanced else '')} "
+                    f"Quantization for '{model_name}' at oQ{oq_level:g}{task.variant} "
                     f"({dtype}) is already in progress"
                 )
             # A failed job removes its output directory.

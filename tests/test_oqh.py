@@ -2182,6 +2182,34 @@ def test_affine_blocks_rank_routed_experts_by_their_map():
     assert sorted(moved) == sorted(block)
 
 
+def test_sub_two_bit_plan_spends_attention_slack_on_sensitive_experts():
+    shapes = {
+        f"model.layers.{layer}.mlp.switch_mlp.{proj}_proj": (4, 256, 256)
+        for layer in (0, 1)
+        for proj in ("gate", "up", "down")
+    }
+    bits = {path: 2 if "down_proj" in path else 1 for path in shapes}
+    attention = "model.layers.0.self_attn.q_proj"
+    shapes[attention] = (512, 512)
+    bits[attention] = 8
+    plan = targets.trellis_plan(
+        bits, shapes, {"0": 1, "1": 0}, routed_scores={"0": 0, "1": 1}, level=1.5
+    )
+    assert {p: spec["code"] for p, spec in plan["tensors"].items()} == {
+        attention: "t6",
+        **{
+            f"model.layers.{layer}.mlp.switch_mlp.{proj}_proj": code
+            for layer, code in [(0, "t1p5"), (1, "t2")]
+            for proj in ("gate", "up", "down")
+        },
+    }
+
+
+def test_sub_two_bit_plan_requires_eligible_experts():
+    with pytest.raises(ValueError, match="routed experts eligible for trellis encoding"):
+        targets.trellis_plan({}, {}, {}, level=1.5)
+
+
 def test_trellis_plan_keeps_each_group_within_its_planned_bytes():
     layer = "model.layers.0"
     shapes = {
@@ -2232,6 +2260,8 @@ def test_trellis_plan_keeps_each_group_within_its_planned_bytes():
 
 
 _SEARCH_DIGESTS = {
+    "t1": "0532659ebfd3b0b9",
+    "t1p5": "5bdcf04c61c7cd39",
     "t2": "8a8b2077de80bea0",
     "t2p5": "441880dbbc92c817",
     "t3": "a697bf9d5f24042d",
@@ -2242,6 +2272,20 @@ _SEARCH_DIGESTS = {
 }
 
 
+@pytest.mark.parametrize("code,words", [("t1", 8), ("t1p5", 12)])
+def test_narrow_search_round_trips_the_circular_stream(code, words):
+    tiles = np.random.default_rng(42).standard_normal((128, 64, 4)).astype(np.float32)
+    states, fine = quantize.search_tiles(mx.array(tiles), code)
+    packed = encode.tile_words(np.array(states), np.array(fine), code)
+    assert packed.shape == (128, words)
+    decoded = _trellis_codes(packed, code).reshape(tiles.shape).astype(np.float32)
+    decoded = (decoded - codes.CENTRE[code]) * encode.UNIT[code]
+    np.testing.assert_allclose(decoded, np.array(encode.values(states, fine, code)))
+    assert np.mean((decoded - tiles) ** 2) < np.mean(
+        (np.sign(tiles) * 0.8 - tiles) ** 2
+    )
+
+
 @pytest.mark.parametrize("code", sorted(_SEARCH_DIGESTS))
 def test_trellis_search_keeps_its_states(code):
     rng = np.random.default_rng(0)
@@ -2250,6 +2294,32 @@ def test_trellis_search_keeps_its_states(code):
     assert not np.array(status).any()
     found = np.array(states).tobytes() + np.array(fine).tobytes()
     assert hashlib.sha256(found).hexdigest()[:16] == _SEARCH_DIGESTS[code]
+
+
+@pytest.mark.parametrize("code", ["t1", "t1p5"])
+def test_narrow_expert_rounding_preserves_each_matrix_norm(code):
+    rng = np.random.default_rng(7)
+    e, n, k = 3, 128, 512
+    w = rng.standard_normal((e, n, k)).astype(np.float32)
+    w[1] *= 0.01
+    w[2] = 0
+    ineg = quantize.negative_signs("in", k)
+    oneg = quantize.negative_signs("out", e * n).reshape(e, n)
+    factors = quantize.factor(mx.broadcast_to(mx.eye(k), (e, k, k)), ineg)
+    out = {}
+    engine = quantize.Engine()
+    engine.jobs.append(
+        quantize.Job(code, mx.array(w), ineg, oneg, factors, out.update, experts=True)
+    )
+    while engine.jobs:
+        engine.step()
+    for i in range(e):
+        decoded = _trellis_dense(
+            out["tq_words"][i], out["tq_rscale"][i], out["tq_isign"], out["tq_osign"][i]
+        )
+        np.testing.assert_allclose(
+            np.linalg.norm(decoded), np.linalg.norm(w[i]), rtol=1e-5
+        )
 
 
 @pytest.mark.parametrize("code", ["t2", "t3p5", "t6"])
@@ -2265,7 +2335,9 @@ def test_trellis_rounding_serves_the_weight_and_keeps_zero_rows(code):
     factors = quantize.factor(mx.array(x.T @ x)[None], ineg)
     oneg = quantize.negative_signs("out", n)[None]
     engine.jobs.append(
-        quantize.Job(code, mx.array(w)[None], ineg, oneg, factors, out.update)
+        quantize.Job(
+            code, mx.array(w)[None], ineg, oneg, factors, out.update, experts=False
+        )
     )
     while engine.jobs:
         engine.step()
@@ -2292,7 +2364,9 @@ def test_trellis_rounding_gives_dead_inputs_near_zero_weights(code):
     factors = quantize.factor(mx.array(x.T @ x)[None], ineg)
     oneg = quantize.negative_signs("out", n)[None]
     engine.jobs.append(
-        quantize.Job(code, mx.array(w)[None], ineg, oneg, factors, out.update)
+        quantize.Job(
+            code, mx.array(w)[None], ineg, oneg, factors, out.update, experts=False
+        )
     )
     while engine.jobs:
         engine.step()
@@ -2368,7 +2442,7 @@ def test_oqh_build_writes_trellis_tensors_that_load(tmp_path, monkeypatch, moe):
     assert mx.mean(mx.sum(mx.exp(lp) * (lp - lq), -1)).item() < 0.05
 
 
-@pytest.mark.parametrize("level", [2, 6])
+@pytest.mark.parametrize("level", [1, 1.5, 2, 6])
 def test_flint_routed_experts_round_trip(tmp_path, monkeypatch, level):
     source = tmp_path / "source"
     args = replace(
@@ -2399,8 +2473,9 @@ def test_flint_routed_experts_round_trip(tmp_path, monkeypatch, level):
         f"language_model.model.layers.2.mlp.switch_mlp.{proj}"
         for proj in ("gate_up_proj", "down_proj")
     }
-    if level == 6:
-        assert {spec["code"] for spec in entries.values()} == {"t6"}
+    expected = {1: "t1", 1.5: "t1p5", 6: "t6"}
+    if level in expected:
+        assert {spec["code"] for spec in entries.values()} == {expected[level]}
     require_native(config)
     install_load_hook()
     apply_flint_decode_patch()
@@ -2503,9 +2578,12 @@ _FAMILIES = {
 }
 
 
-@pytest.mark.parametrize("family", sorted(_FAMILIES))
+@pytest.mark.parametrize(
+    "family,level",
+    [(family, 3) for family in sorted(_FAMILIES)] + [("qwen4_exp", 1.5)],
+)
 def test_oqh_build_serves_each_family(
-    tmp_path, monkeypatch, family
+    tmp_path, monkeypatch, family, level
 ):
     spec = _FAMILIES[family]
     monkeypatch.setattr(mlx_lm_mtp, "_MTP_ACTIVE", mlx_lm_mtp.is_mtp_active())
@@ -2515,11 +2593,11 @@ def test_oqh_build_serves_each_family(
     monkeypatch.setattr(oq, "_load_calibration_data", lambda *a, **kw: tokens)
     monkeypatch.setattr("mlx_lm.tokenizer_utils.load", lambda *a, **kw: object())
     monkeypatch.setattr(oq, "load_mlx_lm_tokenizer", lambda *a, **kw: object())
-    out = tmp_path / "oq3h"
+    out = tmp_path / oq.resolve_output_name(family, level, hadamard=True)
     oq.quantize_oq_streaming(
         str(source),
         str(out),
-        3,
+        level,
         hadamard=True,
         stream_calibration=spec.get("streamed", True),
         imatrix_num_samples=int(tokens.shape[0]),
@@ -2531,6 +2609,9 @@ def test_oqh_build_serves_each_family(
     if family == "qwen4_exp":
         hc = [k for k in built["quantization"] if "hyper_connection.input_mix" in k]
         assert len(hc) == 8
+        if level == 1.5:
+            assert out.name == "qwen4_exp-oQ1.5x"
+            assert built["quantization"]["bits"] == 2
     install_load_hook()
     models = {}
     for name, path in (("v2", out), ("twin", _decoded_twin(out, tmp_path / "twin"))):

@@ -89,6 +89,15 @@ vm.runInContext(fs.readFileSync(path.join(root, 'omlx_web/static/js/dashboard.js
     assert.equal(app.oqSensitivityModelPath, 'proxy');
     app.oqSelectedModelPath = 'llama';
     assert.ok(app.oqAvailableLevels().includes(8));
+    app.oqModels.push({path: 'moe', model_type: 'qwen4_moe', oqx_levels: [1, 1.5]});
+    app.oqSelectedModelPath = 'moe';
+    app.oqPrecision = 'oqh';
+    assert.deepEqual(Array.from(app.oqAvailableLevels().slice(0, 3), l => app.oqLevelLabel(l)), ['oQ1x', 'oQ1.5x', 'oQ2h']);
+    app.oqLevel = 1.5;
+    app.oqPrecision = 'oqe';
+    app.oqApplyModelPolicy();
+    assert.equal(app.oqLevel, 4);
+    assert.equal(app.oqAvailableLevels()[0], 2);
 }
 
 (async () => {

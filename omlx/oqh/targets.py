@@ -338,8 +338,18 @@ def price(shape: tuple, bits: int, group_size: int | None = None) -> int:
     return (n * bits + 7) // 8 + scales + 2 * shape[-1]
 
 
-TRELLIS_LADDER = ("t2", "t2p5", "t3", "t3p5", "t4", "t5", "t6")
-_TRELLIS_RATE = {"t2": 2, "t2p5": 2.5, "t3": 3, "t3p5": 3.5, "t4": 4, "t5": 5, "t6": 6}
+_TRELLIS_RATE = {
+    "t1": 1,
+    "t1p5": 1.5,
+    "t2": 2,
+    "t2p5": 2.5,
+    "t3": 3,
+    "t3p5": 3.5,
+    "t4": 4,
+    "t5": 5,
+    "t6": 6,
+}
+TRELLIS_LADDER = tuple(_TRELLIS_RATE)
 _ROUTED_UNIT = re.compile(
     r"^(?P<pre>.+\.(?:switch_mlp|experts))\.(?P<proj>(?:gate|up|down)_proj|w13|w[123])$"
 )
@@ -470,6 +480,8 @@ def trellis_plan(
     sensitivity: dict,
     group_size: int | None = None,
     routed_scores: dict | None = None,
+    *,
+    level: float = 2,
 ) -> dict:
     """oQh trellis codes for the planned widths, at the bytes those widths price to.
 
@@ -484,8 +496,9 @@ def trellis_plan(
     slack buys steps in ``reinvest`` order. What a group cannot spend or absorb
     moves to the group with the most trellis weights, fitted last.
     """
-    if not bits:
+    if not bits and level >= 2:
         return {"tensors": {}, "groups": {}}
+    ladder = tuple(c for c in TRELLIS_LADDER if level < 2 or _TRELLIS_RATE[c] >= 2)
     units: dict[str, dict] = {}
     tensors: dict[str, dict] = {}
     groups: dict[str, dict] = {}
@@ -514,9 +527,9 @@ def trellis_plan(
             _numel(s) for s in members.values()
         )
         code_of[key] = max(
-            (c for c in TRELLIS_LADDER if _TRELLIS_RATE[c] <= mean + 1e-9),
+            (c for c in ladder if _TRELLIS_RATE[c] <= mean + 1e-9),
             key=lambda c: _TRELLIS_RATE[c],
-            default=TRELLIS_LADDER[0],
+            default=ladder[0],
         )
 
     def fit(group: dict) -> int:
@@ -524,11 +537,11 @@ def trellis_plan(
         slack = group["budget"] + group["transfer"]
         slack -= sum(cost(k, code_of[k]) for k in keys)
         while slack < 0:
-            lower = [k for k in keys if code_of[k] != TRELLIS_LADDER[0]]
+            lower = [k for k in keys if code_of[k] != ladder[0]]
             if not lower:
                 break
             k = max(lower, key=lambda k: order(k, code_of[k]))
-            down = TRELLIS_LADDER[TRELLIS_LADDER.index(code_of[k]) - 1]
+            down = ladder[ladder.index(code_of[k]) - 1]
             slack += cost(k, code_of[k]) - cost(k, down)
             code_of[k] = down
         heap = [order(k, code_of[k]) for k in keys]
@@ -538,14 +551,14 @@ def trellis_plan(
             k = entry[-1]
             if entry[0] != _TRELLIS_RATE[code_of[k]]:
                 continue
-            i = TRELLIS_LADDER.index(code_of[k])
-            if i + 1 == len(TRELLIS_LADDER):
+            i = ladder.index(code_of[k])
+            if i + 1 == len(ladder):
                 continue
-            delta = cost(k, TRELLIS_LADDER[i + 1]) - cost(k, code_of[k])
+            delta = cost(k, ladder[i + 1]) - cost(k, code_of[k])
             if delta > slack:
                 continue
             slack -= delta
-            code_of[k] = TRELLIS_LADDER[i + 1]
+            code_of[k] = ladder[i + 1]
             heapq.heappush(heap, order(k, code_of[k]))
         return slack
 
@@ -553,6 +566,12 @@ def trellis_plan(
         name: sum(_numel(s) for k in g["units"] for s in units[k].values())
         for name, g in groups.items()
     }
+    if level < 2 and "routed" not in groups:
+        raise ValueError("oQx requires routed experts eligible for trellis encoding")
+    if level < 2:
+        routed = groups["routed"]
+        code = next(c for c in ladder if _TRELLIS_RATE[c] == level)
+        routed["budget"] = sum(cost(k, code) for k in routed["units"])
     sink = max(weights, key=weights.get)
     for g in groups.values():
         g["transfer"] = 0

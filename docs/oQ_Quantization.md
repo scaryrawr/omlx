@@ -27,6 +27,8 @@ The output goes to your model directory, for example `Qwen3.5-9B-oQ4e`. Start wi
 
 | Level | Bits per weight | When to use |
 |---|---|---|
+| oQ1x | 1-bit initial routed expert budget | Experimental, large MoE models |
+| oQ1.5x | 1.5-bit initial routed expert budget | Experimental, large MoE models |
 | oQ2 | about 2.8 to 3.0 | Very large MoE models |
 | oQ2.5 | about 3.1 to 3.3 | Large MoE models |
 | oQ2.7 | about 3.25 to 3.35 | oQ2.5 with more 3-bit experts |
@@ -38,6 +40,12 @@ The output goes to your model directory, for example `Qwen3.5-9B-oQ4e`. Start wi
 | oQ8 | about 8.5 | Everything at 8-bit |
 
 Size in GB is about parameters × bits per weight ÷ 8. A 9B model at oQ4 is about 5.6 GB. Use the 2-bit levels for large MoE models. Start dense models at oQ3 or higher.
+
+### Experimental trellis levels
+
+Select **oQh** on a supported MoE source, then choose **oQ1x** or **oQ1.5x**. The `x` suffix identifies checkpoints that can require the 1-bit and 1.5-bit trellis decoders. These levels are unavailable for affine exports, dense models, DeepSeek V4.1 and Mistral Large 5.
+
+The level sets the initial budget for routed experts. The planner can spend spare bytes from other groups on sensitive layers. The whole checkpoint also includes scales, signs and higher-precision tensors. Check output quality on your workload: these levels can change predictions substantially.
 
 ## How it works
 
@@ -60,7 +68,7 @@ The imatrix is saved in `.oqe_imatrix` and reused by later builds. On an M3 Ultr
 - It rotates each layer's input and output with Hadamard transforms.
 - A GPU search turns each 16 x 16 tile into a short bit stream.
 - Each tile's error is carried into the next tiles.
-- Each planned width maps to a code of the same size, from 2 to 6 bits.
+- oQ2h and higher use 2- to 6-bit codes. The experimental levels also use 1-bit and 1.5-bit codes. Below 2 bits, the encoder restores the norm of each routed expert matrix through its row scales.
 - Tensors planned at 8-bit become 6-bit codes. The saved bytes go to sensitive layers.
 
 The file stays the size of the plan. Building takes longer than oQe, under an hour for Qwen3.5-9B on an M5 Ultra.

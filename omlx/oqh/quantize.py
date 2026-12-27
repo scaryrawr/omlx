@@ -108,7 +108,7 @@ def _row_scales(wr: mx.array) -> mx.array:
 class Job:
     """One matrix or expert stack ``w [E, N, K]`` rounded with its factored Grams."""
 
-    def __init__(self, code, w, ineg, oneg, factors, on_done):
+    def __init__(self, code, w, ineg, oneg, factors, on_done, *, experts):
         self.code, self.ineg, self.oneg, self.on_done = code, ineg, oneg, on_done
         u, ub, dead = factors
         wr = stored_basis(w, ineg, oneg)
@@ -116,7 +116,13 @@ class Job:
             wr = wr * mx.array((~dead).astype(np.float32))[:, None, :]
         self.e, self.n, self.k = wr.shape
         self.scale = _row_scales(wr)
-        mx.eval(wr, self.scale)
+        self._match_norm = experts and codes.SPEC[code]["W"] < 16
+        if self._match_norm:
+            self._source_power = mx.sum(wr * wr, axis=(1, 2))
+            self._decoded_power = mx.zeros((self.e,), mx.float32)
+            mx.eval(wr, self.scale, self._source_power)
+        else:
+            mx.eval(wr, self.scale)
         self._inv = mx.where(self.scale > 0, 1.0 / self.scale, 0.0)[:, :, None]
         self.states, self.fines = [], []
         self._steps = self._blocks(wr, u, ub)
@@ -153,6 +159,10 @@ class Job:
         self.states.append(states)
         self.fines.append(fine)
         rounded = vals.reshape(self.e, self.n, 16) * self.scale[:, :, None]
+        if self._match_norm:
+            self._decoded_power = self._decoded_power + mx.sum(
+                rounded * rounded, axis=(1, 2)
+            )
         try:
             self.block = self._steps.send(rounded)
         except StopIteration:
@@ -180,6 +190,9 @@ class Job:
             for e in range(self.e)
         ]
         rot_in = rot_in_for(self.k)
+        if self._match_norm:
+            power = mx.where(self._decoded_power > 0, self._decoded_power, 1.0)
+            self.scale = self.scale * mx.sqrt(self._source_power / power)[:, None]
         self.on_done(
             {
                 "tq_words": np.stack(words),
@@ -248,7 +261,10 @@ class Engine:
                 if not j.feed(states[start:stop], fine[start:stop], vals[start:stop]):
                     done.append(j)
                 start = stop
-            mx.eval([j.block for j in jobs if j.block is not None])
+            mx.eval(
+                [j.block for j in jobs if j.block is not None],
+                [j._decoded_power for j in jobs if j._match_norm],
+            )
             self.tiles_done += x.shape[0]
         for job in done:
             self.jobs.remove(job)

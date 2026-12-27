@@ -8865,20 +8865,26 @@
             },
 
             oqAvailableLevels() {
-                return this.oqSelectedModelType() === 'deepseek_v41'
+                const levels = this.oqSelectedModelType() === 'deepseek_v41'
                     ? [2, 2.5, 2.7, 3, 4] : [2, 2.5, 2.7, 3, 3.5, 4, 5, 6, 8];
+                const model = this.oqModels.find(m => m.path === this.oqSelectedModelPath);
+
+                return this.oqPrecision === 'oqh' && model?.oqx_levels
+                    ? [...model.oqx_levels, ...levels] : levels;
             },
 
             oqApplyModelPolicy() {
-                if (this.oqSelectedModelType() !== 'deepseek_v41') return;
                 if (!this.oqAvailableLevels().includes(this.oqLevel)) this.oqLevel = 4;
+                if (this.oqSelectedModelType() !== 'deepseek_v41') return;
                 this.oqDtype = 'bfloat16';
                 this.oqTextOnly = false;
                 if (this.oqLevel === 4) this.oqSensitivityModelPath = '';
             },
 
             oqLevelLabel(level) {
-                return `oQ${level}${{oq: '', oqe: 'e', oqh: 'h'}[this.oqPrecision]}`;
+                const suffix = {oq: '', oqe: 'e', oqh: level < 2 ? 'x' : 'h'};
+
+                return `oQ${level}${suffix[this.oqPrecision]}`;
             },
 
             oqSelectedModelSupportsOqh() {
