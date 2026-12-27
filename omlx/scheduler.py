@@ -1409,7 +1409,7 @@ def _patched_generation_batch_filter(self, keep):
             row[:] = [bank.extract(idx, start) for bank in self.prompt_cache]
             row.token_start = start
         if drop_unstorable is not None:
-            drop_unstorable(row)
+            drop_unstorable(self.uids[idx], row)
         finished.append(row)
     if not keep or len(keep) == len(self.uids):
         return _original_generation_batch_filter(self, keep)
@@ -1664,6 +1664,12 @@ def _output_tokens_cacheable(request: "Request") -> bool:
     """Output tokens are reusable unless the next turn drops a <think> block."""
     return not getattr(request, "needs_think_prefix", False) or bool(
         getattr(request, "preserve_reasoning", False)
+    )
+
+
+def _completion_tail_replay_enabled(request: Request) -> bool:
+    return request.preserve_reasoning and (
+        not request.generation_prompt_start or request.generation_prompt_persists
     )
 
 
@@ -4353,7 +4359,7 @@ class Scheduler:
         block_size = self.block_aware_cache.block_size
         return table.num_tokens // block_size * block_size
 
-    def _drop_unstorable_state(self, row: _ExtractedRow) -> None:
+    def _drop_unstorable_state(self, uid: int, row: _ExtractedRow) -> None:
         block_size = self.config.paged_cache_block_size
         end = next(filter(None, map(_first_leaf_cache_offset, row)), 0)
         if (
@@ -4362,6 +4368,11 @@ class Scheduler:
             or not self._detect_boundary_snapshot_need()
         ):
             return
+        request_id = self.uid_to_request_id.get(uid)
+        if request_id is not None:
+            request = self.requests.get(request_id)
+            if request is not None and _completion_tail_replay_enabled(request):
+                return
         row.cache_config = ModelCacheConfig.from_cache_list(row)
         recurrent = (_MLXArraysCache, _vlm_cache.ArraysCache)
         row[:] = [None if type(layer) in recurrent else layer for layer in row]
@@ -10952,13 +10963,8 @@ class Scheduler:
             or not self._detect_boundary_snapshot_need()
         ):
             return
-        replay = (
-            request.preserve_reasoning
-            and bool(request.output_token_ids)
-            and (
-                not request.generation_prompt_start
-                or request.generation_prompt_persists
-            )
+        replay = _completion_tail_replay_enabled(request) and bool(
+            request.output_token_ids
         )
         if token_count % block_size and not replay:
             return

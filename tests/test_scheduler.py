@@ -4768,11 +4768,11 @@ class TestSchedulerRotatingBlockAlignment:
         state.cache = [mx.zeros((1, 1))] * 2
         row = scheduler_module._ExtractedRow([state, bank])
         types = scheduler._extract_cache_states(row)[1].get_type_names()
-        scheduler._drop_unstorable_state(row)
+        scheduler._drop_unstorable_state(0, row)
         assert row == [state if kept else None, bank]
         assert scheduler._extract_cache_states(row)[1].get_type_names() == types
         composite = scheduler_module._ExtractedRow([bank, CacheList(state, bank)])
-        scheduler._drop_unstorable_state(composite)
+        scheduler._drop_unstorable_state(0, composite)
         assert None not in composite
 
     @pytest.mark.parametrize(
