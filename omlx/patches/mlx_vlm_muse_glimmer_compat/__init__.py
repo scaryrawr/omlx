@@ -17,6 +17,7 @@ from mlx_vlm.models.cache import (
 
 from ..mlx_lm_mtp import packed_rows
 from ..qwen35_deferred_realign import tails
+from ..qwen35_verify_qmm import _is_armed as is_verify_armed
 from ..qwen35_verify_qmm import project
 from ..qwen35_verify_sdpa_split import _chunked_causal_sdpa
 from . import norm_kernels, span_attention
@@ -152,9 +153,6 @@ def _packed_attention(self, x, spans, cache, layout):
     queries = queries.reshape(rows, self.n_heads, 1, self.head_dim)
     keys = keys.reshape(rows, self.n_kv_heads, 1, self.head_dim)
     values = values.reshape(rows, self.n_kv_heads, self.head_dim)
-    gate = mx.sigmoid(gate)
-    if not span_attention.available():
-        queries = mx.depends(queries, gate)
     queries = _rescale(self.qk_norm(queries), self.qk_scale_factor)
     keys = self.qk_norm(keys)
     if self.use_rope:
@@ -164,19 +162,21 @@ def _packed_attention(self, x, spans, cache, layout):
     packed = queries.transpose(2, 1, 0, 3)
     if span_attention.reads(packed, keys):
         output = span_attention.span_attention(
-            packed, keys, values, self.scale, spans, layout.leads
+            packed, keys, values, self.scale, spans, layout.leads, gate
         )
-    else:
-        columns = mx.arange(keys.shape[2])
-        seen = (columns >= spans[:, :1]) & (columns < spans[:, 1:2])
-        output = mx.fast.scaled_dot_product_attention(
-            queries,
-            keys[layout.request],
-            values[layout.request],
-            scale=self.scale,
-            mask=seen[:, None, None],
-        ).transpose(2, 1, 0, 3)
-    output = output.transpose(0, 2, 1, 3).reshape(1, rows, -1)
+        return project(output, self.o_proj)[0]
+    columns = mx.arange(keys.shape[2])
+    seen = (columns >= spans[:, :1]) & (columns < spans[:, 1:2])
+    behind = mx.clip(spans[:, 1:2] - 1 - columns, 0, 31)
+    seen &= (spans[:, 3:] >> behind) & 1 == 0
+    gate = mx.sigmoid(gate)
+    output = mx.fast.scaled_dot_product_attention(
+        mx.depends(queries, gate),
+        keys[layout.request],
+        values[layout.request],
+        scale=self.scale,
+        mask=seen[:, None, None],
+    ).reshape(1, rows, -1)
     return project(output * gate, self.o_proj)[0]
 
 
@@ -221,20 +221,47 @@ def apply_mlx_vlm_muse_glimmer_compat_patch() -> bool:
         verify_block=False,
     ):
         layout = packed_rows.current()
+        source = inputs if inputs_embeds is None else inputs_embeds
+        batch, length = source.shape[:2]
         if layout is None:
-            return original_text(
-                self,
-                inputs,
-                cache,
-                inputs_embeds,
-                capture_layer_ids,
-                hidden_sink,
-                verify_block,
+            lone_chain = (
+                cache is not None
+                and batch == 1
+                and 1 < length <= _MAX_VERIFY_ROWS
+                and is_verify_armed()
+                and packs_rows(cache)
+                and self.takes_spans()
             )
+            if not lone_chain:
+                return original_text(
+                    self,
+                    inputs,
+                    cache,
+                    inputs_embeds,
+                    capture_layer_ids,
+                    hidden_sink,
+                    verify_block,
+                )
+            depth = mx.arange(length, dtype=mx.int32)
+            layout = packed_rows.RowLayout(mx.zeros_like(depth), depth, 1, length)
+            with packed_rows.window(layout):
+                hidden = text(
+                    self,
+                    inputs,
+                    cache,
+                    inputs_embeds,
+                    capture_layer_ids,
+                    hidden_sink,
+                    verify_block,
+                )
+            for layer_cache in cache:
+                layer_cache.commit_rows([length])
+            return hidden
         if inputs_embeds is None:
             inputs_embeds = self.embed_norm(self.embed_tokens(inputs))
         hidden = layout.pack(inputs_embeds)[None]
-        layout.positions = cache[0].offset[layout.request] + layout.depth
+        offsets = mx.array(cache[0].offset).reshape(-1)
+        layout.positions = offsets[layout.request] + layout.depth
         bounds = [c.open_rows(layout.cap) for c in cache]
         full = layout.spans(*bounds[self.full_attention_idx], None)
         sliding = None
@@ -272,6 +299,17 @@ def apply_mlx_vlm_muse_glimmer_compat_patch() -> bool:
     def packs_rows(cache):
         return all(hasattr(type(layer), "open_rows") for layer in cache)
 
+    def takes_spans(self):
+        return span_attention.takes(
+            self.args.num_attention_heads,
+            self.args.num_key_value_heads,
+            self.args.head_dim,
+            self.norm.weight.dtype,
+        )
+
+    def takes_trees(self, cache):
+        return packs_rows(cache) and self.model.takes_spans()
+
     def norm(self, x):
         if norm_kernels.fits(x):
             return norm_kernels.norm_add_norm(None, x, self)
@@ -294,11 +332,14 @@ def apply_mlx_vlm_muse_glimmer_compat_patch() -> bool:
 
     language.CenteredRMSNorm.__call__ = norm
     language.TextModel.__call__ = text
+    language.TextModel.takes_spans = takes_spans
     language.Attention.__call__ = attention
     language.MLP.__call__ = mlp
     language.LanguageModel._omlx_mtp_max_verify_rows = _MAX_VERIFY_ROWS
     language.LanguageModel._omlx_mtp_wide_copy_rows = _MAX_VERIFY_ROWS
     language.LanguageModel.packs_rows = staticmethod(packs_rows)
+    language.LanguageModel.takes_trees = takes_trees
+    language.LanguageModel.prefills_last_token = True
     language.LanguageModel.make_cache = make_cache
     language.DecoderLayer.__call__ = layer
     language._rescale = _rescale
