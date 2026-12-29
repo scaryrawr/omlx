@@ -41,6 +41,7 @@ _NATIVE_REASONING_MODEL_TYPES = {
     "hy_v4_flash",
     # Mistral Large 5 renders history reasoning_content into [THINK]...[/THINK].
     "mistral_large5",
+    "nemochonk",
 }
 
 

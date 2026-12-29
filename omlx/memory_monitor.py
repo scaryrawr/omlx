@@ -36,6 +36,7 @@ from omlx.patches.ernie5_5 import (
 )
 from omlx.patches.glm_moe_dsa.indexer_nax import max_rows_per_call
 from omlx.patches.mistral_large5.config import TextConfig as MistralLarge5TextConfig
+from omlx.patches.mistral_large5.kv_affine8 import row_width as mistral_large5_row_width
 from omlx.utils.hardware import format_bytes, get_max_working_set_bytes
 
 logger = logging.getLogger(__name__)
@@ -2167,12 +2168,30 @@ def estimate_mistral_large5_kv_bytes_per_token(
     """Price Mistral 5 sparse MQA K/V plus each indexer's keys-only cache."""
     if not isinstance(config, MistralLarge5TextConfig):
         return None
-    kv_width = config.num_key_value_heads * (config.head_dim + config.v_head_dim)
-    return sum(
-        (kv_width + config.index_head_dim * spec.has_indexer)
-        * (129 / 128 if spec.has_indexer and config.packed_mqa else dtype_size)
-        for spec in config.layer_specs()
-        if not spec.is_linear_attention
+    kv_bytes = (
+        config.num_key_value_heads * (config.head_dim + config.v_head_dim) * dtype_size
+    )
+    if config.kv_affine8:
+        kv_bytes = config.num_key_value_heads * (
+            mistral_large5_row_width(config.head_dim)
+            + mistral_large5_row_width(config.v_head_dim)
+        )
+    return float(
+        sum(
+            (
+                config.num_key_value_heads
+                * (config.head_dim + config.v_head_dim)
+                * 129
+                / 128
+                if spec.has_indexer and config.packed_mqa and not config.kv_affine8
+                else kv_bytes
+            )
+            + config.index_head_dim
+            * spec.has_indexer
+            * (129 / 128 if config.packed_mqa else dtype_size)
+            for spec in config.layer_specs()
+            if not spec.is_linear_attention
+        )
     )
 
 

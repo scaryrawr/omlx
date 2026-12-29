@@ -136,13 +136,24 @@ def test_qwen4_qsa_memory_includes_indexer_and_mrope_state():
     assert estimate == 12 * (2 * 2 * 128 * 2 + 128 * 2 + 3 * 8)
 
 
-@pytest.mark.parametrize("packed, expected", [(False, 10240), (True, 5160)])
-def test_scheduler_prices_mistral_large5_indexer_cache_as_keys_only(packed, expected):
+@pytest.mark.parametrize(
+    "packed, affine8, expected",
+    [
+        (False, False, 10240),
+        (True, False, 5160),
+        (False, True, 6400),
+        (True, True, 5384),
+    ],
+)
+def test_scheduler_prices_mistral_large5_indexer_cache_as_keys_only(
+    packed, affine8, expected
+):
     text_config = TextConfig(
         hybrid_layer_pattern="M-M-M*EMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEMEM*EMEMEM*EMEM-M-",
         fp8_kv_cache=packed,
         fp8_indexer=packed,
     )
+    text_config.kv_affine8 = affine8
     sched = _make_scheduler()
     sched.memory_monitor = MagicMock()
     sched.model = MagicMock()

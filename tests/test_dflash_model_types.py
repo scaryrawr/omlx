@@ -15,6 +15,7 @@ from omlx.utils.model_loading import dflash_batched_supported, dflash_compatibil
         ("minicpmv4_7", "vlm"),
         ("mistral_large5", "vlm"),
         ("qwen3_moe", "batched"),
+        ("nanbeige", "batched"),
         ("inkling2", "vlm"),
         ("inkling2_loop", "vlm"),
     ],

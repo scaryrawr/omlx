@@ -26,6 +26,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from omlx.engine.base import BaseEngine
+from omlx.settings import GlobalSettings
 
 
 class MockTokenizer:
@@ -272,13 +273,8 @@ def make_client():
         _server_state.mcp_manager = None
         _server_state.settings_manager = None
         _server_state.responses_store = ResponseStore()
-        _server_state.global_settings = SimpleNamespace(
-            server=SimpleNamespace(
-                preserve_mid_system_cache=True,
-                sse_keepalive_mode="chunk",
-            ),
-            auth=SimpleNamespace(allow_unauthenticated_inference=True),
-        )
+        _server_state.global_settings = GlobalSettings()
+        _server_state.global_settings.auth.allow_unauthenticated_inference = True
         return TestClient(app), engine
 
     yield _make

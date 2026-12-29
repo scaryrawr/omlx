@@ -21,7 +21,6 @@ Example usage:
 
 from .client import MCPClient
 from .config import load_mcp_config, validate_config
-from .executor import ToolExecutor
 from .manager import MCPClientManager
 from .tools import format_tool_result, mcp_tool_to_openai, openai_call_to_mcp
 from .types import (
@@ -49,6 +48,4 @@ __all__ = [
     "mcp_tool_to_openai",
     "openai_call_to_mcp",
     "format_tool_result",
-    # Executor
-    "ToolExecutor",
 ]

@@ -828,6 +828,37 @@ class TestCodexConfigWriter:
         assert len(backups) == 1
         assert backups[0].read_text() == 'model = "old"'
 
+    def test_preserves_existing_sections_when_backup_fails(self, tmp_path):
+        config_path = tmp_path / "config.toml"
+        config_path.write_text('[mcp_servers.docs]\ncommand = "docs-mcp"\n')
+
+        with (
+            patch(
+                "omlx.integrations.codex.shutil.copy2",
+                side_effect=OSError("No space left on device"),
+            ),
+            pytest.raises(OSError, match="No space left on device"),
+        ):
+            write_codex_config(
+                config_path, ctx(port=8000, model="new-model"), tmp_path / "c.json"
+            )
+
+        assert config_path.read_text() == '[mcp_servers.docs]\ncommand = "docs-mcp"\n'
+        assert not (tmp_path / "c.json").exists()
+
+    def test_does_not_overwrite_unreadable_config(self, tmp_path):
+        config_path = tmp_path / "config.toml"
+        config_path.write_text('model = "old"')
+        config_path.chmod(0o200)
+
+        with pytest.raises(PermissionError):
+            write_codex_config(
+                config_path, ctx(port=8000, model="new"), tmp_path / "c.json"
+            )
+
+        config_path.chmod(0o600)
+        assert config_path.read_text() == 'model = "old"'
+
     def test_preserves_existing_sections(self, tmp_path):
         config_path = tmp_path / "config.toml"
         config_path.write_text(

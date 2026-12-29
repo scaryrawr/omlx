@@ -274,6 +274,45 @@ def test_qwen4_exp_loader_safely_falls_back_for_invalid_sidecar_contract(
         assert warning in caplog.text
 
 
+@pytest.mark.parametrize(
+    "enabled,scheme,cache_type,kv_bits",
+    [
+        (False, "affine4", "QSAKVCache", None),
+        (True, "turboquant", "QSAKVCache", None),
+        (True, "affine4", "QSAQuantizedKVCache", 4),
+    ],
+)
+def test_qwen4_mtp_head_cache_follows_the_affine_kv_setting(
+    tmp_path, enabled, scheme, cache_type, kv_bits
+):
+    from test_mlx_vlm_qwen4_exp_compat import _tiny_config
+
+    (tmp_path / "config.json").write_text(
+        json.dumps({"model_type": "qwen4_exp"}), encoding="utf-8"
+    )
+    (tmp_path / "model.safetensors.index.json").write_text(
+        json.dumps({"weight_map": {"mtp.fc_hidden.weight": "model.safetensors"}}),
+        encoding="utf-8",
+    )
+    settings = ModelSettings(
+        mtp_enabled=True, turboquant_kv_enabled=enabled, turboquant_kv_scheme=scheme
+    )
+    maybe_apply_pre_load_patches(str(tmp_path), settings, for_vlm=True)
+    from mlx_vlm.models.qwen4_exp.language import LanguageModel, Qwen4ExpMTPModule
+
+    try:
+        head = Qwen4ExpMTPModule(_tiny_config().text_config)
+        host = SimpleNamespace(get_mtp_module=lambda: head)
+        head_cache = LanguageModel.make_mtp_cache(host)
+    finally:
+        maybe_apply_pre_load_patches(
+            str(tmp_path), SimpleNamespace(mtp_enabled=False), for_vlm=True
+        )
+
+    assert [type(entry).__name__ for entry in head_cache] == [cache_type]
+    assert getattr(head_cache[0], "bits", None) == kv_bits
+
+
 def test_qwen4_exp_loader_uses_explicit_ple_ssd_offload_setting(tmp_path):
     (tmp_path / "config.json").write_text(
         json.dumps({"model_type": "qwen4_exp"}), encoding="utf-8"

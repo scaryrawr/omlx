@@ -870,7 +870,7 @@ class TestVlmMtpPreLoadDispatch:
             call.args == (False,) for call in dispatch.set_mtp_active.call_args_list
         )
         qwen4.configure_qwen4_exp_runtime.assert_called_once_with(
-            path, mode="resident", mtp_enabled=False
+            path, mode="resident", mtp_enabled=False, mtp_head_kv_bits=None
         )
 
 

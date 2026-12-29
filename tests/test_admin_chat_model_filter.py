@@ -142,6 +142,9 @@ async def test_models_status_exposes_model_alias_metadata():
     state.settings_manager.get_settings.return_value = ModelSettings(
         model_alias="friendly-image-name"
     )
+    state.settings_manager.get_settings_for_request.return_value = (
+        state.settings_manager.get_settings.return_value
+    )
 
     with patch("omlx.server._server_state", state):
         status = await list_models_status()
@@ -217,8 +220,13 @@ async def test_models_endpoints_omit_inactive_colliding_aliases():
     state.global_settings = GlobalSettings()
     state.global_settings.integrations.markitdown_expose_model = False
     state.settings_manager = MagicMock()
-    state.settings_manager.get_settings.side_effect = lambda model_id: ModelSettings(
-        model_alias="chat-model" if model_id == "raw-image-model" else None
+    state.settings_manager.get_settings.side_effect = lambda model_id, **_kwargs: (
+        ModelSettings(
+            model_alias="chat-model" if model_id == "raw-image-model" else None
+        )
+    )
+    state.settings_manager.get_settings_for_request.side_effect = (
+        state.settings_manager.get_settings.side_effect
     )
 
     with patch("omlx.server._server_state", state):

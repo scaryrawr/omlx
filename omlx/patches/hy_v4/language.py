@@ -74,10 +74,8 @@ class DecoderLayer(nn.Module):
             return all(
                 type(proj) is QuantizedSwitchLinear
                 and proj.mode == "affine"
-                and (
-                    (proj.bits == 4 and proj.group_size == 64)
-                    or (proj.bits in (5, 6, 8) and proj.group_size in (32, 64, 128))
-                )
+                and proj.bits in (4, 5, 6, 8)
+                and proj.group_size in (32, 64, 128)
                 for proj in projs
             )
         return (
@@ -167,9 +165,13 @@ class TextModel(nn.Module):
         self.layers = [DecoderLayer(args, i) for i in range(args.num_hidden_layers)]
         self.hc_head = HyperHead(args)
         self.norm = nn.RMSNorm(args.hidden_size, eps=args.rms_norm_eps)
-        self._verify_stack = None
+        self.reset_projection_state()
         kinds = args.attention_kinds
         self._first = {k: kinds.index(k) for k in ("sparse", "sliding") if k in kinds}
+
+    def reset_projection_state(self) -> None:
+        """Drop the compiled verify stack; it holds the old projections."""
+        self._verify_stack = None
 
     def _masks(self, h, cache):
         masks = {}
@@ -364,7 +366,6 @@ class LanguageModel(nn.Module):
         if not config.tie_word_embeddings:
             self.lm_head = nn.Linear(config.hidden_size, config.vocab_size, bias=False)
         self.media_token_ids = (120120, 120124)
-        self._dfly_cache = None
         # Not an array attribute, which nn.Module would count as a parameter.
         self._position_delta = SimpleNamespace(value=None)
         self.configure_mtp(False)
@@ -408,7 +409,6 @@ class LanguageModel(nn.Module):
         width = num_drafts + 1
         if (
             cache is None
-            or cache is not self._dfly_cache
             or hidden is None
             or hidden.shape[:2] != (1, width)
             or hidden.dtype != mx.bfloat16
@@ -416,7 +416,6 @@ class LanguageModel(nn.Module):
             or not 1 <= depth < self.dfly.cfg.block_size
             or self.training
             or mx.default_device() != mx.gpu
-            or not verify_dispatch._supported_gpu()
         ):
             return None
 
@@ -473,23 +472,20 @@ class LanguageModel(nn.Module):
         )[:, skip:]
         return rows, self.project(rows, dfly) if dfly.cfg.logit_correction else None
 
-    def dspark_forward(self, hidden_rows, anchor, cache=None, *, draft_length=None):
+    def dspark_forward(self, hidden_rows, anchor, cache, *, draft_length=None):
         """Final-normed rows of one draft block and, for DFly2.1, their base logits.
 
         ``hidden_rows`` ends with the target's post-norm hidden of the row
-        that produced ``anchor``; the target caches were already rolled back,
-        so their length is the anchor's position.
+        that produced ``anchor``; ``cache`` holds the target caches, already
+        rolled back, so their length is the anchor's position.
         """
-        target = self._dfly_cache
-        if target is None:
-            raise RuntimeError("DFly2 needs a target forward before drafting")
         dfly = self.dfly
         depth = int(draft_length or dfly.cfg.block_size - 1)
-        first, end = _cache_extent(_latent_cache(target[dfly.cfg.kv_layers[0]]))
+        first, end = _cache_extent(_latent_cache(cache[dfly.cfg.kv_layers[0]]))
         row = hidden_rows.shape[1] - 1
         histories = []
         for kv_layer, index_layer in zip(dfly.cfg.kv_layers, dfly.cfg.index_layers):
-            kv = _latent_cache(target[kv_layer])
+            kv = _latent_cache(cache[kv_layer])
             topk = self.layers[index_layer].self_attn._captured_topk
             pick = row
             if isinstance(topk, list):
@@ -635,8 +631,6 @@ class LanguageModel(nn.Module):
         length = (inputs if inputs_embeds is None else inputs_embeds).shape[1]
         positions = self._positions(position_ids, inputs_embeds, length)
         if self._omlx_mtp_decode_enabled and cache is not None:
-            # The drafter reads these caches after the generator's rollback.
-            self._dfly_cache = cache
             self._note_position_delta(positions, cache, length)
         engram_inputs = None
         if self.config.engram_layer_ids:

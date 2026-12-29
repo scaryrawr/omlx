@@ -10,7 +10,7 @@ from ...custom_kernels.nax import is_nax_available
 from ...custom_kernels.sparse_index import fast as index_fast
 from .. import qwen35_verify_qmm
 from ..glm_moe_dsa.indexer_nax import indexer_scores_nax, max_rows_per_call
-from . import sparse_mqa_metal3, sparse_mqa_nax
+from . import kv_affine8, sparse_mqa_metal3, sparse_mqa_nax
 from .config import TextConfig
 from .kernels import (
     FP8_HEADER,
@@ -353,6 +353,8 @@ class MistralLarge5Indexer(nn.Module):
 class MistralSparseMQAAttention(nn.Module):
     """NoPE Multi-Query Attention with optional DSA top-k sparse selection."""
 
+    kv_affine8 = False
+
     def __init__(
         self,
         config: TextConfig,
@@ -412,13 +414,19 @@ class MistralSparseMQAAttention(nn.Module):
         if isinstance(mask, mx.array) and mask.ndim == 4 and mask.dtype == mx.bool_:
             valid = valid & mx.take_along_axis(mask[:, 0], topk_idx, axis=-1)
 
+        packed_affine = self.kv_affine8 and keys.dtype == mx.uint8
+        if packed_affine and q_len >= _SPARSE_MQA_BATCHED_ROWS:
+            keys = kv_affine8.unpack(keys, queries.dtype)
+            values = kv_affine8.unpack(values, queries.dtype)
+            packed_affine = False
         fused_gather = (
             keys.dtype == mx.uint8
+            and not packed_affine
             and queries.dtype == mx.bfloat16
             and batch == 1
             and mx.default_device() == mx.gpu
         )
-        if q_len == 1:
+        if q_len == 1 and not packed_affine:
             if fused_gather:
                 k_sel, v_sel = _gather_fp8(keys, values, topk_idx)
             else:
@@ -463,7 +471,10 @@ class MistralSparseMQAAttention(nn.Module):
             q_c = queries[:, :, start:end, :].transpose(0, 2, 1, 3)
             idx_c = topk_idx[:, start:end, :]
             val_c = valid[:, start:end, :]
-            if fused_gather:
+            if packed_affine:
+                k_sel = kv_affine8.gather(k_flat, idx_c, queries.dtype)
+                v_sel = kv_affine8.gather(v_flat, idx_c, queries.dtype)
+            elif fused_gather:
                 k_sel, v_sel = _gather_fp8(keys, values, idx_c)
             elif b_idx is None:
                 k_sel = mx.take(k_flat.reshape(-1, k_flat.shape[-1]), idx_c, axis=0)
@@ -503,6 +514,19 @@ class MistralSparseMQAAttention(nn.Module):
             outs.append(out_c)
         return outs[0] if len(outs) == 1 else mx.concatenate(outs, axis=2)
 
+    def _full_attention(
+        self, queries: mx.array, keys: mx.array, values: mx.array, mask: Any | None
+    ) -> mx.array:
+        if self.kv_affine8 and keys.dtype == mx.uint8:
+            keys = kv_affine8.unpack(keys, queries.dtype)
+            values = kv_affine8.unpack(values, queries.dtype)
+        else:
+            keys = _expand_fp8(keys, queries.dtype)
+            values = _expand_fp8(values, queries.dtype)
+        return mx.fast.scaled_dot_product_attention(
+            queries, keys, values, scale=self.scale, mask=mask
+        )
+
     def __call__(
         self,
         x: mx.array,
@@ -528,8 +552,12 @@ class MistralSparseMQAAttention(nn.Module):
 
         pack = self.packed_mqa and cache is not None
         if self.fp8_kv_cache:
-            keys = _round_fp8(keys, min(self.head_dim, 128), pack=pack)
-            values = _round_fp8(values, min(self.v_head_dim, 128), pack=pack)
+            keys = _round_fp8(
+                keys, min(self.head_dim, 128), pack=pack and not self.kv_affine8
+            )
+            values = _round_fp8(
+                values, min(self.v_head_dim, 128), pack=pack and not self.kv_affine8
+            )
 
         kv_cache = (
             cache[0] if (cache is not None and self.indexer is not None) else cache
@@ -539,6 +567,8 @@ class MistralSparseMQAAttention(nn.Module):
         )
 
         if kv_cache is not None:
+            if self.kv_affine8:
+                keys, values = kv_affine8.pack(keys), kv_affine8.pack(values)
             keys, values = kv_cache.update_and_fetch(keys, values)
 
         topk_idx = shared_topk_idx
@@ -561,11 +591,7 @@ class MistralSparseMQAAttention(nn.Module):
                     else None
                 )
                 if topk_idx is None or length <= topk_idx.shape[-1]:
-                    rows.append(
-                        mx.fast.scaled_dot_product_attention(
-                            q, k, v, scale=self.scale, mask=row_mask
-                        )
-                    )
+                    rows.append(self._full_attention(q, k, v, row_mask))
                 else:
                     rows.append(
                         self._sparse_mqa(q, k, v, topk_idx[:, i : i + 1], row_mask)
@@ -574,11 +600,7 @@ class MistralSparseMQAAttention(nn.Module):
         elif topk_idx is not None:
             output = self._sparse_mqa(queries, keys, values, topk_idx, mask)
         else:
-            keys = _expand_fp8(keys, queries.dtype)
-            values = _expand_fp8(values, queries.dtype)
-            output = mx.fast.scaled_dot_product_attention(
-                queries, keys, values, scale=self.scale, mask=mask
-            )
+            output = self._full_attention(queries, keys, values, mask)
 
         output = output.transpose(0, 2, 1, 3).reshape(
             batch, q_len, self.num_heads * self.v_head_dim

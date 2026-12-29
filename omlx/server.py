@@ -42,6 +42,7 @@ The server provides:
 
 import argparse
 import asyncio
+import copy
 import importlib
 import importlib.util
 import inspect
@@ -75,6 +76,10 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from omlx._version import __version__
 
 from .adapter.gemma4 import blank_tool_call_whitespace, extract_gemma4_messages
+from .adapter.muse_glimmer import (
+    MUSE_GLIMMER_MODEL_TYPES,
+    compile_muse_glimmer_grammar,
+)
 from .admin.auth import (
     _RedirectToLoginError,
     check_api_key,
@@ -307,6 +312,7 @@ from .exceptions import (
 from .model_settings import (
     ModelSettings,
     forced_ct_keys,
+    merge_chat_template_kwargs,
     merge_chat_template_request_kwargs,
     specprefill_draft,
 )
@@ -320,6 +326,7 @@ from .prefill_progress import get_prefill_tracker
 from .server_metrics import get_server_metrics, reset_server_metrics
 from .settings import create_model_dir, resolve_default_base_path
 from .utils import gpu_power, macos_say
+from .utils.model_loading import dflash_batched_supported, dflash_draft_for
 from .utils.network import is_loopback_bind
 from .utils.tokenizer import resolve_vocab_size
 from .video_jobs import VideoJobs
@@ -383,7 +390,6 @@ class ServerState:
     engine_pool: EnginePool | None = None
     default_model: str | None = None
     mcp_manager: object | None = None
-    mcp_executor: object | None = None
     sampling: SamplingDefaults = field(default_factory=SamplingDefaults)
     api_key: str | None = None
     # Bind address snapshot for security checks. Unlike GlobalSettings.server.host,
@@ -1630,12 +1636,29 @@ def _wake_process_memory_enforcer(*, active: bool = False) -> None:
         wake(active=active)
 
 
+async def _load_or_wait(
+    pool: EnginePool, model_id: str, http_request: FastAPIRequest | None, **kwargs
+) -> BaseEngine:
+    while True:
+        try:
+            return await pool.get_engine(model_id, **kwargs)
+        except InsufficientMemoryError:
+            if http_request is None or not pool.single_model_swap_pending(model_id):
+                raise
+        logger.info("'%s' waits for the busy model to finish", model_id)
+        while pool.single_model_swap_pending(model_id):
+            await asyncio.sleep(0.1)
+            if await http_request.is_disconnected():
+                raise HTTPException(status_code=499, detail="Client disconnected")
+
+
 async def get_engine(
     model_id: str | None = None,
     engine_type: EngineType = EngineType.LLM,
     _lease: bool = False,
     _leased_out: list | None = None,
     _allow_embedding: bool = False,
+    http_request: FastAPIRequest | None = None,
 ) -> BaseEngine | EmbeddingEngine | RerankerEngine | DecisionEngine:
     """
     Get engine for the specified model and type.
@@ -1710,7 +1733,7 @@ async def get_engine(
     if runtime_settings is not None:
         _lease_kwargs["runtime_settings"] = runtime_settings
     try:
-        engine = await pool.get_engine(model_id, **_lease_kwargs)
+        engine = await _load_or_wait(pool, model_id, http_request, **_lease_kwargs)
         if _lease and _leased_out is not None:
             _leased_out.append(model_id)
     except ModelNotFoundError as e:
@@ -1728,8 +1751,8 @@ async def get_engine(
             try:
                 _wake_process_memory_enforcer(active=True)
                 _fallback_kwargs = {"_lease": True} if _lease else {}
-                fb_engine = await pool.get_engine(
-                    _server_state.default_model, **_fallback_kwargs
+                fb_engine = await _load_or_wait(
+                    pool, _server_state.default_model, http_request, **_fallback_kwargs
                 )
                 if _lease and _leased_out is not None:
                     _leased_out.append(_server_state.default_model)
@@ -1868,6 +1891,7 @@ class _LLMEngineLease:
     model_id: str | None = None
     released: bool = False
     gpu_power_w: int | None = None
+    http_request: FastAPIRequest | None = None
 
     def limit_gpu_power(self, watts: int | None) -> None:
         limiter = _server_state.gpu_power_limiter
@@ -1982,6 +2006,7 @@ async def get_engine_for_model(
         _lease=True,
         _leased_out=leased,
         _allow_embedding=allow_embedding,
+        http_request=lease.http_request,
     )
     if leased:
         lease.model_id = leased[0]
@@ -2005,7 +2030,9 @@ def _serving_attribution(
     return resolved_model
 
 
-async def get_embedding_engine(model: str) -> EmbeddingEngine:
+async def get_embedding_engine(
+    model: str, http_request: FastAPIRequest
+) -> EmbeddingEngine:
     """
     Get embedding engine for the specified model.
 
@@ -2020,10 +2047,12 @@ async def get_embedding_engine(model: str) -> EmbeddingEngine:
     Raises:
         HTTPException: If model not found, is not an embedding model, or memory error
     """
-    return await get_engine(model, EngineType.EMBEDDING)
+    return await get_engine(model, EngineType.EMBEDDING, http_request=http_request)
 
 
-async def get_reranker_engine(model: str) -> RerankerEngine:
+async def get_reranker_engine(
+    model: str, http_request: FastAPIRequest
+) -> RerankerEngine:
     """
     Get reranker engine for the specified model.
 
@@ -2038,11 +2067,11 @@ async def get_reranker_engine(model: str) -> RerankerEngine:
     Raises:
         HTTPException: If model not found, is not a reranker model, or memory error
     """
-    return await get_engine(model, EngineType.RERANKER)
+    return await get_engine(model, EngineType.RERANKER, http_request=http_request)
 
 
 @asynccontextmanager
-async def acquire_embedding_engine(model: str):
+async def acquire_embedding_engine(model: str, http_request: FastAPIRequest):
     """Acquire an embedding engine with an atomic, eviction-proof in-use lease.
 
     Resolves + loads + validates exactly like get_embedding_engine, but holds
@@ -2052,7 +2081,11 @@ async def acquire_embedding_engine(model: str):
     """
     leased: list = []
     engine = await get_engine(
-        model, EngineType.EMBEDDING, _lease=True, _leased_out=leased
+        model,
+        EngineType.EMBEDDING,
+        _lease=True,
+        _leased_out=leased,
+        http_request=http_request,
     )
     try:
         yield engine
@@ -2062,14 +2095,18 @@ async def acquire_embedding_engine(model: str):
 
 
 @asynccontextmanager
-async def acquire_reranker_engine(model: str):
+async def acquire_reranker_engine(model: str, http_request: FastAPIRequest):
     """Acquire a reranker engine with an atomic, eviction-proof in-use lease.
 
     See acquire_embedding_engine for the lease/release contract.
     """
     leased: list = []
     engine = await get_engine(
-        model, EngineType.RERANKER, _lease=True, _leased_out=leased
+        model,
+        EngineType.RERANKER,
+        _lease=True,
+        _leased_out=leased,
+        http_request=http_request,
     )
     try:
         yield engine
@@ -2085,12 +2122,82 @@ async def get_decision_engine(model: str, lease: _LLMEngineLease) -> DecisionEng
     """
     leased: list[str] = []
     engine = await get_engine(
-        model, EngineType.DECISION, _lease=True, _leased_out=leased
+        model,
+        EngineType.DECISION,
+        _lease=True,
+        _leased_out=leased,
+        http_request=lease.http_request,
     )
     if leased:
         lease.model_id = leased[0]
     lease.limit_gpu_power(_resolve_gpu_power_limit(None, model))
     return engine
+
+
+def _resolve_baseline_sampling(
+    model_settings: ModelSettings | None,
+    global_sampling: SamplingDefaults,
+    ocr_defaults: dict | None,
+) -> tuple[dict[str, float | int | bool], dict[str, str]]:
+    effective: dict[str, float | int | bool] = {}
+    sources: dict[str, str] = {}
+
+    def _set(key: str, value: float | int | bool, source: str) -> None:
+        effective[key] = value
+        sources[key] = source
+
+    model_force = bool(getattr(model_settings, "force_sampling", False))
+    global_force = bool(global_sampling.force_sampling)
+    force = global_force or model_force
+    _set(
+        "force_sampling",
+        force,
+        "model" if model_force else ("global" if global_force else "default"),
+    )
+
+    temp = getattr(model_settings, "temperature", None)
+    if temp is not None:
+        _set("temperature", temp, "model")
+    elif ocr_defaults and "temperature" in ocr_defaults:
+        _set("temperature", ocr_defaults["temperature"], "ocr_default")
+    else:
+        _set("temperature", global_sampling.temperature, "global")
+
+    top_p = getattr(model_settings, "top_p", None)
+    if top_p is not None:
+        _set("top_p", top_p, "model")
+    else:
+        _set("top_p", global_sampling.top_p, "global")
+
+    top_k = getattr(model_settings, "top_k", None)
+    if top_k is not None:
+        _set("top_k", top_k, "model")
+    elif not force and ocr_defaults and "top_k" in ocr_defaults:
+        _set("top_k", ocr_defaults["top_k"], "ocr_default")
+    else:
+        _set("top_k", global_sampling.top_k, "global")
+
+    min_p = getattr(model_settings, "min_p", None)
+    if min_p is not None:
+        _set("min_p", min_p, "model")
+    else:
+        _set("min_p", 0.0, "default")
+
+    rep_penalty = getattr(model_settings, "repetition_penalty", None)
+    if rep_penalty is not None:
+        _set("repetition_penalty", rep_penalty, "model")
+    elif ocr_defaults and "repetition_penalty" in ocr_defaults:
+        _set("repetition_penalty", ocr_defaults["repetition_penalty"], "ocr_default")
+    else:
+        _set("repetition_penalty", global_sampling.repetition_penalty, "global")
+
+    presence_penalty = getattr(model_settings, "presence_penalty", None)
+    if presence_penalty is not None:
+        _set("presence_penalty", presence_penalty, "model")
+    else:
+        _set("presence_penalty", 0.0, "default")
+
+    return effective, sources
 
 
 def _resolve_max_tokens(
@@ -2146,83 +2253,31 @@ def get_sampling_params(
     if ocr_defaults is None and model_id:
         ocr_defaults = _get_ocr_defaults(model_id)
 
-    # Check force at any level
-    force = global_sampling.force_sampling or (
-        model_settings and model_settings.force_sampling
+    baseline, _ = _resolve_baseline_sampling(
+        model_settings, global_sampling, ocr_defaults
     )
+    force = bool(baseline["force_sampling"])
 
-    if force:
-        # Forced mode: use model settings if available, else global
-        if model_settings and model_settings.temperature is not None:
-            temperature = model_settings.temperature
-        elif ocr_defaults and "temperature" in ocr_defaults:
-            temperature = ocr_defaults["temperature"]
-        else:
-            temperature = global_sampling.temperature
-
-        if model_settings and model_settings.top_p is not None:
-            top_p = model_settings.top_p
-        else:
-            top_p = global_sampling.top_p
-
-        if model_settings and model_settings.top_k is not None:
-            top_k = model_settings.top_k
-        else:
-            top_k = global_sampling.top_k
-    else:
-        # Normal mode: priority request > model > ocr_defaults > global
-        if req_temperature is not None:
-            temperature = req_temperature
-        elif model_settings and model_settings.temperature is not None:
-            temperature = model_settings.temperature
-        elif ocr_defaults and "temperature" in ocr_defaults:
-            temperature = ocr_defaults["temperature"]
-        else:
-            temperature = global_sampling.temperature
-
-        if req_top_p is not None:
-            top_p = req_top_p
-        elif model_settings and model_settings.top_p is not None:
-            top_p = model_settings.top_p
-        else:
-            top_p = global_sampling.top_p
-
-        if req_top_k is not None:
-            top_k = req_top_k
-        elif model_settings and model_settings.top_k is not None:
-            top_k = model_settings.top_k
-        elif ocr_defaults and "top_k" in ocr_defaults:
-            top_k = ocr_defaults["top_k"]
-        else:
-            top_k = global_sampling.top_k
-
-    # Repetition penalty: request > model settings > ocr_defaults > global (1.0)
-    if req_repetition_penalty is not None:
-        repetition_penalty = req_repetition_penalty
-    elif model_settings and model_settings.repetition_penalty is not None:
-        repetition_penalty = model_settings.repetition_penalty
-    elif ocr_defaults and "repetition_penalty" in ocr_defaults:
-        repetition_penalty = ocr_defaults["repetition_penalty"]
-    else:
-        repetition_penalty = getattr(global_sampling, "repetition_penalty", 1.0)
-
-    # Min P: request > model settings > default (0.0)
-    if req_min_p is not None:
-        min_p = req_min_p
-    elif model_settings and getattr(model_settings, "min_p", None) is not None:
-        min_p = model_settings.min_p
-    else:
-        min_p = 0.0
-
-    # Presence penalty: request > model settings > default (0.0)
-    if req_presence_penalty is not None:
-        presence_penalty = req_presence_penalty
-    elif (
-        model_settings and getattr(model_settings, "presence_penalty", None) is not None
-    ):
-        presence_penalty = model_settings.presence_penalty
-    else:
-        presence_penalty = 0.0
+    temperature = (
+        req_temperature
+        if not force and req_temperature is not None
+        else float(baseline["temperature"])
+    )
+    top_p = (
+        req_top_p if not force and req_top_p is not None else float(baseline["top_p"])
+    )
+    top_k = req_top_k if not force and req_top_k is not None else int(baseline["top_k"])
+    repetition_penalty = (
+        req_repetition_penalty
+        if req_repetition_penalty is not None
+        else float(baseline["repetition_penalty"])
+    )
+    min_p = req_min_p if req_min_p is not None else float(baseline["min_p"])
+    presence_penalty = (
+        req_presence_penalty
+        if req_presence_penalty is not None
+        else float(baseline["presence_penalty"])
+    )
 
     # Frequency penalty: request > model settings > default (0.0)
     if req_frequency_penalty is not None:
@@ -2681,8 +2736,17 @@ def get_max_context_window(model_id: str | None = None) -> int | None:
     its memory budget, and a longer prompt should get the standard context
     overflow error here rather than a failure inside Splash.
     """
-    limit = _configured_max_context_window(model_id)
     pool = _server_state.engine_pool
+    settings = _server_state.global_settings
+    if (
+        model_id
+        and pool is not None
+        and settings is not None
+        and settings.model.model_fallback
+        and pool.get_entry(resolve_model_id(model_id)) is None
+    ):
+        model_id = _server_state.default_model or model_id
+    limit = _configured_max_context_window(model_id)
     if not model_id or pool is None:
         return limit
     entry = pool.get_entry(resolve_model_id(model_id))
@@ -4476,6 +4540,92 @@ async def list_models(_: bool = Depends(verify_inference_api_key)) -> JSONRespon
     )
 
 
+def _resolve_model_status_settings(
+    ms: ModelSettings | None,
+    model: dict,
+    global_sampling: SamplingDefaults,
+    ocr_defaults: dict | None,
+) -> tuple[dict[str, object], dict[str, str]]:
+    baseline, sources = _resolve_baseline_sampling(ms, global_sampling, ocr_defaults)
+    effective: dict[str, object] = dict(baseline)
+
+    def _set(key: str, value: object, source: str) -> None:
+        effective[key] = value
+        sources[key] = source
+
+    max_tool_tokens = getattr(ms, "max_tool_result_tokens", None)
+    if max_tool_tokens is not None and max_tool_tokens > 0:
+        _set("max_tool_result_tokens", max_tool_tokens, "model")
+    else:
+        _set("max_tool_result_tokens", None, "default")
+
+    specprefill_enabled = specprefill_draft(ms) is not None
+    _set(
+        "specprefill_enabled",
+        specprefill_enabled,
+        "model" if specprefill_enabled else "default",
+    )
+    if specprefill_enabled:
+        keep_pct = getattr(ms, "specprefill_keep_pct", None)
+        if keep_pct:
+            _set("specprefill_keep_pct", keep_pct, "model")
+        else:
+            _set("specprefill_keep_pct", DEFAULT_KEEP_RATE, "default")
+    else:
+        _set("specprefill_keep_pct", None, "default")
+
+    merged_ct = merge_chat_template_kwargs(ms) if isinstance(ms, ModelSettings) else {}
+    raw_ct_kwargs = getattr(ms, "chat_template_kwargs", None)
+    if raw_ct_kwargs:
+        ct_kwargs = copy.deepcopy(raw_ct_kwargs)
+        for key in ("enable_thinking", "preserve_thinking"):
+            if key in ct_kwargs and key in merged_ct:
+                ct_kwargs[key] = merged_ct[key]
+        _set("chat_template_kwargs", ct_kwargs, "model")
+    else:
+        _set("chat_template_kwargs", None, "default")
+
+    forced_ct = getattr(ms, "forced_ct_kwargs", None)
+    if forced_ct:
+        _set("forced_ct_kwargs", list(forced_ct), "model")
+    else:
+        _set("forced_ct_kwargs", None, "default")
+
+    effective_thinking = merged_ct.get("enable_thinking")
+    if effective_thinking is not None:
+        _set("enable_thinking", bool(effective_thinking), "model")
+    else:
+        _set("enable_thinking", None, "default")
+
+    tq_enabled = bool(getattr(ms, "turboquant_kv_enabled", False))
+    _set(
+        "turboquant_kv_enabled",
+        tq_enabled,
+        "model" if tq_enabled else "default",
+    )
+    if tq_enabled:
+        tq_bits = getattr(ms, "turboquant_kv_bits", None)
+        if tq_bits is not None:
+            _set("turboquant_kv_bits", tq_bits, "model")
+        else:
+            _set("turboquant_kv_bits", 4.0, "default")
+    else:
+        _set("turboquant_kv_bits", None, "default")
+
+    mtp_enabled = bool(getattr(ms, "mtp_enabled", False))
+    _set("mtp_enabled", mtp_enabled, "model" if mtp_enabled else "default")
+
+    dflash_enabled = (
+        dflash_batched_supported(
+            model.get("config_model_type"), model.get("engine_type")
+        )
+        and dflash_draft_for(ms, model.get("model_path")) is not None
+    )
+    _set("dflash_enabled", dflash_enabled, "model" if dflash_enabled else "default")
+
+    return effective, sources
+
+
 @app.get("/v1/models/status")
 async def list_models_status(_: bool = Depends(verify_api_key)):
     """
@@ -4499,6 +4649,8 @@ async def list_models_status(_: bool = Depends(verify_api_key)):
             m["max_tokens"] = None
             m["is_favorite"] = False
             m["is_hidden"] = False
+            m["settings"] = None
+            m["settings_sources"] = None
             continue
 
         m["max_context_window"] = get_max_context_window(model_id)
@@ -4535,8 +4687,17 @@ async def list_models_status(_: bool = Depends(verify_api_key)):
         else:
             m["is_favorite"] = False
             m["is_hidden"] = False
-        m["max_tokens"] = _resolve_max_tokens(
-            None, ms, _get_ocr_defaults(source_model_id)
+        ocr_defaults = _get_ocr_defaults(source_model_id)
+        m["max_tokens"] = _resolve_max_tokens(None, ms, ocr_defaults)
+        if source_model_id != model_id:
+            try:
+                _, ms = sm.get_exposed_profile_runtime_settings_for_request(model_id)
+            except ValueError:
+                m["settings"] = None
+                m["settings_sources"] = None
+                continue
+        m["settings"], m["settings_sources"] = _resolve_model_status_settings(
+            ms, m, _server_state.sampling, ocr_defaults
         )
     return status
 
@@ -4698,7 +4859,7 @@ async def create_embeddings(
     # model still 400/404s before we start the streaming response. The actual
     # eviction-proof lease is taken inside _build_embeddings, which is where
     # the engine is used (the StreamingResponse runs that coroutine later).
-    await get_embedding_engine(request.model)
+    await get_embedding_engine(request.model, http_request)
 
     if request.items is not None:
         embedding_inputs = normalize_embedding_items(request.items)
@@ -4715,7 +4876,7 @@ async def create_embeddings(
     async def _build_embeddings():
         start_time = time.perf_counter()
         try:
-            async with acquire_embedding_engine(request.model) as engine:
+            async with acquire_embedding_engine(request.model, http_request) as engine:
                 output = await engine.embed(
                     embedding_inputs,
                     max_length=max_length,
@@ -4813,6 +4974,7 @@ def normalize_documents(documents: list[str] | list[dict]) -> list[str]:
 @app.post("/v1/rerank")
 async def create_rerank(
     request: RerankRequest,
+    http_request: FastAPIRequest,
     _: bool = Depends(verify_inference_api_key),
 ) -> RerankResponse:
     """
@@ -4848,7 +5010,7 @@ async def create_rerank(
 
     # Validate the model up front (resolves + loads + type-checks). The
     # eviction-proof lease is held only around the actual rerank() call below.
-    await get_reranker_engine(request.model)
+    await get_reranker_engine(request.model, http_request)
 
     # Preserve original structure for the engine (multimodal rerankers need
     # dicts with 'image'), but keep a normalized text view for logging and
@@ -4867,7 +5029,7 @@ async def create_rerank(
 
     max_length = get_rerank_max_length(request.model, request.max_length)
 
-    async with acquire_reranker_engine(request.model) as engine:
+    async with acquire_reranker_engine(request.model, http_request) as engine:
         output = await engine.rerank(
             query=request.query,
             documents=documents_raw,
@@ -4951,7 +5113,7 @@ async def create_systemone(
     # Tokenize and preprocess images before the keepalive response starts, so
     # request errors keep their real status codes.
     # The lease keeps the model loaded from encode() to the response.
-    lease = _LLMEngineLease()
+    lease = _LLMEngineLease(http_request=http_request)
     reads_text = any(question.type == "text" for question in request.questions.values())
     try:
         if _is_decision_model(request.model):
@@ -5070,7 +5232,7 @@ async def create_decisions(
     _reject_lone_surrogates(request)
 
     # The lease keeps the model loaded until the response is sent.
-    lease = _LLMEngineLease()
+    lease = _LLMEngineLease(http_request=http_request)
     try:
         if _is_decision_model(request.model):
             engine = await get_decision_engine(request.model, lease)
@@ -5212,7 +5374,7 @@ async def create_completion(
             status_code=503,
             detail="Server is busy with oQ quantization. Please try again after quantization completes.",
         )
-    lease = _LLMEngineLease()
+    lease = _LLMEngineLease(http_request=http_request)
     try:
         load_start = time.perf_counter()
         engine = await get_engine_for_model(request.model, lease=lease)
@@ -5699,7 +5861,7 @@ async def create_chat_completion(
             detail="Server is busy with oQ quantization. Please try again after quantization completes.",
         )
 
-    lease = _LLMEngineLease()
+    lease = _LLMEngineLease(http_request=http_request)
     try:
         load_start = time.perf_counter()
         engine = await get_engine_for_model(request.model, lease=lease)
@@ -6506,10 +6668,12 @@ def _grammar_reasoning_parser(engine, reasoning_parser: str | None) -> str | Non
         return "qwen_3_5"
     if reasoning_parser is None and engine.model_type == "mistral_large5":
         return "mistral_large5"
+    if reasoning_parser is None and engine.model_type in MUSE_GLIMMER_MODEL_TYPES:
+        return "muse_glimmer"
     return reasoning_parser
 
 
-_SEPARATE_TOOL_MESSAGE_PARSERS = frozenset({"harmony", "inkling2"})
+_SEPARATE_TOOL_MESSAGE_PARSERS = frozenset({"harmony", "inkling2", "muse_glimmer"})
 
 
 def _grammar_tool_markers(engine, tools, reasoning_parser) -> tuple[str, str] | None:
@@ -6523,7 +6687,12 @@ def _grammar_tool_markers(engine, tools, reasoning_parser) -> tuple[str, str] | 
 
 
 def _compile_with_structural_tag(
-    compiler, fmt: dict, reasoning_parser: str, chat_template_kwargs: dict | None
+    compiler,
+    fmt: dict,
+    reasoning_parser: str,
+    chat_template_kwargs: dict | None,
+    *,
+    tools=None,
 ):
     """Compile a grammar wrapped in an xgrammar builtin structural tag.
 
@@ -6551,11 +6720,22 @@ def _compile_with_structural_tag(
         )
     if reasoning_parser == "inkling2":
         return compile_answer_grammar(
-            compiler, fmt, ct_kwargs, max_whitespace_cnt=_JSON_SCHEMA_MAX_WHITESPACE_CNT
+            compiler,
+            fmt,
+            ct_kwargs,
+            max_whitespace_cnt=_JSON_SCHEMA_MAX_WHITESPACE_CNT,
+            tools=tools,
         )
     if reasoning_parser == "mistral_large5":
         return compile_mistral5_grammar(
             compiler, fmt, max_whitespace_cnt=_JSON_SCHEMA_MAX_WHITESPACE_CNT
+        )
+    if reasoning_parser == "muse_glimmer":
+        return compile_muse_glimmer_grammar(
+            compiler,
+            fmt,
+            max_whitespace_cnt=_JSON_SCHEMA_MAX_WHITESPACE_CNT,
+            tools=tools,
         )
     if reasoning_parser == "minimax_m3":
         reasoning = _minimax_m3_reasoning_mode(ct_kwargs)
@@ -6750,6 +6930,7 @@ def _compile_grammar_for_request(
                 fmt,
                 reasoning_parser,
                 chat_template_kwargs,
+                tools=tools,
             )
         return _compile_bare_grammar(compiler, fmt)
     except Exception as e:
@@ -8503,7 +8684,7 @@ async def stream_anthropic_messages(
 
     # 6. Send message_delta with stop_reason and actual token counts
     stop_reason = map_finish_reason_to_stop_reason(
-        output.finish_reason if output else "stop", bool(tool_calls)
+        last_output.finish_reason if last_output else "stop", bool(tool_calls)
     )
     # Use actual token counts from the last output
     actual_input_tokens = last_output.prompt_tokens if last_output else 0
@@ -8814,7 +8995,7 @@ async def create_anthropic_message(
             detail="Server is busy with oQ quantization. Please try again after quantization completes.",
         )
 
-    lease = _LLMEngineLease()
+    lease = _LLMEngineLease(http_request=http_request)
     try:
         engine = await get_engine_for_model(request.model, lease=lease)
         lease.limit_gpu_power(_resolve_gpu_power_limit(request, request.model))
@@ -9628,7 +9809,7 @@ async def create_response(
     )
 
     load_start = time.perf_counter()
-    lease = _LLMEngineLease()
+    lease = _LLMEngineLease(http_request=http_request)
     try:
         engine = await get_engine_for_model(request.model, lease=lease)
         model_load_duration = time.perf_counter() - load_start
@@ -9835,7 +10016,7 @@ async def create_response(
                         response_format=rf,
                         chat_template_kwargs=merged_ct_kwargs or None,
                         reasoning_parser=reasoning_parser,
-                        tools=tools_for_template,
+                        tools=callable_tools or tools_for_template,
                     )
                     if compiled_grammar is None:
                         response_format_warning = _response_format_warning_header(rf)
@@ -10843,10 +11024,6 @@ async def stream_responses_api(
         tool_failure,
         finish_reason=last_output.finish_reason if last_output else "stop",
     )
-    if recovered_content:
-        # The parser strips the prose before the marker, so rebuild the final
-        # text from the raw answer to match the streamed deltas.
-        cleaned_text = clean_special_tokens(regular_content, engine.tokenizer)
     if not tool_calls and not tool_failure:
         for ev in _emit_reasoning_delta(recovered_thinking):
             yield ev
@@ -11343,13 +11520,11 @@ async def delete_response(
 async def init_mcp(config_path: str):
     """Initialize MCP manager from config file."""
     try:
-        from omlx.mcp import MCPClientManager, ToolExecutor, load_mcp_config
+        from omlx.mcp import MCPClientManager, load_mcp_config
 
         config = load_mcp_config(config_path)
         _server_state.mcp_manager = MCPClientManager(config)
         await _server_state.mcp_manager.start()
-
-        _server_state.mcp_executor = ToolExecutor(_server_state.mcp_manager)
 
         logger.info(
             f"MCP initialized with {len(_server_state.mcp_manager.get_all_tools())} tools"

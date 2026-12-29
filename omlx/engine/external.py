@@ -22,7 +22,7 @@ from typing import Any
 
 import httpx
 
-from ..exceptions import InvalidRequestError
+from ..exceptions import InvalidRequestError, RequestAbortedError
 from ..prefill_progress import get_prefill_tracker
 from ..request import DecodeMarks, add_decode_mark, live_decode_rate
 from ..utils.proc_memory import list_process_group_pids
@@ -110,6 +110,7 @@ class _LiveRequest:
     last_token_at: float | None = None
     generated_tokens: int = 0
     decode_marks: DecodeMarks = ()
+    abort_reason: str | None = None
 
     def add_progress(self, progress: dict[str, Any]) -> None:
         self.prompt_tokens = int(progress.get("total", self.prompt_tokens))
@@ -396,6 +397,14 @@ class ExternalEngine(BaseEngine):
     def _check_chat_media(self, messages: list[dict[str, Any]]) -> None:
         _check_media(messages)
 
+    def _new_client(self) -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            base_url=self._base_url,
+            headers={"Authorization": f"Bearer {self._api_key}"},
+            timeout=REQUEST_TIMEOUT_SECONDS,
+            trust_env=False,
+        )
+
     async def start(self) -> None:
         if self._process is not None:
             if self._process.poll() is None:
@@ -421,12 +430,7 @@ class ExternalEngine(BaseEngine):
                 start_new_session=True,
             )
         try:
-            self._client = httpx.AsyncClient(
-                base_url=self._base_url,
-                headers={"Authorization": f"Bearer {self._api_key}"},
-                timeout=REQUEST_TIMEOUT_SECONDS,
-                trust_env=False,
-            )
+            self._client = self._new_client()
             model = await self._wait_until_ready()
             await self._ready(self._client, model)
         except BaseException:
@@ -483,6 +487,19 @@ class ExternalEngine(BaseEngine):
         await asyncio.to_thread(process.wait)
 
     # -- requests ------------------------------------------------------------------
+
+    async def abort_all_requests(
+        self, *, reason: str | None = None, error_code: str | None = None
+    ) -> int:
+        """End proxied requests by closing their server connections."""
+        if reason is None or self._client is None:
+            return 0
+        aborted = len(self._live)
+        for live in self._live.values():
+            live.abort_reason = reason
+        client, self._client = self._client, self._new_client()
+        await client.aclose()
+        return aborted
 
     def _request_body(
         self,
@@ -548,6 +565,10 @@ class ExternalEngine(BaseEngine):
                         f"{self._label} returned HTTP {response.status_code}: {detail[:500]}"
                     )
                 async for chunk in self._chunks(response):
+                    if live.abort_reason is not None:
+                        raise RequestAbortedError(
+                            live.abort_reason, request_id=request_id
+                        )
                     state.usage = chunk.get("usage") or state.usage
                     if isinstance(chunk.get("prompt_progress"), dict):
                         live.add_progress(chunk["prompt_progress"])
@@ -581,6 +602,12 @@ class ExternalEngine(BaseEngine):
                             generated_at=now,
                         )
             yield self._final_output(state)
+        except httpx.HTTPError as error:
+            if live.abort_reason is None:
+                raise
+            raise RequestAbortedError(
+                live.abort_reason, request_id=request_id
+            ) from error
         finally:
             self._live.pop(request_id, None)
             tracker.remove(request_id)

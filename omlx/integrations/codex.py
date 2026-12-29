@@ -450,11 +450,11 @@ def write_codex_config(
 
     existing_content = ""
     if config_path.exists():
+        existing_content = config_path.read_text(encoding="utf-8")
         # Create backup
         timestamp = time.time_ns()
         backup = config_path.with_suffix(f".{timestamp}.bak")
         shutil.copy2(config_path, backup)
-        existing_content = config_path.read_text(encoding="utf-8")
         print(f"Backup: {backup}")
 
     # Refuse to rewrite invalid TOML, and back up before changing the catalog.

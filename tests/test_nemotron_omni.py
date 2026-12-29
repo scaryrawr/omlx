@@ -934,6 +934,7 @@ def test_engine_preparation_preserves_compacted_video_and_source_usage(
         model=engine._vlm_model,
         config=SchedulerConfig(),
         _prefix_cache_prepared=set(),
+        _kept_turn_cache=None,
         block_aware_cache=object(),
         _model_has_unreconstructible_cache=lambda: False,
         _log_prefix_divergence=lambda _request: None,
@@ -943,6 +944,9 @@ def test_engine_preparation_preserves_compacted_video_and_source_usage(
         Scheduler._resolve_junction_end, scheduler
     )
     scheduler._prefix_cache_for = MethodType(Scheduler._prefix_cache_for, scheduler)
+    scheduler._kept_turn_cache_serves = MethodType(
+        Scheduler._kept_turn_cache_serves, scheduler
+    )
     Scheduler._prepare_prefix_cache_for_request(scheduler, request)
     assert request.skip_cache_store
     assert request.cached_tokens == 0
