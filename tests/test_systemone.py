@@ -1291,7 +1291,7 @@ def test_d1_layer_steps_match_mlx_vlm_forward(tiny_d1):
         assert np.array_equal(hidden, full)
 
 
-def test_d1_text_span_reads_the_state():
+def test_d1_reads_classification_and_text_span(tiny_d1):
     class Tokenizer:
         def encode(self, text, add_special_tokens=False):
             return _chars(text)
@@ -1308,34 +1308,37 @@ def test_d1_text_span_reads_the_state():
             }
 
     class Reader(d1.SystemOne):
-        def _read(self, group, ends, hidden, positions):
+        def _pointer(self, question, hidden, slots, positions):
             city = positions.read(
                 positions.offsets.index((2, 3)), positions.offsets.index((5, 6))
             )
-            return [{**city, "found": 0.9}]
+            return {**city, "found": 0.9}
 
     request = SystemOneRequest.model_validate(
         {
             "model": "d1",
             "state": "🚆 Lyon via Paris",
             "questions": {
-                "city": {"type": "text", "instructions": "Extract the first city."}
+                "city": {"type": "text", "instructions": "Extract the first city."},
+                "transport": {
+                    "type": "choice",
+                    "instructions": "Which kind of transport is mentioned?",
+                    "criteria": {"train": None, "plane": None},
+                },
             },
         }
     )
     model = d1.D1Model("unused")
-    config = SimpleNamespace(
-        d1_codes=1,
-        d1_numbers=None,
-        d1_box_edges="median",
-        d1_prompt=1,
-        d1_vision_max_pixels=1024,
-        d1_set_size=16,
-    )
+    model.model = tiny_d1.model
     model._engine = model._requests = Reader(
-        SimpleNamespace(config=config), SimpleNamespace(tokenizer=Tokenizer())
+        model.model, SimpleNamespace(tokenizer=Tokenizer())
     )
-    model._hidden = lambda *args: iter(())
+
+    def zero_hidden(ids, state_length, question, media, chunk_size):
+        yield len(ids)
+        return mx.zeros((len(ids), model.model.config.text_config.hidden_size))
+
+    model._hidden = zero_hidden
     answers = _drain(model.run(model.encode(request.model_dump()), lambda: 1024))[
         "answers"
     ]
@@ -1344,6 +1347,12 @@ def test_d1_text_span_reads_the_state():
         "text": "Lyon",
         "span": [2, 6],
         "found": 0.9,
+    }
+    assert answers["transport"] == {
+        "type": "choice",
+        "choice": "train",
+        "confidence": 0.5,
+        "probabilities": {"train": 0.5, "plane": 0.5},
     }
 
 

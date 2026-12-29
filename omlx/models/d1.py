@@ -169,7 +169,14 @@ class D1Model:
             hidden = yield from self._hidden(
                 ids, state_length, question, media, chunk_size
             )
-            probabilities += engine._read(items[group], ends, hidden, positions)
+            row = {
+                "group": items[group],
+                "ends": ends,
+                "ids": ids,
+                "positions": positions,
+            }
+            (group_probabilities,) = engine._read_batch([row], hidden[None])
+            probabilities.extend(group_probabilities)
             input_tokens += len(ids)
         # The expected level, as the other /v1/systemone models answer a score.
         answers = {
