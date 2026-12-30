@@ -2027,6 +2027,25 @@
                 </button>
             </div>
             <div class="max-w-4xl mx-auto">
+                <div x-show="chatStorageNotice" x-cloak role="alert"
+                    class="mb-2 px-3 py-2 rounded-xl border border-line-strong bg-surface-alt text-xs text-fg flex flex-wrap items-center justify-between gap-2">
+                    <div class="flex items-center gap-2 min-w-0 flex-1">
+                        <i data-lucide="alert-triangle" class="w-4 h-4 flex-shrink-0 text-fg-secondary"></i>
+                        <span x-text="window.t(chatStorageNotice === 'failed' ? 'chat.storage_full_notice' : 'chat.storage_trimmed_notice')"></span>
+                    </div>
+                    <div class="flex items-center gap-1.5 flex-shrink-0">
+                        <button type="button" @click="downloadChats()"
+                            class="px-2.5 py-1 rounded-lg border border-line bg-surface hover:bg-surface-muted text-xs font-medium text-fg cursor-pointer transition-colors">
+                            {{ t('chat.download_chats') }}
+                        </button>
+                        <button type="button" @click="chatStorageNotice = null"
+                            class="p-1 rounded-lg text-fg-tertiary hover:bg-surface-muted hover:text-fg cursor-pointer transition-colors"
+                            :aria-label="window.t('chat.storage_notice_dismiss')"
+                            :title="window.t('chat.storage_notice_dismiss')">
+                            <i data-lucide="x" class="w-3.5 h-3.5"></i>
+                        </button>
+                    </div>
+                </div>
                 <div class="input-container" :class="{ 'drag-over': isDragOver }" @dragover.prevent="isDragOver = true"
                     @dragleave.prevent="isDragOver = false" @drop.prevent="isDragOver = false; handleDrop($event)">
                     <!-- Hidden file input for image upload (multiple) -->
@@ -2942,6 +2961,7 @@
             pendingHistoryRemovals: new Set(),
             historyDeleted: new Set(),
             historyErrorShown: false,
+            chatStorageNotice: null,
             _thinkingDomSeq: 0,
             _adminModelsList: null,
             _adminModelsListPromise: null,
@@ -5973,6 +5993,7 @@
 
     reportHistoryError(error) {
         console.error('Chat history storage failed:', error);
+        this.chatStorageNotice = 'failed';
         if (!this.historyErrorShown) {
             this.historyErrorShown = true;
             alert(window.t('chat.error.history_storage'));
@@ -6112,7 +6133,11 @@
                 writes.push(entry.flight.done.then(result => [id, result]));
             }
         }
-        return new Map(await Promise.all(writes));
+        const results = new Map(await Promise.all(writes));
+        if (results.size && ![...results.values()].some(result => result.kind === 'failed')) {
+            this.chatStorageNotice = this.historyDirty.size ? 'failed' : null;
+        }
+        return results;
     },
 
     beginHistoryRemoval(ids) {

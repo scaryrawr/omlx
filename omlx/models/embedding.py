@@ -210,6 +210,14 @@ def sentence_transformers_dense_modules(
     return dense
 
 
+def sentence_transformers_prompts(model_path: Path) -> dict[str, str]:
+    """Return the named prompts of ``config_sentence_transformers.json``."""
+    config_path = model_path / "config_sentence_transformers.json"
+    if not config_path.is_file():
+        return {}
+    return json.loads(config_path.read_text()).get("prompts") or {}
+
+
 class MLXEmbeddingModel:
     """
     Unified interface for embedding models on Apple's MLX framework.
@@ -248,6 +256,7 @@ class MLXEmbeddingModel:
         self.trust_remote_code = trust_remote_code
         self.audio_enabled = audio_enabled
         self.audio_max_seconds = audio_max_seconds
+        self.prompts = sentence_transformers_prompts(Path(model_name))
 
         self.model = None
         self.processor = None
@@ -1077,6 +1086,7 @@ class MLXEmbeddingModel:
         max_length: int | None = None,
         padding: bool = True,
         truncation: bool = True,
+        prompt: str | None = None,
     ) -> EmbeddingOutput:
         """
         Generate embeddings for input texts.
@@ -1087,6 +1097,7 @@ class MLXEmbeddingModel:
                 model/tokenizer metadata when available.
             padding: Whether to pad shorter sequences
             truncation: Whether to truncate longer sequences
+            prompt: Instruction placed in front of each text input
 
         Returns:
             EmbeddingOutput with embeddings and token count
@@ -1096,6 +1107,14 @@ class MLXEmbeddingModel:
 
         max_length = self.effective_max_length(max_length)
         normalized_inputs = self._normalize_embedding_inputs(inputs)
+        if prompt:
+            if hasattr(self.processor, "default_embedding_instruction"):
+                for item in normalized_inputs:
+                    item["instruction"] = prompt
+            else:
+                for item in normalized_inputs:
+                    if "text" in item:
+                        item["text"] = prompt + item["text"]
         media_rows = [
             row for row, item in enumerate(normalized_inputs) if item.keys() - {"text"}
         ]

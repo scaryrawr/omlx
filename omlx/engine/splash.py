@@ -1204,6 +1204,7 @@ class SplashEngine(ExternalEngine):
 
     engine_id = "splash"
     handles_tool_choice = True
+    enforces_strict_tools = True
 
     def __init__(
         self,

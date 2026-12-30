@@ -14,6 +14,10 @@ from ..qwen35_verify_qmm import is_row_exact_armed
 
 def decode_exact_linear(layer: Callable[[mx.array], mx.array], x: mx.array) -> mx.array:
     """Use single-token accumulation for bias-free verification and FP32 routing."""
+    if type(layer) is nn.Linear and x.dtype != layer.weight.dtype:
+        result = row_exact_gemv.linear(layer.weight, x)
+        if result is not None:
+            return result
     rows = x.shape[1]
     if rows == 1 and x.dtype != mx.float32:
         return layer(x)

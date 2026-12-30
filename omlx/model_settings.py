@@ -67,7 +67,6 @@ def is_qwen4_exp_model_type(model_type: str | None) -> bool:
 # Paths that run the targeted projections from the checkpoint weights, or
 # bypass the model forward, so an adapter would be skipped without notice.
 _LORA_CONFLICTS = (
-    ("dflash_enabled", "DFlash"),
     ("vlm_mtp_enabled", "VLM MTP"),
     ("qwen35_ane_prefill_enabled", "ANE prefill"),
     ("moe_expert_offload_enabled", "MoE expert offload"),
@@ -758,6 +757,9 @@ class ModelSettings:
     # The model's context still bounds it: EmbeddingGemma 2 fits about 327 s
     # (8192 tokens at 40 ms each); longer inputs get the token-limit error.
     embedding_audio_max_seconds: float | None = None
+
+    embedding_query_prompt: str | None = None
+    embedding_document_prompt: str | None = None
 
     # Metadata
     display_name: str | None = None

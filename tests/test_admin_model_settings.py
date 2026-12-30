@@ -150,12 +150,15 @@ async def test_lora_compatibility_listing_keeps_base_unmodified(
 
 
 def test_lora_conflicts_are_refused_on_an_adapter_entry():
-    entry = SimpleNamespace(adapter=object(), engine_type="vlm")
+    entry = SimpleNamespace(
+        adapter=object(), engine_type="vlm", config_model_type="qwen3_vl"
+    )
     with pytest.raises(HTTPException, match="with MoE expert offload") as conflict:
         admin_routes._validate_model_settings(
             entry, {"moe_expert_offload_enabled": True}
         )
     assert conflict.value.status_code == 400
+    admin_routes._validate_model_settings(entry, {"dflash_enabled": True})
 
 
 @pytest.mark.asyncio
@@ -299,6 +302,29 @@ async def test_resent_embedding_audio_settings_keep_loaded_engine():
         ),
     )
 
+    assert result["requires_reload"] is False
+    pool._unload_engine.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_embedding_prompts_save_without_reload():
+    pool, entry = _failed_pool()
+    entry.engine = _idle_engine()
+    entry.load_failed = False
+    pool._unload_engine = AsyncMock()
+    settings = ModelSettings(embedding_document_prompt="D: ")
+
+    result = await _update_settings(
+        pool,
+        settings,
+        admin_routes.ModelSettingsRequest(
+            embedding_query_prompt="Instruct: x\nQuery: ",
+            embedding_document_prompt="",
+        ),
+    )
+
+    assert settings.embedding_query_prompt == "Instruct: x\nQuery: "
+    assert settings.embedding_document_prompt is None
     assert result["requires_reload"] is False
     pool._unload_engine.assert_not_awaited()
 

@@ -1088,14 +1088,14 @@ def test_prefill_conflict_resolution_leaves_clean_dicts_alone():
 def test_adapter_recipe_drops_conflicting_accelerators():
     resolved, names = resolve_lora_conflicts(
         {
-            "dflash_enabled": True,
+            "vlm_mtp_enabled": True,
             "prefill_helper_node_id": "m5",
             "max_tokens": 4,
         }
     )
-    assert names == ["dflash_enabled", "prefill_helper_node_id"]
+    assert names == ["vlm_mtp_enabled", "prefill_helper_node_id"]
     settings = ModelSettings.from_dict(resolved)
-    assert (settings.dflash_enabled, settings.prefill_helper_node_id) == (False, None)
+    assert (settings.vlm_mtp_enabled, settings.prefill_helper_node_id) == (False, None)
     assert settings.max_tokens == 4
 
 
@@ -1111,6 +1111,14 @@ def test_legacy_lora_path_leaves_base_settings_intact(tmp_path):
     loaded = ModelSettingsManager(tmp_path).get_settings("m")
     assert "lora_adapter" not in loaded.to_dict()
     assert loaded.dflash_enabled is True
+
+
+def test_lora_adapter_runs_with_dflash():
+    data = {"dflash_enabled": True}
+    assert lora_adapter_conflict(data) is None
+    assert resolve_lora_conflicts(data) == (data, [])
+    settings = ModelSettings(dflash_enabled=True)
+    assert settings.dflash_enabled is True
 
 
 def test_lora_adapter_runs_on_splash_but_not_on_other_external_engines():

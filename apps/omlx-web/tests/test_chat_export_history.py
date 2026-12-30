@@ -273,3 +273,48 @@ console.log(JSON.stringify({beforeLoad, after: ids()}));
         "beforeLoad": ["chat_a", "chat_b"],
         "after": ["chat_1", "chat_a", "chat_b"],
     }
+
+
+def test_storage_quota_sets_visible_notice_and_clears_when_space_returns():
+    result = _run("""
+const big = 'payload '.repeat(200);
+const makeChat = (id, pinned = false) => ({
+    id,
+    title: id,
+    pinned,
+    messages: [{id: id + '_m', role: 'user', content: big}],
+    updatedAt: '2026-01-01T00:00:00Z',
+});
+app.chatStorageNotice = null;
+app.currentChatId = 'chat_2';
+app.chatHistory = [makeChat('chat_1')];
+app.saveChatHistory();
+const afterCleanSave = app.chatStorageNotice;
+app.chatHistory = [makeChat('chat_1', true), makeChat('chat_2')];
+localStorage.quota = 0;
+await app.saveChatHistory(['chat_1', 'chat_2']);
+const afterFailure = app.chatStorageNotice;
+const retainedChats = app.chatHistory.map(chat => chat.id);
+const dirtyChats = [...app.historyDirty.keys()];
+
+localStorage.quota = Infinity;
+await app.saveChatHistory();
+const afterRecovery = app.chatStorageNotice;
+
+console.log(JSON.stringify({
+    afterCleanSave,
+    afterFailure,
+    retainedChats,
+    dirtyChats,
+    afterRecovery,
+    storedChats: [...durable.keys()],
+}));
+""")
+    assert result == {
+        "afterCleanSave": None,
+        "afterFailure": "failed",
+        "retainedChats": ["chat_1", "chat_2"],
+        "dirtyChats": ["chat_1", "chat_2"],
+        "afterRecovery": None,
+        "storedChats": ["chat_1", "chat_2"],
+    }

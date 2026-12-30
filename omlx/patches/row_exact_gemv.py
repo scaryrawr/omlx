@@ -9,6 +9,10 @@ SN 32, TM 4, TN 4): each lane accumulates 4 consecutive inputs of every
 the 32 lanes. ``gemv`` uses that traversal when K is above 64 and below 16 N;
 this kernel also needs K to be a multiple of 128 (no partial block). Row ``r``
 then equals ``x[r:r+1] @ w.T`` bit for bit.
+
+An FP32 ``x`` may also run over a BF16 or FP16 weight. MLX first casts the
+whole weight to FP32 for that product; here each element is widened in
+registers, so every row, a single row included, keeps the same bits.
 """
 
 from __future__ import annotations
@@ -94,18 +98,18 @@ def _kernel():
 
 def linear(weight: mx.array, x: mx.array) -> mx.array | None:
     """``x @ weight.T`` for ``x`` [..., K] and a row-major ``weight`` [N, K],
-    each row with the bits of its own one-row product. None for layouts the
-    kernel does not cover."""
+    each row with the bits of its own one-row product. ``x`` has the weight's
+    dtype or is FP32. None for layouts the kernel does not cover."""
     n, k = weight.shape
     rows = x.size // k
-    mixed = weight.dtype == mx.bfloat16 and x.dtype == mx.float32
+    widened = x.dtype == mx.float32
     if (
         weight.dtype not in (mx.bfloat16, mx.float16)
-        or (x.dtype != weight.dtype and not mixed)
+        or x.dtype not in (weight.dtype, mx.float32)
         or k % 128
         or k >= 16 * n
         or n < 4
-        or not (1 if mixed else 2) <= rows <= MAX_ROWS
+        or not (1 if widened else 2) <= rows <= MAX_ROWS
         or mx.default_device() != mx.gpu
     ):
         return None

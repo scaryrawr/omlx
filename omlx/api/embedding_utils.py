@@ -11,11 +11,19 @@ Provides:
 import base64
 import math
 import struct
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from typing import Any
 
 from ..exceptions import InvalidRequestError
 from .embedding_models import EmbeddingInputItem
+
+_INPUT_TYPE_PROMPT_NAMES = {
+    "query": ("query",),
+    "search_query": ("query",),
+    "document": ("document", "passage"),
+    "passage": ("document", "passage"),
+    "search_document": ("document", "passage"),
+}
 
 
 def encode_embedding_base64(embedding: list[float]) -> str:
@@ -304,3 +312,37 @@ def normalize_embedding_items(
         normalized.append(normalized_item)
 
     return normalized
+
+
+def resolve_embedding_prompt(
+    input_type: str | None,
+    prompt_name: str | None,
+    prompts: Mapping[str, str],
+    query_prompt: str | None = None,
+    document_prompt: str | None = None,
+) -> str | None:
+    """
+    Pick the prompt an embedding request asks for.
+
+    ``prompt_name`` selects one of the model's named ``prompts`` and fails
+    when the model has no such prompt. ``input_type`` selects the per-model
+    ``query_prompt`` / ``document_prompt`` setting when set, else the model's
+    prompt of that name. Unknown ``input_type`` values select nothing.
+
+    Returns:
+        The prompt text, or None when the request selects no prompt
+    """
+    if prompt_name is not None:
+        if prompt_name not in prompts:
+            available = ", ".join(sorted(prompts)) or "none"
+            raise ValueError(
+                f"Unknown prompt_name {prompt_name!r}; this model has: {available}"
+            )
+        return prompts[prompt_name]
+    if input_type not in _INPUT_TYPE_PROMPT_NAMES:
+        return None
+    names = _INPUT_TYPE_PROMPT_NAMES[input_type]
+    setting = query_prompt if names[0] == "query" else document_prompt
+    if setting is not None:
+        return setting
+    return next((prompts[name] for name in names if name in prompts), None)
