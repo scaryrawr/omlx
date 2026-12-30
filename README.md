@@ -81,7 +81,7 @@ omlx restart
 
 ### From Source
 
-Source builds of this fork require [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) and Clang. The official Homebrew formula is `anomalyco/tap/blood`. If the tap still ships an older version, install the linked release and put `blood` on `PATH` before building oMLX. The CPU extension handles prefix matching, cache token packing and realtime PCM16 encoding. It builds with or without Metal kernels. Installed wheels run without the Blood toolchain.
+Source builds of this fork require Blood and Clang. Install Blood with `brew install anomalyco/tap/blood`, or put the [Blood 0.0.26 release used in CI](https://github.com/anomalyco/blood/releases/tag/v0.0.26) on `PATH`. The CPU extension handles prefix matching, cache token packing and realtime PCM16 encoding. It builds with or without Metal kernels. Installed wheels run without the Blood toolchain.
 
 On the first upgrade from text-based cache keys, existing SSD cache entries will miss. The cache repopulates as prompts are processed.
 
