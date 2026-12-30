@@ -47,6 +47,16 @@ def _fresh_qwen35_module(monkeypatch):
     return module
 
 
+@pytest.fixture
+def fresh_lm_mlp(monkeypatch):
+    from mlx_lm.models.qwen3_5 import MLP
+
+    original = getattr(MLP, "_omlx_q4_mlp_original_call", MLP.__call__)
+    monkeypatch.setattr(MLP, "__call__", original)
+    monkeypatch.setattr(MLP, "_omlx_q4_mlp_patched", False, raising=False)
+    monkeypatch.setattr(q4patch, "_PATCHED", False)
+
+
 def _require_fp_kernel(mode):
     from omlx.custom_kernels.quant_matmul import fast
 
@@ -316,7 +326,7 @@ def test_qwen35_affine_narrow_shape_falls_back_with_old_extension(monkeypatch):
     assert mx.array_equal(ref, got).item()
 
 
-def test_qwen35_q4_mlp_patch_routes_prefill_and_skips_decode(monkeypatch):
+def test_qwen35_q4_mlp_patch_routes_prefill_and_skips_decode(monkeypatch, fresh_lm_mlp):
     fast = _require_q4_kernel()
     import mlx_lm.models.qwen3_5 as qwen35
 
@@ -352,7 +362,9 @@ def test_qwen35_q4_mlp_patch_routes_prefill_and_skips_decode(monkeypatch):
     assert calls["count"] == 0
 
 
-def test_qwen35_mxfp4_mlp_patch_routes_prefill_and_skips_decode(monkeypatch):
+def test_qwen35_mxfp4_mlp_patch_routes_prefill_and_skips_decode(
+    monkeypatch, fresh_lm_mlp
+):
     fast = _require_fp_kernel("mxfp4")
     import mlx_lm.models.qwen3_5 as qwen35
 
@@ -412,7 +424,7 @@ def test_qwen35_quantized_qmm_falls_back_on_cpu(mode):
     assert mx.array_equal(actual, expected).item()
 
 
-def test_qwen35_mixed_bit_mlp_patch_routes_5_bit_down_proj(monkeypatch):
+def test_qwen35_mixed_bit_mlp_patch_routes_5_bit_down_proj(monkeypatch, fresh_lm_mlp):
     fast = _require_qmm_kernels((4, 5))
     import mlx_lm.models.qwen3_5 as qwen35
 

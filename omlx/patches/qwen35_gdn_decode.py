@@ -33,8 +33,8 @@ _SOURCE = r"""
               + float(weight[weight_base + 2]) * s2
               + float(weight[weight_base + 3]) * s3;
     T y = T(acc);
-    T sigmoid_tail = T(1) / (T(1) + metal::exp(metal::abs(y)));
-    T sigmoid = y < T(0) ? sigmoid_tail : T(1) - sigmoid_tail;
+    const auto sigmoid_tail = 1 / (1 + metal::precise::exp(metal::abs(y)));
+    T sigmoid = T(y < T(0) ? sigmoid_tail : 1 - sigmoid_tail);
     output[input_base + c] = y * sigmoid;
     new_state[state_base + c] = T(s1);
     new_state[state_base + uint(C) + c] = T(s2);

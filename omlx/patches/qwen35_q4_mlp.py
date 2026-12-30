@@ -486,6 +486,7 @@ def apply_qwen35_vlm_gdn_projection_hook():
         return
     original = cls.__call__
 
+    @wraps(original)
     def __call__(self, inputs, mask=None, cache=None):
         projections = (
             _LM_GDN_PREFILL_BACKEND(self, inputs, False)

@@ -15,12 +15,13 @@ from omlx.patches.qwen35_gdn_decode import (
 
 @pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
 @pytest.mark.parametrize("batch", [1, 3])
-def test_fused_decode_conv_is_bit_exact(batch):
+@pytest.mark.parametrize("dtype", [mx.bfloat16, mx.float16])
+def test_fused_decode_conv_is_bit_exact(batch, dtype):
     mx.random.seed(23)
     channels = 256
-    state = (mx.random.normal((batch, 3, channels)) * 0.5).astype(mx.bfloat16)
-    x = (mx.random.normal((batch, 1, channels)) * 0.5).astype(mx.bfloat16)
-    weight = (mx.random.normal((channels, 4)) * 0.2).astype(mx.bfloat16)
+    state = (mx.random.normal((batch, 3, channels)) * 0.5).astype(dtype)
+    x = (mx.random.normal((batch, 1, channels)) * 0.5).astype(dtype)
+    weight = (mx.random.normal((channels, 4)) * 0.2).astype(dtype)
     conv = nn.Conv1d(channels, channels, 4, groups=channels, bias=False)
     conv.weight = weight[:, :, None]
 
@@ -227,7 +228,10 @@ def test_vlm_gdn_preserves_speculative_cache_rollback(monkeypatch, length):
 
 
 def test_patch_installs_for_lm_and_vlm():
+    from omlx.patches.qwen35_q4_mlp import apply_qwen35_vlm_gdn_projection_hook
+
     assert apply_qwen35_gdn_decode_patch()
+    apply_qwen35_vlm_gdn_projection_hook()
     from mlx_lm.models.qwen3_5 import GatedDeltaNet
     from mlx_vlm.models.qwen3_5.language import Qwen3_5GatedDeltaNet
 
