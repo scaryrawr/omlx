@@ -8,7 +8,7 @@ This directory builds the venvstacks Python layers that the Swift app embeds. Th
 - Apple Silicon (M1 to M5)
 - [Blood 0.0.26](https://github.com/anomalyco/blood/releases/tag/v0.0.26) on `PATH` for the CPU extension
 - Xcode 26.5+ with the Metal toolchain (`xcodebuild -downloadComponent MetalToolchain`) for the custom kernels
-- Python 3.11+ on the host, plus venvstacks from `make dev` (requires pip 25.1+), `uv sync`, `uvx`, or `pipx run`
+- Python 3.11 for custom-kernel builds, matching the bundled runtime's CPython ABI, plus venvstacks from `make dev` (requires pip 25.1+), `uv sync`, `uvx`, or `pipx run`
 
 ## Build
 
@@ -16,6 +16,12 @@ From the repo root:
 
 ```bash
 make app    # build.sh release --with-custom-kernel
+```
+
+If the default `python3` uses another version, set `PYTHON_BIN` to a Python 3.11 interpreter with `pip` and the `[build-system]` requirements from `pyproject.toml` installed:
+
+```bash
+PYTHON_BIN=/path/to/python3.11 make app
 ```
 
 `make app` re-exports the venvstacks layers when their inputs changed, builds the Swift app, bundles all five custom kernels, and stages `apps/omlx-mac/build/Stage/oMLX.app`.
