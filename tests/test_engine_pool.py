@@ -417,12 +417,12 @@ async def test_adapter_reaches_vlm_and_batched_engines_including_fallbacks(
         (ModelSettings(prefill_helper_node_id="peer"), "Prefill Accelerator"),
         (ModelSettings(qwen35_ane_prefill_enabled=True), "ANE prefill"),
         (ModelSettings(moe_expert_offload_enabled=True), "MoE expert offload"),
-        (ModelSettings(dflash_enabled=True), "DFlash"),
+        (ModelSettings(dflash_enabled=True), None),
         (ModelSettings(vlm_mtp_enabled=True), "VLM MTP"),
         (ModelSettings(model_type_override="embedding"), "embedding engine"),
     ],
 )
-async def test_adapter_rejects_modes_that_cannot_guarantee_the_delta(
+async def test_adapter_engine_mode_compatibility(
     lora_pool, small_mock_model_dir, settings, reason
 ):
     pool, _ = lora_pool
@@ -430,6 +430,14 @@ async def test_adapter_rejects_modes_that_cannot_guarantee_the_delta(
     manager.set_settings("pi", settings)
     pool._settings_manager = manager
     pool.apply_settings_overrides(manager)
+
+    if reason is None:
+        engine = MagicMock(start=AsyncMock(), stop=AsyncMock())
+        with patch("omlx.engine_pool.BatchedEngine", return_value=engine) as batched:
+            assert await pool.get_engine("pi") is engine
+        assert batched.call_args.kwargs["lora"] is pool.get_entry("pi").adapter
+        assert batched.call_args.kwargs["model_settings"].dflash_enabled is True
+        return
 
     with (
         patch("omlx.engine_pool.get_global_settings"),

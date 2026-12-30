@@ -3151,7 +3151,7 @@ class TestGetModelInfo:
             ("fetch", "Could not read adapter_config.json: proxy unavailable"),
             ("listed_oversize", "larger than 1 MiB"),
             ("downloaded_oversize", "larger than 1 MiB"),
-            ("splash", "This is a Splash package"),
+            ("splash", "This is a native-format Splash checkpoint"),
             (
                 "bin_only",
                 "oMLX never loads pickled weights. Re-save it as "
