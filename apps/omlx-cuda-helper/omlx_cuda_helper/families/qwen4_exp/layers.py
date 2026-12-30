@@ -150,12 +150,8 @@ def write(h: mx.array, branch: mx.array, inject: mx.array) -> mx.array:
 def _norm_gate(activation):
     """Compiled output norm and gate of the recurrence result ``y``."""
 
-    def gate(y: mx.array, inverse: mx.array, weight: mx.array, z: mx.array):
-        # The norm rounds before its weight; the gate product is float32.
-        y = (y.astype(mx.float32) * inverse).astype(weight.dtype) * weight
-        return (y.astype(mx.float32) * activation(z.astype(mx.float32))).astype(
-            weight.dtype
-        )
+    def gate(y: mx.array, z: mx.array):
+        return (y.astype(mx.float32) * activation(z.astype(mx.float32))).astype(y.dtype)
 
     return mx.compile(gate)
 
@@ -266,10 +262,9 @@ class GatedDeltaNet:
             return kernels.gdn_finish(
                 y, z, self.norm_weight, self.eps, self.sigmoid_gate
             )
-        squares = mx.square(y.astype(mx.float32))
-        inverse = mx.rsqrt(mx.mean(squares, axis=-1, keepdims=True) + self.eps)
+        normalized = mx.fast.rms_norm(y, self.norm_weight, self.eps)
         gate = _sigmoid_gate if self.sigmoid_gate else _silu_gate
-        gated = gate(y, inverse, self.norm_weight, z.reshape(y.shape))
+        gated = gate(normalized, z.reshape(y.shape))
         return gated.reshape(1, y.shape[1], -1)
 
     def __call__(self, x: mx.array, cache: list) -> mx.array:

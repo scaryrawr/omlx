@@ -593,9 +593,7 @@ _GDN_PREWORK = """
   for (int e = 0; e < 4; ++e) dst[e] = act[e];
 """
 
-# The recurrence output's RMS norm, its weight and the output gate of one
-# (row, head) a warp, as ``GatedDeltaNet.finish``: the norm rounds to bf16
-# before its weight and the gate product is float32.
+# MLX rms_norm applies the weight before rounding; the gate product is float32.
 _GDN_FINISH = """
   using namespace mlx::core::cu;
   constexpr int DIM = 128;
@@ -614,7 +612,7 @@ _GDN_FINISH = """
   const float inv = Rsqrt{}(__fadd_rn(__fmul_rn(ss, 1.0f / DIM), eps[0]));
   #pragma unroll
   for (int e = 0; e < 4; ++e) {
-    const __nv_bfloat16 t = Multiply{}(__float2bfloat16_rn(__fmul_rn(f[e], inv)), w[lane * 4 + e]);
+    const __nv_bfloat16 t = __float2bfloat16_rn(__fmul_rn(__fmul_rn(f[e], inv), __bfloat162float(w[lane * 4 + e])));
     const float zf = __bfloat162float(z[at + e]);
     const float g = SIGMOID ? Sigmoid{}(zf) : __fmul_rn(zf, Sigmoid{}(zf));
     out[at + e] = __float2bfloat16_rn(__fmul_rn(__bfloat162float(t), g));
