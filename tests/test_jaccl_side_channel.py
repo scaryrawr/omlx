@@ -63,13 +63,13 @@ def test_sidecar_orders_ranks_without_using_parent_network(monkeypatch, tmp_path
 
 @pytest.fixture
 def second_local_ipv4() -> str:
-    candidates = ["127.0.0.2"]
-    with (
-        socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as probe,
-        contextlib.suppress(OSError),
-    ):
-        probe.connect(("192.0.2.1", 9))
-        candidates.append(probe.getsockname()[0])
+    candidates = ["127.0.0.2"] + [
+        address[0]
+        for _, _, _, _, address in socket.getaddrinfo(
+            socket.gethostname(), None, socket.AF_INET, socket.SOCK_STREAM
+        )
+        if address[0] != "127.0.0.1"
+    ]
     for candidate in candidates:
         with (
             socket.socket(socket.AF_INET, socket.SOCK_STREAM) as listener,
