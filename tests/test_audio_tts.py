@@ -30,7 +30,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from omlx.engine.tts import TTSEngine
-from omlx.patches.breeze import BreezeAttention
+from omlx.patches.breeze import BreezeAttention, fuse_breeze_depth
 from omlx.patches.kokoro import fuse_kokoro_lstm
 from omlx.patches.mlx_audio_ming3 import apply_ming3_patches
 
@@ -69,6 +69,78 @@ def test_breeze_depth_attention_matches_all_codebook_positions():
     assert cache.offset == 16
     for value, target in zip(cache.state, reference.state, strict=True):
         assert mx.array_equal(value, target).item()
+
+
+@pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")
+@pytest.mark.parametrize(
+    ("temperature", "top_p", "top_k"), [(0.9, 0.85, 7), (0.0, 1.0, 0)]
+)
+def test_breeze_paired_guidance_preserves_frames_and_random_state(
+    temperature, top_p, top_k
+):
+    breeze = pytest.importorskip("mlx_audio.tts.models.breeze_tts.breeze_tts")
+    config = breeze.ModelConfig(
+        hidden_size=32,
+        intermediate_size=64,
+        num_hidden_layers=0,
+        num_attention_heads=2,
+        num_key_value_heads=1,
+        head_dim=16,
+        vocab_size=35,
+        text_vocab_size=32,
+        codec_config={"codebook_size": 32},
+        depth_decoder_config={
+            "hidden_size": 1024,
+            "intermediate_size": 8192,
+            "num_hidden_layers": 1,
+            "num_attention_heads": 8,
+            "num_key_value_heads": 2,
+            "head_dim": 128,
+            "vocab_size": 35,
+            "audio_embed_size": 32,
+            "backbone_hidden_size": 32,
+            "rope_scaling": {
+                "rope_type": "llama3",
+                "factor": 32,
+                "high_freq_factor": 0.0078125,
+                "low_freq_factor": 0.001953125,
+                "original_max_position_embeddings": 16,
+            },
+        },
+        text_encoder_config={
+            "hidden_size": 32,
+            "num_hidden_layers": 0,
+            "vocab_size": 32,
+            "eoi_token_index": 31,
+        },
+    )
+    model = breeze.Model(config)
+    heads = model.depth_decoder.codebooks_head
+    heads.weight = mx.random.normal(heads.weight.shape, key=mx.random.key(12)) / 32
+    model.set_dtype(mx.bfloat16)
+    hidden = mx.random.normal((2, 1, 32), key=mx.random.key(13)).astype(mx.bfloat16)
+    frames = []
+    for paired in (False, True):
+        if paired:
+            fuse_breeze_depth(model)
+        mx.random.seed(71)
+        results = []
+        for unconditional in (hidden[1], None, hidden[1]):
+            results.append(
+                model._depth_tokens(
+                    7,
+                    hidden[0],
+                    unconditional_hidden=unconditional,
+                    cfg_scale=4.0,
+                    temperature=temperature,
+                    top_p=top_p,
+                    top_k=top_k,
+                )
+            )
+        frames.append((results, [np.array(state) for state in mx.random.state]))
+    assert frames[1][0] == frames[0][0]
+    for actual, expected in zip(frames[1][1], frames[0][1], strict=True):
+        np.testing.assert_array_equal(actual, expected)
 
 
 @pytest.mark.skipif(not mx.metal.is_available(), reason="requires Metal")

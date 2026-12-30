@@ -87,8 +87,19 @@ class BreezeAttention(nn.Module):
         return attn.o_proj(out.reshape(x.shape))
 
 
+class BreezeLinear(nn.Linear):
+    """Share guided decoder weights without changing single-row GEMV rounding."""
+
+    def __call__(self, x):
+        if not _guided.get():
+            return super().__call__(x)
+        return mx.concatenate(
+            [super().__call__(x[:1]), super().__call__(x[1:])], axis=0
+        )
+
+
 def fuse_breeze_depth(model: nn.Module) -> None:
-    """Use compact per-frame KV storage for Breeze's single-branch depth decoder."""
+    """Fuse single-branch attention and pair guided depth decoding."""
     layers = model.depth_decoder.model.layers
     attn = layers[0].self_attn
     if (
@@ -102,16 +113,60 @@ def fuse_breeze_depth(model: nn.Module) -> None:
     original = model._depth_tokens.__func__
     instance = proxy(model)
 
-    def depth_tokens(*args, unconditional_hidden, **kwargs):
-        # Guided frames interleave two independent cache chains and run faster unfused.
+    def depth_tokens(
+        first_codebook,
+        conditional_hidden,
+        *,
+        unconditional_hidden,
+        cfg_scale,
+        temperature,
+        top_p,
+        top_k,
+    ):
         token = _guided.set(unconditional_hidden is not None)
         try:
-            return original(
-                instance, *args, unconditional_hidden=unconditional_hidden, **kwargs
+            if unconditional_hidden is None:
+                return original(
+                    instance,
+                    first_codebook,
+                    conditional_hidden,
+                    unconditional_hidden=None,
+                    cfg_scale=cfg_scale,
+                    temperature=temperature,
+                    top_p=top_p,
+                    top_k=top_k,
+                )
+            depth = instance.depth_decoder
+            cache = depth.model.make_cache()
+            depth.start_frame(
+                mx.concatenate([conditional_hidden, unconditional_hidden]), cache
             )
+            sampled = []
+            codebook = first_codebook
+            for head_idx in range(instance.num_codebooks - 1):
+                embeds = depth.model.embed_codebook_token(codebook, head_idx)
+                hidden = depth.model.step(
+                    mx.broadcast_to(embeds, (2, *embeds.shape[1:])), cache
+                )[:, -1, :]
+                weight = depth.codebooks_head.weight[head_idx]
+                conditional = hidden[:1] @ weight
+                unconditional = hidden[1:] @ weight
+                logits = unconditional + cfg_scale * (conditional - unconditional)
+                logits = instance._mask_reserved_codec_logits(logits)
+                codebook = instance._sample_array(
+                    logits, temperature=temperature, top_p=top_p, top_k=top_k
+                ).reshape(1)
+                mx.async_eval(codebook)
+                sampled.append(codebook)
+            if not sampled:
+                return [first_codebook]
+            return [first_codebook, *mx.concatenate(sampled).tolist()]
         finally:
             _guided.reset(token)
 
     model._depth_tokens = depth_tokens
     for layer in layers:
         layer.self_attn = BreezeAttention(layer.self_attn)
+    for _, module in model.depth_decoder.model.named_modules():
+        if type(module) is nn.Linear:
+            module.__class__ = BreezeLinear
