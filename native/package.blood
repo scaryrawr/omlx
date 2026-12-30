@@ -2,7 +2,8 @@ Package {
     name: "omlx"
     ffi: Ffi {
         symbols: [
-            "omlx_prefix_len", "omlx_list_prefix_len", "omlx_pack_tokens", "omlx_pack_history", "omlx_pcm16",
+            "omlx_prefix_len", "omlx_list_prefix_len", "omlx_pack_tokens", "omlx_pack_history",
+            "omlx_pcm16", "omlx_last_token_in",
             "PyList_GetItem", "PyLong_AsLong", "PyErr_Occurred"
         ]
     }

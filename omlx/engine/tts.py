@@ -29,6 +29,7 @@ from ..patches.mlx_audio_ming3 import (
 )
 from .audio_utils import DEFAULT_SAMPLE_RATE as _DEFAULT_SAMPLE_RATE
 from .audio_utils import audio_to_wav_bytes as _audio_to_wav_bytes
+from .audio_utils import pcm16_bytes
 from .base import BaseNonStreamingEngine
 
 logger = logging.getLogger(__name__)
@@ -181,7 +182,10 @@ class TTSEngine(BaseNonStreamingEngine):
 
     @staticmethod
     def _audio_array_to_pcm_bytes(audio: Any) -> bytes:
-        audio_array = np.array(audio).flatten()
+        audio_array = np.asarray(audio)
+        if audio_array.dtype == np.float32:
+            return pcm16_bytes(audio_array)
+        audio_array = audio_array.ravel()
         audio_array = np.clip(audio_array, -1.0, 1.0)
         return (audio_array * 32767).astype(np.int16).tobytes()
 

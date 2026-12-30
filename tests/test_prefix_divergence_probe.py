@@ -10,7 +10,7 @@ from unittest.mock import MagicMock
 import pytest
 from mlx_lm.models.cache import ArraysCache, KVCache, RotatingKVCache
 
-from omlx._blood import pack_history
+from omlx._blood import last_token_in, pack_history
 from omlx.scheduler import Scheduler, _CacheKeys
 
 _TEXT_ONLY = _CacheKeys(None, None, None)
@@ -75,6 +75,26 @@ class TestCommonPrefixLen:
     def test_empty(self):
         assert Scheduler._common_prefix_len([], [1]) == 0
         assert Scheduler._common_prefix_len([1], array("i")) == 0
+
+
+class TestLastTokenIn:
+    """The shared kernel behind _media_token_end and final_turn_start: the
+    1-based end position of the last token found in a candidate set, else 0."""
+
+    @pytest.mark.parametrize(
+        "tokens, candidates, expected",
+        [
+            ([1, 18, 18, 3], [18], 3),  # last occurrence wins
+            ([1, 3], [18], 0),  # no candidate present
+            ([], [18], 0),  # empty prompt
+            ([1, 2, 3], [], 0),  # no candidates
+            ([1, 2, 3, 4], [2, 4], 4),  # several candidates
+            ([-1, 0, 7], [-1, 7], 3),  # signed ids
+            ([5, 5, 5], [5], 3),  # duplicate match at the end
+        ],
+    )
+    def test_last_match_end_position(self, tokens, candidates, expected):
+        assert last_token_in(tokens, candidates) == expected
 
 
 class TestDivergenceProbe:

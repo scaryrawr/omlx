@@ -58,7 +58,7 @@ from mlx_lm.tokenizer_utils import _byte_decoder
 from mlx_vlm.models import cache as _vlm_cache
 
 from . import settings
-from ._blood import list_prefix_len, pack_history, packed_prefix_len
+from ._blood import last_token_in, list_prefix_len, pack_history, packed_prefix_len
 from .affine4 import Affine4KVCache
 from .api.thinking import final_turn_start
 from .cache.deepseek_v41_delta import compact_snapshot as compact_deepseek_v41_snapshot
@@ -17113,10 +17113,7 @@ class Scheduler:
         }
         if not media_ids:
             return 0
-        for index in range(len(token_ids) - 1, -1, -1):
-            if token_ids[index] in media_ids:
-                return index + 1
-        return 0
+        return last_token_in(token_ids, list(media_ids))
 
     def _process_pending_memory_requeue(self) -> None:
         """Store every live request to the paged SSD cache and requeue it.

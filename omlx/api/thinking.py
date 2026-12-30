@@ -13,6 +13,7 @@ import json
 import re
 from collections.abc import Callable, Sequence
 
+from .._blood import last_token_in
 from ..utils.tokenizer import is_gemma4_model, is_qwen3_model
 
 # Tags used for thinking blocks
@@ -125,6 +126,14 @@ def final_turn_start(tokenizer, prompt_token_ids: Sequence[int]) -> int | None:
     }
     if not markers:
         return None
+    if type(prompt_token_ids) is list:
+        try:
+            end = last_token_in(prompt_token_ids, list(markers))
+        except OverflowError:
+            # The native scan only accepts signed 64-bit IDs.
+            pass
+        else:
+            return end - 1 if end else None
     for index in range(len(prompt_token_ids) - 1, -1, -1):
         if prompt_token_ids[index] in markers:
             return index

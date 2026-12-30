@@ -10,6 +10,7 @@ from omlx.api.thinking import (
     BudgetTokenPieces,
     ThinkingParser,
     extract_thinking,
+    final_turn_start,
     leading_thinking_only,
     prompt_opens_thinking,
 )
@@ -579,6 +580,13 @@ def test_prompt_opens_thinking_scans_the_final_turn():
     assert prompt_opens_thinking(tokenizer, "", prompt_token_ids=trace)[0]
     earlier = [7, 100, 6, 7, 8]
     assert not prompt_opens_thinking(tokenizer, "", prompt_token_ids=earlier)[0]
+
+
+def test_final_turn_start_preserves_python_integer_range():
+    tokenizer = SimpleNamespace(
+        convert_tokens_to_ids=lambda token: 7 if token == "<|im_start|>" else None,
+    )
+    assert final_turn_start(tokenizer, [7, 9, 7, 1 << 64]) == 2
 
 
 def _piece_tokenizer(pieces, decoder, added=()):

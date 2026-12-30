@@ -95,6 +95,39 @@ static PyObject *pack_history(PyObject *self, PyObject *tokens) {
     return pack(tokens, sizeof(int32_t));
 }
 
+static PyObject *last_token_in(PyObject *self, PyObject *args) {
+    PyObject *tokens, *candidates;
+    if (!PyArg_ParseTuple(args, "O!O!:last_token_in", &PyList_Type, &tokens,
+                          &PyList_Type, &candidates)) {
+        return NULL;
+    }
+    Py_ssize_t n = PyList_Size(tokens);
+    Py_ssize_t count = PyList_Size(candidates);
+    if (!n || !count) {
+        return PyLong_FromLong(0);
+    }
+    int64_t *ids = PyMem_Calloc(count, sizeof(*ids));
+    if (!ids) {
+        return PyErr_NoMemory();
+    }
+    for (Py_ssize_t i = 0; i < count; i++) {
+        PyObject *item = PyList_GetItem(candidates, i);
+        if (!item) {
+            PyMem_Free(ids);
+            return NULL;
+        }
+        long long value = PyLong_AsLongLong(item);
+        if (value == -1 && PyErr_Occurred()) {
+            PyMem_Free(ids);
+            return NULL;
+        }
+        ids[i] = value;
+    }
+    uint64_t result = omlx_last_token_in((const uint8_t *)tokens, n, ids, count);
+    PyMem_Free(ids);
+    return call_failed() ? NULL : PyLong_FromUnsignedLongLong(result);
+}
+
 static PyObject *pcm16(PyObject *self, PyObject *samples) {
     Py_buffer view;
     if (input_buffer(samples, &view, "f") < 0) {
@@ -120,6 +153,7 @@ static PyMethodDef methods[] = {
     {"packed_prefix_len", packed_prefix_len, METH_VARARGS, NULL},
     {"pack_tokens", pack_tokens, METH_O, NULL},
     {"pack_history", pack_history, METH_O, NULL},
+    {"last_token_in", last_token_in, METH_VARARGS, NULL},
     {"pcm16", pcm16, METH_O, NULL},
     {NULL, NULL, 0, NULL}
 };

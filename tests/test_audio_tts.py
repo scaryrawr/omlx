@@ -528,6 +528,25 @@ class TestTTSPresetVoiceRouting:
         assert captured == ["ryan", "ryan"]
 
 
+@pytest.mark.asyncio
+async def test_native_tts_stream_preserves_pcm_sample_order_and_precision():
+    float32_audio = np.array([[-2.0, 0.5], [-0.5, 2.0]], dtype=np.float32).T
+    float64_audio = np.array([np.nextafter(1.0, 0.0)], dtype=np.float64)
+
+    def generate(*, text, verbose, stream, streaming_interval):
+        return [
+            SimpleNamespace(audio=float32_audio, sample_rate=24000),
+            SimpleNamespace(audio=float64_audio, sample_rate=24000),
+        ]
+
+    engine = TTSEngine("test-tts")
+    engine._model = SimpleNamespace(generate=generate)
+    assert [chunk async for chunk in engine.stream_synthesize_pcm("hello")] == [
+        (24000, 1, 2, struct.pack("<4h", -32767, -16383, 16383, 32767)),
+        (24000, 1, 2, struct.pack("<h", 32766)),
+    ]
+
+
 class TestTTSCfgScale:
     @staticmethod
     def _engine(captured: list, declares_cfg_scale: bool):
