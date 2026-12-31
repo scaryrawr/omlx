@@ -1052,7 +1052,6 @@ def _attn_out(blk, oq, h, coef, c, tiles, mma, exact):
         inputs=[x.astype(mx.bfloat16), *_wb(att.wo_b), h, coef],
         template=[
             ("K", k),
-            ("NB", n),
             ("S", s),
             ("HC", hc),
             ("DIM", dim),
@@ -1735,7 +1734,7 @@ def draft_block_nb(blk, h, pre, rings, cos, sin, c, shared):
     w = c.window_size
     att = blk.attn
     x, xq, h1 = _turn(blk.attn_norm, _residual(h, pre, shared), c)
-    mma = decode_moe.use_mma(t_n)
+    mma = decode_moe.use_mma(t_n) or decode_nax.nax_enabled()
     q, _, packed, coef = _q_kv_mixes(blk, x, xq, h1, cos, sin, c, mma, False)
     mx.async_eval(q, packed)
     block = packed.reshape(b_n, r_n, -1)

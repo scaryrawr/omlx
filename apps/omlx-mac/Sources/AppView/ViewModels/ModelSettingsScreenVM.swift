@@ -44,6 +44,7 @@ final class ModelSettingsScreenVM {
         case thinkingBudgetEnabled, thinkingBudgetTokens
         case limitToolResults, toolResultLimitTokens
         case limitGpuPower, gpuPowerLimitWatts
+        case maxConcurrentRequests
         case forceSampling, isPinned, isFavorite
         case trustRemoteCode, externalEngine
         case embeddingAudioEnabled, embeddingAudioMaxSeconds
@@ -216,6 +217,8 @@ final class ModelSettingsScreenVM {
     var repetitionPenalty: String = ""
     var presencePenalty: String = ""
     var ttlSeconds: String = ""
+    var maxConcurrentRequests: String = ""
+    private(set) var defaultMaxConcurrentRequests: String = ""
 
     // Advanced
     var enableThinking: Bool = true
@@ -554,7 +557,7 @@ final class ModelSettingsScreenVM {
             return true
         case .limitToolResults, .toolResultLimitTokens:
             return true
-        case .limitGpuPower, .gpuPowerLimitWatts:
+        case .limitGpuPower, .gpuPowerLimitWatts, .maxConcurrentRequests:
             return false
         case .forceSampling, .reasoningParser:
             return true
@@ -690,7 +693,7 @@ final class ModelSettingsScreenVM {
             let models = try await client.listModels().models
             let profiles = try await client.listModelProfiles(id: modelID).profiles
             let templates = try await client.listProfileTemplates().templates
-            let defaults = try await client.getGlobalSettings().sampling
+            let globalSettings = try await client.getGlobalSettings()
             guard sequence > appliedLoadSequence else { return }
             appliedLoadSequence = sequence
             if preservingEdits && profileDirty { return }
@@ -713,6 +716,7 @@ final class ModelSettingsScreenVM {
                 self.repetitionPenalty = s?.repetitionPenalty.map { String($0) } ?? ""
                 self.presencePenalty = s?.presencePenalty.map { String($0) } ?? ""
                 self.ttlSeconds = s?.ttlSeconds.map(String.init) ?? ""
+                self.maxConcurrentRequests = s?.maxConcurrentRequests.map(String.init) ?? ""
                 self.enableThinking = s?.enableThinking ?? true
                 self.qwen4PleSsdOffloadForced =
                     m.qwen4PleSsdOffloadForced ?? false
@@ -820,7 +824,8 @@ final class ModelSettingsScreenVM {
             }
             self.profiles = profiles
             self.templates = templates
-            self.serverDefaultSampling = defaults
+            self.serverDefaultSampling = globalSettings.sampling
+            self.defaultMaxConcurrentRequests = globalSettings.scheduler.map { String($0.maxConcurrentRequests) } ?? ""
             // Resolve display scope from the source_template of the active
             // model profile (if any) — so applying the "Balanced" preset
             // lights up the Preset chip, not the local model copy.
@@ -891,6 +896,16 @@ final class ModelSettingsScreenVM {
             case .failure(let e): self.lastError = e.message; return
             }
         case .ttl:                     patch.ttlSeconds = Int(ttlSeconds)
+        case .maxConcurrentRequests:
+            let text = maxConcurrentRequests.trimmingCharacters(in: .whitespaces)
+            let limit = Int(text)
+            guard text.isEmpty || (limit ?? 0) >= 1 else {
+                lastError = String(localized: "settings.basic.max_concurrent.error",
+                                   defaultValue: "Max Concurrent Requests must be a whole number of 1 or more, or empty.",
+                                   comment: "Error when the per-model request limit is not a whole number of 1 or more")
+                return
+            }
+            patch.maxConcurrentRequests = .some(limit)
         case .enableThinking:          patch.enableThinking = enableThinking
         case .ssdNgramOffload:
             // A forced offload is a runtime decision, so sending nothing

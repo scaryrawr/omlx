@@ -82,6 +82,8 @@ Reading the base preference returns `{"base_model_id": string or null, "resolved
 
 The base override returns `{"success": true, "id": string, "base_model_id": string or null, "adapter": object or null, "issue": object or null}`. The `adapter` and `issue` objects use the same fields as the list response. The endpoint returns `404` for an unknown adapter, `400` when the requested base is not a candidate, and `409` while the adapter is loaded or loading.
 
+`max_concurrent_requests` in a model's settings limits how many requests that model works on at once, and overrides the global limit for it. `null` (the default) uses the global limit. A change applies to a loaded model right away, and requests that are already generating finish normally. Splash models use the Splash setting instead, and a model served by a cluster uses the decode concurrency of its deployment. The Transformers engine and diffusion models do not use this limit.
+
 `POST /v1/models/{model_id}/load` and `/unload` do the same as the admin load and unload, and accept the main key or a sub key. They also accept a model alias, but not an exposed profile, which runs on its base model's engine.
 
 In `GET /admin/api/models` and `GET /v1/models/status`, `source_repo_id` is the Hugging Face repo id (`org/repo`) of a model found in the Hub cache or in an `<org>/<repo>` folder under a model directory, and `null` for a flat local folder.

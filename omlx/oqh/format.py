@@ -78,7 +78,7 @@ TRELLIS_TYPES = frozenset(
         "muse_glimmer",
     }
 )
-A8_TYPES = frozenset({"muse_glimmer", "qwen3_5", "qwen3_5_text"})
+A8_TYPES = frozenset({"deepseek_v41", "muse_glimmer", "qwen3_5", "qwen3_5_text"})
 
 
 def quant_variant(level: float, *, hadamard: bool, enhanced: bool) -> str:
@@ -159,7 +159,7 @@ def is_unfinished_build(output) -> bool:
 
 def reads_a8(model_path, model_type) -> bool:
     """Whether A8 prefill has kernels for a checkpoint's weights: affine ones and
-    the trellis linears of the dense families."""
+    the trellis layers of the ``A8_TYPES`` families."""
     version = checkpoint_version(model_path)
     return version is None or (version == TRELLIS_VERSION and model_type in A8_TYPES)
 

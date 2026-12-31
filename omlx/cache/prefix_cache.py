@@ -2304,6 +2304,7 @@ class BlockAwarePrefixCache(CacheManager):
             data, meta = self.paged_ssd_cache.load_block_with_metadata(
                 block_hash,
                 promote_to_hot_cache=False,
+                lazy=True,
             )
             if not data or not meta:
                 return False
@@ -2447,6 +2448,7 @@ class BlockAwarePrefixCache(CacheManager):
             data, meta = self.paged_ssd_cache.load_block_with_metadata(
                 block_hash,
                 promote_to_hot_cache=False,
+                lazy=True,
             )
             if not data or not meta:
                 return False
@@ -3150,6 +3152,7 @@ class BlockAwarePrefixCache(CacheManager):
         block_table: BlockTable,
         layer_cache_types: list[str],
         promote_to_hot_cache: bool,
+        last_idx: int,
     ) -> None:
         stateful = [
             i
@@ -3158,16 +3161,11 @@ class BlockAwarePrefixCache(CacheManager):
                 kind
             ).supports_block_slicing
         ]
-        rotating = [
-            i
-            for i in stateful
-            if CacheTypeRegistry.is_rotating_family(layer_cache_types[i])
-        ]
         for idx in range(len(all_block_data) - 1, -1, -1):
             block_data = all_block_data[idx]
             if any(self._is_placeholder_state(block_data[i]) for i in stateful):
                 continue
-            if all(block_data[i][0] is not None for i in rotating):
+            if not stateful or idx == last_idx:
                 return
             block = self.paged_cache.allocated_blocks[block_table.block_ids[idx]]
             loaded, _ = self.paged_ssd_cache.load_block_with_metadata(
@@ -3180,7 +3178,7 @@ class BlockAwarePrefixCache(CacheManager):
                 block.block_hash, block.block_id
             )
             self.paged_cache._notify_hash_dropped(block.block_hash)
-            for i in rotating:
+            for i in stateful:
                 block_data[i] = (mx.zeros((1,)), mx.zeros((1,)))
 
     def _apply_window_padding(
@@ -3859,6 +3857,7 @@ class BlockAwarePrefixCache(CacheManager):
                     valid_token_count = block_table.num_tokens
                     all_block_meta_states = all_block_meta_states[: chosen_idx + 1]
 
+                last_idx = chosen_idx
                 if chosen_idx < len(all_block_meta_states):
                     last_block_meta_states = all_block_meta_states[chosen_idx]
 
@@ -3898,6 +3897,7 @@ class BlockAwarePrefixCache(CacheManager):
                     block_table,
                     layer_cache_types,
                     promote_to_hot_cache,
+                    last_idx,
                 )
                 trunc_idx = self._find_walk_back_truncation_point(
                     all_block_data, layer_cache_types
@@ -5644,6 +5644,7 @@ class BlockAwarePrefixCache(CacheManager):
         extra_keys: tuple[Any, ...] | None = None,
         extra_key_token_start: int | None = None,
         extra_key_ranges: list[tuple[int, tuple[Any, ...]]] | None = None,
+        replaces: int = 0,
     ) -> bool:
         """Keep an exact Lightning-MTP history at one backbone cache boundary.
 
@@ -5651,6 +5652,8 @@ class BlockAwarePrefixCache(CacheManager):
         versioned serialization contract for every model family's MTP cache;
         an unsupported or stale sidecar must merely fall back to unprimed MTP,
         never make the target model consume an invented history.
+        ``replaces`` names an earlier boundary of ``tokens`` whose snapshot this
+        one supersedes.
         """
         tip = self._mtp_prefix_chain_tip(
             tokens,
@@ -5661,8 +5664,10 @@ class BlockAwarePrefixCache(CacheManager):
         )
         if tip is None or snapshot is None:
             return False
+        replaced = self._mtp_prefix_chain_tip(tokens, replaces, extra_keys=extra_keys)
         with self._mtp_prefix_snapshot_lock:
             snapshots = self._mtp_prefix_snapshots
+            snapshots.pop(replaced, None)
             snapshots[tip] = (int(boundary_tokens), snapshot)
             snapshots.move_to_end(tip)
             # As in the tail index, sidecars of shared tails have their own cap.
