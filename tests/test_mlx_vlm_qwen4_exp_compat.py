@@ -36,6 +36,7 @@ from omlx.patches import mlx_vlm_qwen4_exp_compat as compat
 from omlx.patches.ernie5_5.processing import TokenizedPrompt
 from omlx.patches.mlx_lm_mtp import batch_generator as mtp_bg
 from omlx.patches.mlx_vlm_qwen4_exp_compat.chat import (
+    AgnesEffortHistory,
     Qwen4EffortHistory,
     install_segment_chat,
 )
@@ -48,6 +49,7 @@ from omlx.reasoning_effort import apply_chat_template_with_reasoning_effort_fall
 compat.apply_mlx_vlm_qwen4_exp_compat_patch()
 qwen4_language = importlib.import_module("mlx_vlm.models.qwen4_exp.language")
 qwen4_model = importlib.import_module("mlx_vlm.models.qwen4_exp.qwen4_exp")
+qwen4_exp = importlib.import_module("mlx_vlm.models.qwen4_exp")
 
 
 def _tiny_config(sparse_layer_type="full_attention"):
@@ -3927,3 +3929,90 @@ def test_qwen4_model_forward_with_mixed_qsa_caches_after_trim_right():
     out = model(next_tokens, cache=batch_caches)
     mx.eval(out)
     assert out.shape == (2, 2, args.hidden_size)
+
+
+def test_agnes_model_types_route_to_vendored_runtime():
+    from omlx.model_settings import is_agnes_model_type, is_qwen4_exp_model_type
+    from omlx.oqh import format as oqh_format
+    from omlx.oqh import offload as oqh_offload
+    from omlx.oqh import targets
+
+    for model_type in ("agnes_moe", "agnes_pro", "agnes_moe_text", "agnes_pro_text"):
+        assert is_agnes_model_type(model_type)
+        assert is_qwen4_exp_model_type(model_type)
+    module, _ = vlm_utils.get_model_and_args({"model_type": "agnes_moe"})
+    assert module is qwen4_exp
+    module, _ = vlm_utils.get_model_and_args({"model_type": "agnes_pro"})
+    assert module is qwen4_exp
+    assert targets.scheme_for({"model_type": "agnes_moe"}) is targets.QWEN4_EXP
+    assert targets.scheme_for({"model_type": "agnes_pro"}) is targets.QWEN4_EXP
+    assert targets.supports({"model_type": "agnes_pro"})
+    assert {"agnes_moe", "agnes_pro"} <= oqh_format.TRELLIS_TYPES
+    assert {"agnes_moe", "agnes_pro"} <= oqh_offload.SWITCH_TYPES
+
+
+@pytest.mark.parametrize(
+    "model_type",
+    ["agnes_moe", "agnes_pro"],
+)
+def test_agnes_config_normalizes_reference_layer_types_and_mtp(model_type):
+    from dataclasses import replace
+
+    base = _tiny_config("full_attention")
+    text = replace(
+        base.text_config,
+        model_type=f"{model_type}_text",
+        layer_types=["agnes_delta_attention", "agnes_global_attention"],
+        mtp={
+            "hybrid": True,
+            "layer_types": ["agnes_global_attention"],
+            "num_hidden_layers": 1,
+        },
+    )
+    config = replace(base, model_type=model_type, text_config=text)
+    assert config.text_config.layer_types == [
+        "linear_attention",
+        "qwen_sparse_attention",
+    ]
+    assert config.text_config.mtp["layer_types"] == ["qwen_sparse_attention"]
+    model = qwen4_language.LanguageModel(config.text_config, config)
+    out = model(mx.array([[1, 2, 3]], dtype=mx.int32))
+    assert out.logits.shape == (1, 3, config.text_config.vocab_size)
+
+
+def test_agnes_moe_and_pro_thinking_modes_map_effort_levels():
+    cases = (
+        ("agnes_moe", {"reasoning_effort": "medium"}, {"reasoning_effort": "medium"}),
+        ("agnes_moe", {"reasoning_effort": "none"}, {"reasoning_effort": "off"}),
+        ("agnes_moe", {"enable_thinking": False}, {"enable_thinking": False}),
+        (
+            "agnes_moe",
+            {"reasoning_effort": "high", "enable_thinking": False},
+            {"reasoning_effort": "high"},
+        ),
+        ("agnes_pro", {"reasoning_effort": "high"}, {"reasoning_effort": "xhigh"}),
+        ("agnes_pro", {"reasoning_effort": "medium"}, {"reasoning_effort": "medium"}),
+        (
+            "agnes_pro",
+            {"reasoning_effort": "off"},
+            {"enable_thinking": False},
+        ),
+        (
+            "agnes_pro",
+            {"enable_thinking": False},
+            {"enable_thinking": False},
+        ),
+    )
+    for model_type, raw, expected in cases:
+        kwargs = dict(raw)
+        _apply_template_thinking_mode(model_type, kwargs)
+        assert kwargs == expected, (model_type, raw, kwargs)
+
+
+def test_agnes_effort_history_defaults_to_xhigh():
+    history = AgnesEffortHistory(None)
+    assert history._effort({}) == "xhigh"
+    assert history._effort({"reasoning_effort": "medium"}) == "medium"
+    assert history._effort({"reasoning_effort": "none"}) == "off"
+    assert history._effort({"enable_thinking": False}) == "off"
+    assert Qwen4EffortHistory(None)._effort({}) == "high"

@@ -11842,6 +11842,9 @@ def _qwen4_exp_mmap_skip_key(relative_key: str) -> bool:
     return bool(_QWEN4_EXP_PLE_SHARD_KEY_RE.match(relative_key))
 
 
+_QWEN4_EXP_LINEAR_LAYER_TYPES = frozenset({"linear_attention", "agnes_delta_attention"})
+
+
 def _streamed_qwen4_exp_state(config: dict, calib_data, embedded):
     """Qwen4-Exp streaming boundary: hc-tiled inputs, mask schedule, state.
 
@@ -11880,7 +11883,7 @@ def _streamed_qwen4_exp_state(config: dict, calib_data, embedded):
     causal_mask = nn.MultiHeadAttention.create_additive_causal_mask(seq_len)
     causal_mask = causal_mask.astype(inputs.dtype)
     layer_masks = [
-        None if layer_type == "linear_attention" else causal_mask
+        None if layer_type in _QWEN4_EXP_LINEAR_LAYER_TYPES else causal_mask
         for layer_type in layer_types
     ]
     position_ids = mx.broadcast_to(

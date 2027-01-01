@@ -1541,7 +1541,7 @@ def apply_moe_expert_offload(
             continue
         checkpoint_path = (
             _qwen35_checkpoint_prefix(store, path)
-            if layout or kind in ("qwen3_5_moe", "qwen4_moe")
+            if layout or kind in ("qwen3_5_moe", "qwen4_moe", "agnes_moe", "agnes_pro")
             else path
         )
         if layout and checkpoint_path not in layout:
@@ -1650,7 +1650,14 @@ def estimate_offload_admission_bytes(
                 return full_size - saved
             if kind == "inkling2_loop":
                 projs, nvfp4_ok = ("w13", "w2"), True
-            if kind in ("qwen3_5_moe", "qwen4_moe", "inkling2_loop", "flint"):
+            if kind in (
+                "qwen3_5_moe",
+                "qwen4_moe",
+                "agnes_moe",
+                "agnes_pro",
+                "inkling2_loop",
+                "flint",
+            ):
                 from .moe_offload_compat import moe_offload_compatibility
 
                 if not moe_offload_compatibility(model_dir)[0]:

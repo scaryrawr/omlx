@@ -1732,6 +1732,8 @@ _DFLASH_BATCHED_MODEL_TYPES = {
         "qwen3_5_moe",
         "qwen4_moe",
         "qwen4_exp",
+        "agnes_moe",
+        "agnes_pro",
         "minicpmv4_7",
         "mistral_large5",
         "glm5_next",

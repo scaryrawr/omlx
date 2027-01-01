@@ -67,6 +67,8 @@ TRELLIS_TYPES = frozenset(
         "qwen3_5_moe_text",
         "qwen4_exp",
         "qwen4_moe",
+        "agnes_moe",
+        "agnes_pro",
         "glm5_next",
         "deepseek_v41",
         "hy_v4_vl",

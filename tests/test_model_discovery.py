@@ -671,6 +671,39 @@ class TestDetectModelType:
         assert detect_model_type(tmp_path) == "llm"
         assert model_unavailable_reason("qwen4_exp") is None
 
+    @pytest.mark.parametrize(
+        ("model_type", "architecture"),
+        [
+            ("agnes_moe", "AgnesMoeForConditionalGeneration"),
+            ("agnes_pro", "AgnesProForConditionalGeneration"),
+        ],
+    )
+    def test_detect_agnes_official_config_as_vlm(
+        self, tmp_path, model_type, architecture
+    ):
+        config = {
+            "model_type": model_type,
+            "architectures": [architecture],
+            "text_config": {"model_type": f"{model_type}_text"},
+            "vision_config": {"hidden_size": 1152},
+        }
+        (tmp_path / "config.json").write_text(json.dumps(config))
+
+        assert detect_model_type(tmp_path) == "vlm"
+        assert model_unavailable_reason(model_type) is None
+
+    @pytest.mark.parametrize("model_type", ["agnes_moe", "agnes_pro"])
+    def test_agnes_without_vision_is_available_as_llm(self, tmp_path, model_type):
+        config = {
+            "model_type": model_type,
+            "architectures": ["AgnesMoeForConditionalGeneration"],
+            "text_config": {"model_type": f"{model_type}_text"},
+        }
+        (tmp_path / "config.json").write_text(json.dumps(config))
+
+        assert detect_model_type(tmp_path) == "llm"
+        assert model_unavailable_reason(model_type) is None
+
     def test_missing_config_defaults_to_llm(self, tmp_path):
         """Test that missing config.json defaults to LLM."""
         assert detect_model_type(tmp_path) == "llm"

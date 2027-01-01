@@ -6810,6 +6810,8 @@ def _lazy_committed_states(cache, keep: mx.array) -> Optional[list]:
 _DRAFT_FEATURES = {
     "qwen4_moe_text": "attention_input",
     "qwen4_exp_text": "stream_mean",
+    "agnes_moe_text": "attention_input",
+    "agnes_pro_text": "attention_input",
 }
 
 

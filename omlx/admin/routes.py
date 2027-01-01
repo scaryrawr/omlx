@@ -2602,6 +2602,10 @@ def reasoning_levels(model_info: dict) -> list[str]:
     model_type = (model_info.get("config_model_type") or "").lower().replace("-", "_")
     if model_type == "qwen4_moe":
         return ["off", "low", "high", "xhigh"]
+    if model_type == "agnes_moe":
+        return ["off", "low", "medium", "high", "xhigh"]
+    if model_type == "agnes_pro":
+        return ["off", "low", "medium", "xhigh"]
     if model_type in ("mistral_large5", "nemochonk"):
         return ["low", "high", "max"]
     # K2 Horizon always thinks, so it has no "off" stop.

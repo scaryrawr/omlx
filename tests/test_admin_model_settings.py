@@ -920,9 +920,12 @@ async def test_prefill_helper_choice_needs_a_model_that_gets_a_helper():
 
 
 @pytest.mark.asyncio
-async def test_qwen4_ple_ssd_offload_is_persisted_for_qwen4_only():
+@pytest.mark.parametrize(
+    "config_model_type", ["qwen4_exp", "qwen4_moe", "agnes_moe", "agnes_pro"]
+)
+async def test_qwen4_ple_ssd_offload_is_persisted_for_qwen4_only(config_model_type):
     pool, entry = _failed_pool()
-    entry.config_model_type = "qwen4_exp"
+    entry.config_model_type = config_model_type
     settings = ModelSettings()
 
     await _update_settings(

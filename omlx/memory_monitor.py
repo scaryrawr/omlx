@@ -1707,7 +1707,15 @@ def _make_qwen4_exp_prefill_memory_profile(
         return None
     layer_types = _cfg_get(config, "layer_types") or ()
     qsa_layers = sum(
-        1 for kind in layer_types if kind in {"qwen_sparse_attention", "full_attention"}
+        1
+        for kind in layer_types
+        if kind
+        in {
+            "qwen_sparse_attention",
+            "full_attention",
+            "indexed_attention",
+            "agnes_global_attention",
+        }
     )
     if qsa_layers <= 0:
         interval = _cfg_get(config, "full_attention_interval") or 4

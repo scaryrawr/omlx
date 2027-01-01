@@ -55,7 +55,9 @@ if TYPE_CHECKING:
 
 
 _qwen4_target_depth = ContextVar("qwen4_dflash2_target_depth", default=None)
-_QWEN4_TEXT_MODEL_TYPES = frozenset({"qwen4_moe_text", "qwen4_exp_text"})
+_QWEN4_TEXT_MODEL_TYPES = frozenset(
+    {"qwen4_moe_text", "qwen4_exp_text", "agnes_moe_text", "agnes_pro_text"}
+)
 _CONTEXT_COPY_MODEL_TYPES = _QWEN4_TEXT_MODEL_TYPES | {"muse_glimmer_text"}
 _upstream_dflash2_from_dict = DFlash2Config.from_dict.__func__
 

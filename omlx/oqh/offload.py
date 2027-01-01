@@ -15,6 +15,8 @@ SWITCH_TYPES = frozenset(
         "qwen3_5_moe_text",
         "qwen4_exp",
         "qwen4_moe",
+        "agnes_moe",
+        "agnes_pro",
         "glm5_next",
         "hy_v4_vl",
         "hy_v4_flash",

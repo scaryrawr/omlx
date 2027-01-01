@@ -97,7 +97,7 @@ def _patch_model_file_bypass() -> None:
     original = utils.get_model_and_args
 
     def get_model_and_args(config, model_path=None, trust_remote_code=False):
-        if str(config.get("model_type", "")).lower() == "qwen4_exp":
+        if is_qwen4_exp_model_type(config.get("model_type")):
             config = {k: v for k, v in config.items() if k != "model_file"}
             return original(config, model_path=None)
         return original(

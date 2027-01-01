@@ -293,7 +293,7 @@ Adapter entries default to thinking off when the base template has a thinking sw
 
 LoRA targets must belong to numbered language-model layers. Vision and draft layers are not supported. If two adapter folders have the same name, the first keeps the model ID even if its adapter files cannot be loaded.
 
-Dense projections and PEFT `target_parameters` for routed expert `down_proj` weights support oQh bases, including Qwen3.8 Flash-Next. On trellis-coded oQh MoE bases such as Qwen4 oQ6h, attention, linear-attention and shared-expert projections can be adapted; an adapted shared expert runs outside the fused expert launch, and routed trellis experts cannot be adapted. The adapter delta remains in the original input basis; the base projections retain their oQh quantization.
+Dense projections and PEFT `target_parameters` for routed expert `down_proj` weights support oQh bases, including Qwen3.8 Flash-Next and Agnes 3.1 Flash/Pro. On trellis-coded oQh MoE bases such as Qwen4 oQ6h, attention, linear-attention and shared-expert projections can be adapted; an adapted shared expert runs outside the fused expert launch, and routed trellis experts cannot be adapted. The adapter delta remains in the original input basis; the base projections retain their oQh quantization.
 
 Adapters must contain a standalone delta for the original base. Keep the ordinary PEFT export for initializers such as Gaussian or EVA. If the initializer changed the base weights, as PiSSA and OLoRA do, export a standard LoRA delta with PEFT before serving it on the original base.
 

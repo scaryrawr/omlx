@@ -1451,9 +1451,12 @@ class TestStreamingHelpers:
             ("preserve_fp8", (None, None, None)),
         ],
     )
-    def test_engram_mode_overrides_offload_policy(self, engram_mode, expected):
+    @pytest.mark.parametrize("model_type", ["qwen4_exp", "agnes_moe", "agnes_pro"])
+    def test_engram_mode_overrides_offload_policy(
+        self, model_type, engram_mode, expected
+    ):
         path = "model.layers.1.ple.ple_embedding.ngram_embedding.shards.0.weight"
-        config = {"model_type": "qwen4_exp"}
+        config = {"model_type": model_type}
         assert _get_predicate_bits(path, config, 2, 64, engram_mode) == expected
 
 
@@ -1700,6 +1703,8 @@ class TestEngramPrecisionOption:
         [
             ("qwen4_exp", "8", 32),
             ("qwen4_exp", "16", 32),
+            ("agnes_moe", "8", 32),
+            ("agnes_pro", "8", 32),
             ("hy_v4_flash", "16", 96),
             ("hy_v4_flash", "8", 96),
             ("hy_v4_flash", "auto", 96),
@@ -1721,7 +1726,7 @@ class TestEngramPrecisionOption:
         config = {"model_type": family, "num_hidden_layers": 2}
         tensors = {}
         renamed = {}
-        if family == "qwen4_exp":
+        if family in ("qwen4_exp", "agnes_moe", "agnes_pro"):
             config["text_config"] = {"ple_layer_ids": [2], "split_ngram_parts": 1}
             prefix = "model.language_model.layers.1.ple.ple_embedding.ngram_embedding"
             key = f"{prefix}.shard_0.weight"
@@ -1816,7 +1821,7 @@ class TestEngramPrecisionOption:
             assert estimate["output_size_bytes"] == sum(
                 len(tensor[2]) for tensor in tensors.values()
             )
-        if family == "qwen4_exp":
+        if family in ("qwen4_exp", "agnes_moe", "agnes_pro"):
             from omlx.patches import mlx_vlm_qwen4_exp_compat
 
             mlx_vlm_qwen4_exp_compat.apply_mlx_vlm_qwen4_exp_compat_patch()
@@ -12896,3 +12901,24 @@ class TestLayerFisherReferences:
         args, _ = oq_sensitivity._copied((blocks,), {})
         blocks.append(mx.ones((1, 2, 4)))
         assert args[0].raw is None
+
+
+@pytest.mark.skipif(not HAS_MLX, reason="Requires MLX")
+def test_qwen4_streamed_state_treats_agnes_delta_layers_as_linear():
+    config = {
+        "text_config": {
+            "hc_count": 2,
+            "hidden_size": 4,
+            "layer_types": ["agnes_delta_attention", "agnes_global_attention"],
+        }
+    }
+    embedded = mx.zeros((1, 3, 4))
+    calib_data = mx.zeros((2, 3), dtype=mx.int32)
+
+    inputs, masks, position_ids = oq._streamed_qwen4_exp_state(
+        config, calib_data, embedded
+    )
+
+    assert inputs.shape == (1, 3, 8)
+    assert masks[0] is None and masks[1] is not None
+    assert position_ids.shape == (2, 3)

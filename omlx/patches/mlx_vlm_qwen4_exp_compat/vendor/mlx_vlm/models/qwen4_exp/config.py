@@ -85,6 +85,18 @@ class TextConfig(BaseModelConfig):
             self.ple_embed_dim = self.hidden_size
 
         self.ple_layer_ids = sorted(set(self.ple_layer_ids or []))
+        _layer_aliases = {
+            "agnes_delta_attention": "linear_attention",
+            "agnes_global_attention": "qwen_sparse_attention",
+        }
+        if isinstance(self.mtp, dict) and self.mtp.get("layer_types"):
+            self.mtp = {
+                **self.mtp,
+                "layer_types": [
+                    _layer_aliases.get(kind, kind)
+                    for kind in self.mtp["layer_types"]
+                ],
+            }
         if self.layer_types is None:
             self.layer_types = [
                 (
@@ -99,7 +111,7 @@ class TextConfig(BaseModelConfig):
                 (
                     "qwen_sparse_attention"
                     if kind in {"full_attention", "indexed_attention"}
-                    else kind
+                    else _layer_aliases.get(kind, kind)
                 )
                 for kind in self.layer_types
             ]

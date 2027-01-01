@@ -48,6 +48,39 @@ TRUSTED_REMOTE_CODE = {
     "0ff13c80fcc8c10237c259d8bcd04e7b854ee940605bd84421c9eb89e7092b97": (
         "baidu/ERNIE-5.5-Flash-Preview@32b76b6a/decoding_ernie.py"
     ),
+    "f727ff3640d8817e4744f2f707e0239af6fad5627df3d839cf3cacae45251951": (
+        "Agnes-AI/Agnes-3.1-Flash/configuration_agnes_moe.py"
+    ),
+    "f42b05e29a6c1ad5153113f0106a7aecdff0c29adacb59a1a1550042a5801d27": (
+        "Agnes-AI/Agnes-3.1-Flash/encoding_agnes_moe.py"
+    ),
+    "77f59e6904e25f814d227a64696a7a967c003e789e6a90bf104ff399015d5d44": (
+        "Agnes-AI/Agnes-3.1-Flash/image_processing_agnes_moe.py"
+    ),
+    "1588307db2c0f0f7ec7dba4ab5a22b89bdebda7fbe8c439dbb96efdda4c53bc2": (
+        "Agnes-AI/Agnes-3.1-Flash/processing_agnes_moe.py"
+    ),
+    "832bd0276d3c9bfc46d0c988553d5ceaeaa53c1fc2f51db75a5ea3c622a31a21": (
+        "Agnes-AI/Agnes-3.1-Flash/tokenization_agnes_moe.py"
+    ),
+    "b09d36d98296ba7666b572e9ee72367f2a4d9874b0db66ef37674b35fd8fadc7": (
+        "Agnes-AI/Agnes-3.1-Flash/video_processing_agnes_moe.py"
+    ),
+    "309dc5850763ee7cc9b68ed203ad5ee45efbc852152bcf61d524a653ce4121aa": (
+        "Agnes-AI/Agnes-3.1-Flash/agnes_moe_detector.py"
+    ),
+    "00e663cb0780fe19bba6d7ba69cb48a8eaaaf4f07687dccea4c79a55f8047880": (
+        "Agnes-AI/Agnes-3.1-Pro/configuration_agnes_pro.py"
+    ),
+    "599a5577ddf91bd0009b759ed6b9579b0679bbc8eb2f1f13161e2e339bc48b91": (
+        "Agnes-AI/Agnes-3.1-Pro/image_processing_agnes_pro.py"
+    ),
+    "d9b5d60cab6496d78500adf6e124e7ccb7d33ecc2bcec07c43579c0fb2c5a593": (
+        "Agnes-AI/Agnes-3.1-Pro/processing_agnes_pro.py"
+    ),
+    "11f397133c4e64cabed215eef42f20c934487446e304db3f56b6942de1e4b01a": (
+        "Agnes-AI/Agnes-3.1-Pro/video_processing_agnes_pro.py"
+    ),
 }
 
 _pinned_folder: ContextVar[Path | None] = ContextVar(

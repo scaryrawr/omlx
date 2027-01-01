@@ -88,6 +88,9 @@ IMAGE_MANIFEST_NAME = "omlx-image-model.json"
 
 QWEN4_EXP_MODEL_TYPE = "qwen4_exp"
 QWEN4_EXP_ARCHITECTURE = "Qwen4ExpForConditionalGeneration"
+AGNES_ARCHITECTURES = frozenset(
+    {"AgnesMoeForConditionalGeneration", "AgnesProForConditionalGeneration"}
+)
 
 
 def model_unavailable_reason(config_model_type: str | None) -> str | None:
@@ -107,6 +110,9 @@ VLM_MODEL_TYPES = {
     "qwen3_vl_moe",
     "qwen3_5_moe",
     QWEN4_EXP_MODEL_TYPE,
+    "qwen4_moe",
+    "agnes_moe",
+    "agnes_pro",
     "gemma3",
     "gemma4",
     "gemma4_unified",
@@ -272,6 +278,7 @@ VLM_ARCHITECTURES = {
     "Qwen2VLForConditionalGeneration",
     "Qwen2_5_VLForConditionalGeneration",
     QWEN4_EXP_ARCHITECTURE,
+    *AGNES_ARCHITECTURES,
     "MllamaForConditionalGeneration",
     "Gemma3ForConditionalGeneration",
     "Gemma4ForConditionalGeneration",

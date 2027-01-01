@@ -100,7 +100,7 @@ oQh stores weights as trellis codes. oMLX's own engine, built for Apple GPUs, ha
 
 The code types follow the FITQ specification.
 
-- **Models:** Qwen3.5, Qwen3.6, Qwen3.8, Qwen4, Qwen3.8-Flash-Next, GLM-5.3, DeepSeek V4.1, Hy4, Hy4-flash, ERNIE 5.5 Flash, Inkling 2 Mini, LFM3 (text only), Muse Glimmer 1.5 and RecursiveSI Flint.
+- **Models:** Qwen3.5, Qwen3.6, Qwen3.8, Qwen4, Qwen3.8-Flash-Next, Agnes 3.1 Flash (including MTP), Agnes 3.1 Pro, GLM-5.3, DeepSeek V4.1, Hy4, Hy4-flash, ERNIE 5.5 Flash, Inkling 2 Mini, LFM3 (text only), Muse Glimmer 1.5 and RecursiveSI Flint.
 - **Flint:** oQh encodes the routed experts. The dense layers, router and shared experts use the ordinary oQ plan. MoE expert offload supports Flint oQ, oQe and oQh v2 builds.
 - **Other models:** oQh stops with an error that names the model type.
 - **What changes:** every decoder linear the kernels can take, attention and experts alike.
@@ -109,7 +109,7 @@ The code types follow the FITQ specification.
 - **Spare bytes:** when targets reach the top trellis code with bytes to spare, as at oQ6h, those bytes turn whole blocks into 8-bit, affine or the source's own 8-bit format. Attention blocks go first, then the MoE blocks of the most sensitive layers.
 - **FP4 sources:** DeepSeek V4.1 and ERNIE 5.5 Flash take oQh below oQ4 only.
 - **Inkling 2 Mini:** only the routed experts change. From oQ4 up, the experts the release ships in NVFP4 stay as they are.
-- [MoE expert offload](experimental/MoE_Expert_Offload.md#supported-models) supports oQh v2 builds with trellis experts, including Qwen4 builds with affine expert layers and Inkling 2 builds with NVFP4 expert layers.
+- [MoE expert offload](experimental/MoE_Expert_Offload.md#supported-models) supports oQh v2 builds with trellis experts, including Qwen4 and Agnes builds with affine expert layers and Inkling 2 builds with NVFP4 expert layers.
 - **A8 prefill:** dense Qwen3.5-type builds and the experts of DeepSeek V4.1 builds support it on M5 and newer. The activations are quantized after the input rotation. Other MoE builds do not support it.
 - **Not supported:** mlx-lm, mlx-vlm, Splash, ANE prefill and cluster tensor parallel.
 - **Older builds:** oQh version 1 models still load.
@@ -131,7 +131,7 @@ KL divergence from the original on general text (FLORES). Lower is better. Same 
 | Preserve MTP weights | Keeps the MTP heads so Lightning MTP works after quantization. On by default when the model has them. Adds `-mtp` to the name |
 | Allow custom model code | Allows the checkpoint's Python code for this quantization job. Off by default and resets when the source changes. Existing Model Settings trust still applies |
 | Engram table precision | `Auto` follows the existing oQ policy. Where supported by the source and loader, `8-bit` writes MLX affine from floating-point tables or copies the source FP8 values and scales. `16-bit` copies source BF16 or FP16 bytes. Explicit choices add `-engram8` or `-engram16` to the output name. DeepSeek V4.1 FP8 copies use the existing `-ngram` suffix |
-| Keep original Engram tables | Legacy alias for keeping DeepSeek V4.1 and Qwen4 (qwen4_exp/qwen4_moe) Engram tables, or the Qwen4 n-gram PLE table, at original precision. Adds `-ngram` |
+| Keep original Engram tables | Legacy alias for keeping DeepSeek V4.1 and Qwen4/Agnes (qwen4_exp/qwen4_moe/agnes_moe/agnes_pro) Engram tables, or the Qwen4/Agnes n-gram PLE table, at original precision. Adds `-ngram` |
 | Combine other model's MTP head | Grafts an MTP head from another checkpoint of the same architecture, or a Gemma 4 assistant model, into the output |
 | Non-quant weight dtype | bfloat16 (default) or float16 for unquantized weights and quantization scales. float16 adds `-fp16` to the name |
 | Sensitivity Model | Measures sensitivity on an already quantized copy of the model to use about 4x less memory |
@@ -178,6 +178,7 @@ and its SSD loader.
 Some models have their own rules:
 
 - **DeepSeek V4.1:** oQ1, oQ1.5, oQ2, oQ2.5, oQ2.7, oQ3 and oQ4 with bfloat16 output, from the original checkpoint. oQ4 keeps the original FP4/FP8 projection precision. Engram tables are 4-bit at `Auto`. The legacy API parameter `preserve_ngram_table=true` still copies the original tables and keeps the `-ngram` suffix.
+- **Qwen4 and Agnes 3.1:** the N-gram PLE table uses group size 32 and supports `8-bit` (`-engram8`) or `16-bit` (`-engram16`) precision independently of the oQ level. With `qwen4_ple_ssd_offload` enabled, or when residency requires it, the table stays on SSD and is paged in by row instead of being loaded into memory.
 - **Hy4 Flash:** BF16 Engram can be copied with 16-bit, independently of the backbone output dtype. Explicit 8-bit affine uses BF16 scales and biases for the SSD loader.
 - **Qwen Flash-Next:** The 8-bit option on a source FP8 N-gram PLE copies the table shards and their shared weight scale. The 16-bit option preserves BF16 or FP16 table storage.
 - **DeepSeek V4:** float16 output is not supported.

@@ -17,6 +17,8 @@ _SUPPORTED_TYPES = frozenset(
         "deepseek_v4",
         "qwen4_exp",
         "qwen4_moe",
+        "agnes_moe",
+        "agnes_pro",
         "flint",
         "qwen3_5_moe",
         "gemma4",
@@ -141,7 +143,14 @@ def _inspect(path, signature):
         if kind in ("olmoe", "glm_moe_dsa", "bailing_hybrid"):
             parent = f"model.layers.{layer}.mlp"
             prefix = parent + ".switch_mlp"
-        elif kind in ("qwen4_exp", "qwen4_moe", "qwen3_5_moe", "minicpmv4_7"):
+        elif kind in (
+            "qwen4_exp",
+            "qwen4_moe",
+            "agnes_moe",
+            "agnes_pro",
+            "qwen3_5_moe",
+            "minicpmv4_7",
+        ):
             parent = f"language_model.model.layers.{layer}.mlp"
             prefix = parent + ".switch_mlp"
         elif kind == "deepseek_v4":
@@ -156,7 +165,7 @@ def _inspect(path, signature):
         else:
             parent = f"language_model.model.layers.{layer}.experts"
             prefix = parent + ".switch_glu"
-        if kind in ("qwen3_5_moe", "qwen4_moe", "minicpmv4_7"):
+        if kind in ("qwen3_5_moe", "qwen4_moe", "agnes_moe", "minicpmv4_7"):
             prefix = _qwen35_checkpoint_prefix(store, prefix)
         paths.append(prefix)
     try:
@@ -245,7 +254,15 @@ def _quantized_sizes(store, raw, count, hidden, intermediate, paths):
         per_expert = not store.has(f"{prefix}.{projs[0][0]}.weight")
         if per_expert and (
             trellis_offload.is_trellis(raw)
-            or kind not in ("qwen4_exp", "gemma4", "olmoe", "glm_moe_dsa")
+            or kind
+            not in (
+                "qwen4_exp",
+                "agnes_moe",
+                "agnes_pro",
+                "gemma4",
+                "olmoe",
+                "glm_moe_dsa",
+            )
         ):
             raise ValueError(
                 f"Checkpoint is missing expert tensor: {prefix}.{projs[0][0]}.weight"

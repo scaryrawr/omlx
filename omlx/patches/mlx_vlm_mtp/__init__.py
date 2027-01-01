@@ -128,6 +128,8 @@ _RUNTIME_PATCHES_BY_TYPE: dict[str, tuple[str, ...]] = {
     "glm5_next": ("glm5_next_vlm_runtime",),
     "qwen4_exp": (),
     "qwen4_moe": (),
+    "agnes_moe": (),
+    "agnes_pro": (),
     "minimax_m3": (),
     "minimax_m3_vl": (),
     # Inkling 2 drafts with its bundled DSpark model.

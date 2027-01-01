@@ -154,7 +154,10 @@ def leading_thinking_only(tokenizer) -> bool:
         return True
     name = _safe_tokenizer_attr(tokenizer, "name_or_path")
     return isinstance(name, str) and (
-        is_qwen3_model(name) or "qwen4" in name.lower() or is_gemma4_model(name)
+        is_qwen3_model(name)
+        or "qwen4" in name.lower()
+        or "agnes" in name.lower()
+        or is_gemma4_model(name)
     )
 
 

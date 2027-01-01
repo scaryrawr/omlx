@@ -98,7 +98,9 @@ from ..patches.mlx_lm_mtp import drafter_target
 from ..patches.mlx_vlm_minimax_m3_compat import a8 as minimax_a8
 from ..patches.mlx_vlm_pixtral_torch_free import apply_pixtral_torch_free_patch
 from ..patches.mlx_vlm_qwen4_exp_compat.chat import (
+    AGNES_MOE_EFFORT_ALIASES,
     QWEN4_MOE_EFFORT_ALIASES,
+    AgnesEffortHistory,
     Qwen4EffortHistory,
     install_segment_chat,
 )
@@ -515,8 +517,13 @@ def _apply_qwen4_moe_reasoning_mode(
     model_type: str | None,
     template_kwargs: dict[str, Any],
 ) -> None:
-    if model_type != "qwen4_moe":
+    if model_type not in ("qwen4_moe", "agnes_moe"):
         return
+    aliases = (
+        AGNES_MOE_EFFORT_ALIASES
+        if model_type == "agnes_moe"
+        else QWEN4_MOE_EFFORT_ALIASES
+    )
     effort = template_kwargs.get("reasoning_effort")
     if not isinstance(effort, str):
         return
@@ -524,9 +531,40 @@ def _apply_qwen4_moe_reasoning_mode(
     if not normalized:
         template_kwargs.pop("reasoning_effort", None)
         return
-    mapped = QWEN4_MOE_EFFORT_ALIASES.get(normalized)
+    mapped = aliases.get(normalized)
     if mapped is not None:
-        # Qwen4ChatEncoder rejects enable_thinking alongside a differing reasoning_effort.
+        # The Python encoder rejects enable_thinking alongside a different effort.
+        template_kwargs.pop("enable_thinking", None)
+        template_kwargs["reasoning_effort"] = mapped
+
+
+def _apply_agnes_pro_reasoning_mode(
+    model_type: str | None,
+    template_kwargs: dict[str, Any],
+) -> None:
+    if model_type != "agnes_pro":
+        return
+    effort = template_kwargs.get("reasoning_effort")
+    normalized = effort.strip().lower() if isinstance(effort, str) else ""
+    if normalized in ("off", "none", "no_think"):
+        template_kwargs.pop("reasoning_effort", None)
+        template_kwargs["enable_thinking"] = False
+        return
+    if not normalized:
+        template_kwargs.pop("reasoning_effort", None)
+        return
+    mapped = {
+        "minimal": "low",
+        "low": "low",
+        "moderate": "medium",
+        "medium": "medium",
+        "high": "xhigh",
+        "xhigh": "xhigh",
+        "max": "xhigh",
+        "maximum": "xhigh",
+        "ultra": "xhigh",
+    }.get(normalized)
+    if mapped is not None:
         template_kwargs.pop("enable_thinking", None)
         template_kwargs["reasoning_effort"] = mapped
 
@@ -541,6 +579,7 @@ def _apply_template_thinking_mode(
     _apply_inkling2_reasoning_mode(model_type, template_kwargs)
     _apply_ernie5_5_reasoning_mode(model_type, template_kwargs)
     _apply_qwen4_moe_reasoning_mode(model_type, template_kwargs)
+    _apply_agnes_pro_reasoning_mode(model_type, template_kwargs)
     if model_type == "mistral_large5":
         effort = mistral_reasoning_effort(template_kwargs.get("reasoning_effort"))
         if effort is not None:
@@ -2038,6 +2077,7 @@ _MEDIA_TOKEN = re.compile(r"\W.*(?:image|img|video|audio|vision).*\W", re.IGNORE
 _KEEPS_LITERAL_MEDIA_TOKENS = INKLING2_MODEL_TYPES | {
     "deepseek_v41",
     "qwen4_moe",
+    "agnes_moe",
     "unlimited-ocr",
     "unlimited_svg",
 }
@@ -2589,7 +2629,7 @@ class VLMBatchedEngine(BaseEngine):
             loader = functools.partial(self._base_weights.run, loader)
         model, processor = await loop.run_in_executor(get_mlx_executor(), loader)
         self._vlm_model, self._processor = model, processor
-        if self.model_type == "qwen4_moe":
+        if self.model_type in ("qwen4_moe", "agnes_moe"):
             install_segment_chat(self._processor)
 
         from ..models.vlm import restore_bonsai_quantized_modules
@@ -3010,6 +3050,10 @@ class VLMBatchedEngine(BaseEngine):
             getattr(self._tokenizer, "tokenize_segment", None)
         ):
             self._effort_history = Qwen4EffortHistory(self._enable_thinking)
+        elif self.model_type == "agnes_moe" and callable(
+            getattr(self._tokenizer, "tokenize_segment", None)
+        ):
+            self._effort_history = AgnesEffortHistory(self._enable_thinking)
         self._literal_media_pattern = _literal_media_token_pattern(
             self._processor, self._tokenizer, self.model_type
         )

@@ -1410,7 +1410,9 @@ class TestQwenCpuShareMemoryEstimate:
         monkeypatch.setattr(engine_pool_module, "is_nax_available", lambda: False)
         assert pool._entry_runtime_resident_size(entry, None) == 1000
 
-    @pytest.mark.parametrize("config_model_type", ["qwen4_exp", "qwen4_moe"])
+    @pytest.mark.parametrize(
+        "config_model_type", ["qwen4_exp", "qwen4_moe", "agnes_moe", "agnes_pro"]
+    )
     def test_qwen4_ple_offload_reduces_resident_projection(
         self, tmp_path, config_model_type
     ):

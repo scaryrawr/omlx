@@ -21,14 +21,21 @@ QWEN4_MOE_EFFORT_ALIASES = {
     "ultra": "xhigh",
 }
 
+AGNES_MOE_EFFORT_ALIASES = {
+    **QWEN4_MOE_EFFORT_ALIASES,
+    "moderate": "medium",
+    "medium": "medium",
+}
+
 
 class Qwen4EffortHistory(EffortHistory):
+    _aliases = QWEN4_MOE_EFFORT_ALIASES
+    _default = "high"
+
     def _effort(self, options: dict) -> str:
         effort = str(options.get("reasoning_effort", "")).strip().lower()
         thinking = options.get("enable_thinking", self._enable_thinking)
-        return QWEN4_MOE_EFFORT_ALIASES.get(
-            effort, "off" if thinking is False else "high"
-        )
+        return self._aliases.get(effort, "off" if thinking is False else self._default)
 
     def template_kwargs(self, plan: EffortPlan, kwargs: dict | None) -> dict | None:
         if len(plan.changes) == 1:
@@ -38,6 +45,11 @@ class Qwen4EffortHistory(EffortHistory):
             "reasoning_effort": plan.changes[0][1],
             "_effort_plan": plan,
         }
+
+
+class AgnesEffortHistory(Qwen4EffortHistory):
+    _aliases = AGNES_MOE_EFFORT_ALIASES
+    _default = "xhigh"
 
 
 _TURN_END = "<|im_end|>\n"
@@ -61,11 +73,16 @@ def install_segment_chat(processor) -> None:
             messages = list(messages)
             for index, effort in reversed(plan.changes[1:]):
                 if index < len(messages):
+                    instruction = (
+                        "Reasoning effort is set to high."
+                        if effort == "medium"
+                        else f"Reasoning effort is set to {effort}."
+                    )
                     messages.insert(
                         index,
                         {
                             "role": "system",
-                            "content": f"Reasoning effort is set to {effort}.",
+                            "content": instruction,
                         },
                     )
             # The native encoder opens <think> for every non-off leading instruction.

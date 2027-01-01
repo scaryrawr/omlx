@@ -288,6 +288,8 @@ _VLM_FAMILIES = {
     "qwen3_5_moe": _qwen3_5_mixers,
     "qwen4_exp": _qwen4_exp_mixers,
     "qwen4_moe": _qwen4_exp_mixers,
+    "agnes_moe": _qwen4_exp_mixers,
+    "agnes_pro": _qwen4_exp_mixers,
     "glm5_next": _glm5_next_mixers,
     "deepseek_v41": _deepseek_v41_mixers,
 }

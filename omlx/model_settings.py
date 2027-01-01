@@ -51,17 +51,25 @@ MOE_OFFLOAD_MTP_MODEL_TYPES = (
     "glm5_next",
     "qwen4_exp",
     "qwen4_moe",
+    "agnes_moe",
     "inkling2_loop",
     "mistral_large5",
 )
 
-QWEN4_EXP_MODEL_TYPES = frozenset({"qwen4_exp", "qwen4_moe"})
+AGNES_MODEL_TYPES = frozenset({"agnes_moe", "agnes_pro"})
+QWEN4_EXP_MODEL_TYPES = frozenset({"qwen4_exp", "qwen4_moe"}) | AGNES_MODEL_TYPES
 
 
 def is_qwen4_exp_model_type(model_type: str | None) -> bool:
     """True for checkpoints served by the vendored Qwen4-Exp implementation."""
     model_type = str(model_type or "").lower().replace("-", "_")
     return model_type.removesuffix("_text") in QWEN4_EXP_MODEL_TYPES
+
+
+def is_agnes_model_type(model_type: str | None) -> bool:
+    """True for Agnes checkpoints served by the vendored Qwen4-Exp code."""
+    model_type = str(model_type or "").lower().replace("-", "_")
+    return model_type.removesuffix("_text") in AGNES_MODEL_TYPES
 
 
 # Paths that run the targeted projections from the checkpoint weights, or

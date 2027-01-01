@@ -252,7 +252,7 @@ def _cache_state(i: int, item: Any, since: int | None) -> Arrays:
 
 
 class Qwen4ExpAdapter(StageAdapter):
-    model_types = ("qwen4_exp", "qwen4_moe")
+    model_types = ("qwen4_exp", "qwen4_moe", "agnes_moe", "agnes_pro")
     contract = 1
     streams_layers = True
 
