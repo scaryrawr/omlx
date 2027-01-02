@@ -75,6 +75,9 @@ class Pool:
     def get_entry(self, model_id):
         return self._entries.get(model_id)
 
+    def get_model_ids(self):
+        return list(self._entries)
+
     def get_loaded_model_ids(self):
         return [
             entry.model_id

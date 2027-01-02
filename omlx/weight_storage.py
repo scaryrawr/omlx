@@ -237,9 +237,13 @@ class PackedReader(io.RawIOBase):
 
 
 @contextmanager
-def open_weights(path: Path) -> Iterator[io.BufferedReader | PackedReader]:
+def open_weights(
+    path: Path, *, nocache: bool = False
+) -> Iterator[io.BufferedReader | PackedReader]:
     """Open a raw or packed shard as seekable safetensors bytes."""
     with path.open("rb") as file:
+        if nocache:
+            fcntl.fcntl(file.fileno(), fcntl.F_NOCACHE, 1)
         header = _header(file)
         if header is None:
             yield file

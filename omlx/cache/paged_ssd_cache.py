@@ -399,12 +399,11 @@ _NUMERICS_REVISIONS = {
     # image grids and preserves prompt positions on cache resume.
     "mlx_vlm.models.qwen3_vl_moe.vision": "mlx-vlm-658fdab",
     "mlx_vlm.models.paddleocr_vl.vision": "mlx-vlm-658fdab",
-    # Muse Glimmer uses the checkpoint's position grid order for non-square images.
-    "mlx_vlm.models.muse_glimmer.vision": "glimmer-position-ij-1",
     # Hy4 Flash blocks stored after a restore before #5534 hold wrong ranges.
     "omlx.patches.hy_v4.flash": "hy4-flash-ranges-1",
     "mlx_lm.models.llama4": "chunked-kv-blocks-1",
     "mlx_vlm.models.llama4.language": "chunked-kv-blocks-1",
+    "mlx_vlm.models.qwen4_exp.language": "qsa-kv-stride-1",
 }
 
 

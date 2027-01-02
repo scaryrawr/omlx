@@ -11,6 +11,7 @@ from dataclasses import replace
 from pathlib import Path
 
 import mlx.core as mx
+import numpy as np
 from mlx.utils import tree_flatten
 from mlx_lm.generate import wired_limit
 from transformers import PreTrainedTokenizerFast
@@ -23,6 +24,7 @@ from ...oqh import format as oqh_format
 from ...oqh.modules import from_tensors as oqh_module
 from ...oqh.trellis import WORDS, TrellisExperts, TrellisLinear
 from ...oqh.trellis import install as install_trellis
+from ...prefill_helper.streaming import read_uncached
 from ...weight_storage import PackedReader, open_weights
 from ..compressed_weights import load_base_shard, load_packed
 from ..mlx_lm_mtp import get_mtp_depth
@@ -47,18 +49,20 @@ from .storage import (
 logger = logging.getLogger(__name__)
 
 
-class _ShardWithoutKeys:
-    def __init__(self, reader, skip, resident):
-        size = struct.unpack("<Q", reader.read(8))[0]
-        header = json.loads(reader.read(size))
-        kept = {
-            k: v
-            for k, v in header.items()
-            if not k.startswith(skip) and k not in resident
-        }
-        kept = json.dumps(kept, separators=(",", ":"), ensure_ascii=False).encode()
-        self._head = struct.pack("<Q", size) + kept.ljust(size)
-        reader.seek(0)
+class _ShardReader:
+    def __init__(self, reader, skip=(), resident=()):
+        self._head = b""
+        if skip or resident:
+            size = struct.unpack("<Q", reader.read(8))[0]
+            header = json.loads(reader.read(size))
+            kept = {
+                k: v
+                for k, v in header.items()
+                if not k.startswith(skip) and k not in resident
+            }
+            kept = json.dumps(kept, separators=(",", ":"), ensure_ascii=False).encode()
+            self._head = struct.pack("<Q", size) + kept.ljust(size)
+            reader.seek(0)
         self._reader = reader
         self.name, self.seek, self.tell = reader.name, reader.seek, reader.tell
 
@@ -68,14 +72,12 @@ class _ShardWithoutKeys:
 
     def readinto(self, buffer):
         start = self.tell()
-        if start >= len(self._head):
-            return self._reader.readinto(buffer)
-        count = min(len(buffer), len(self._head) - start)
-        buffer[:count] = self._head[start : start + count]
-        self.seek(start + count)
-        if count < len(buffer):
-            count += self._reader.readinto(memoryview(buffer)[count:]) or 0
-        return count
+        head = self._head[start : start + len(buffer)]
+        buffer[: len(head)] = head
+        rest = np.asarray(buffer[len(head) :], dtype=np.uint8)
+        read_uncached(self._reader.fileno(), start + len(head), rest)
+        self.seek(start + len(buffer))
+        return len(buffer)
 
 
 def _load_shard(path, skip=()):
@@ -87,18 +89,14 @@ def _load_shard(path, skip=()):
 def _read_shard(path, skip, resident):
     # The model retains a full Metal copy. Avoid filling the unified file cache
     # with a second copy of hundreds of GiB of ordinary checkpoint weights.
-    with open_weights(Path(path)) as reader:
+    with open_weights(Path(path), nocache=True) as reader:
         nocache = getattr(fcntl, "F_NOCACHE", None)
         if nocache is not None:
             fcntl.fcntl(reader.fileno(), nocache, 1)
         if isinstance(reader, PackedReader):
             values = load_packed(reader, skip=skip, resident=resident)
         else:
-            values = mx.load(
-                _ShardWithoutKeys(reader, skip, resident)
-                if skip or resident
-                else reader
-            )
+            values = mx.load(_ShardReader(reader, skip, resident))
         # File-object reads must finish before the descriptor is closed.
         mx.eval(values)
     # CPU file reads alone do not submit GPU work. Establish Metal residency
@@ -588,6 +586,8 @@ def load(
         if not engram_ssd_offload:
             for table in tables:
                 table.make_resident()
+        if config.preserve_mtp:
+            model.language_model.mtp[-1].confidence_head.unpack()
         mx.eval(model.parameters())
         if engram_ssd_offload and tables:
             cache_scales(tables, get_total_memory_bytes() - mx.get_active_memory())

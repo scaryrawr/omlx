@@ -33,17 +33,11 @@ from ..model_settings import (
     oq_a8_model_supported,
 )
 from ..prefill_helper.manager import PrefillHelperManager
+from ..utils.metal_sync import get_peak_memory, reset_peak_memory
 from ..utils.model_loading import dflash_draft_for
 from ..utils.proc_memory import get_lifetime_max_phys_footprint
 from ..utils.system_sampler import SystemSampler
 from .external_api import ExternalAPIClient, ExternalEndpointConfig
-
-try:
-    import mlx.core as mx
-
-    HAS_MLX = True
-except ImportError:
-    HAS_MLX = False
 
 logger = logging.getLogger(__name__)
 
@@ -1038,7 +1032,7 @@ async def _run_single_test(
 
     # Reset peak memory tracking
     with suppress(Exception):
-        mx.reset_peak_memory()
+        reset_peak_memory()
 
     start_time = time.perf_counter()
     first_token_time = None
@@ -1104,7 +1098,7 @@ async def _run_single_test(
 
     # Get peak memory
     try:
-        peak_memory = mx.get_peak_memory()
+        peak_memory = get_peak_memory()
     except Exception:
         peak_memory = 0
 
@@ -1443,20 +1437,13 @@ async def _run_batch_test(
 
     # Submit all requests concurrently. Nothing else generates during the
     # gather, so the process-global peak counter belongs to this batch.
-    if HAS_MLX:
-        with suppress(Exception):
-            mx.reset_peak_memory()
+    reset_peak_memory()
     wall_start = time.perf_counter()
     results = await asyncio.gather(
         *[_single_request(prompts[i]) for i in range(batch_size)]
     )
     wall_end = time.perf_counter()
-    peak_memory = 0
-    if HAS_MLX:
-        try:
-            peak_memory = mx.get_peak_memory()
-        except Exception:
-            peak_memory = 0
+    peak_memory = get_peak_memory()
 
     # Aggregate metrics
     total_gen_tokens = sum(r["completion_tokens"] for r in results)
@@ -2694,6 +2681,19 @@ async def run_benchmark(run: BenchmarkRun, engine_pool: Any) -> None:
                 {
                     "type": "upload_skipped",
                     "reason": "splash",
+                    "features": run.feature_flags,
+                },
+            )
+            return
+
+        if getattr(engine, "deployment", None) is not None:
+            run.upload_state["phase"] = "skipped"
+            run.upload_state["skipped_reason"] = "cluster"
+            await _send_event(
+                run,
+                {
+                    "type": "upload_skipped",
+                    "reason": "cluster",
                     "features": run.feature_flags,
                 },
             )

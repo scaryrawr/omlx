@@ -14,6 +14,7 @@ from mlx_vlm.speculative.cache_state import _trim_append_caches
 
 from .. import qwen35_verify_qmm
 from ..mlx_lm_mtp import prompt_priming
+from ..mlx_lm_mtp.draft_scan import draft_scan_rows
 from ..moe_verify_gather import ExpertReads
 from ..qwen35_verify_sdpa_split import ChainKVCache
 from . import kv_affine8
@@ -24,7 +25,6 @@ from .kernels import (
     affine_decode_head,
     affine_q4_decode_head,
     draft_candidate_head,
-    draft_scan_rows,
     project,
     wide_read2_rms_norm,
 )
@@ -44,6 +44,9 @@ _SharedTopK = mx.array | list[mx.array | None] | None
 
 def _is_recurrent_cache(cache: Any) -> bool:
     return isinstance(cache, ArraysCache)
+
+
+_STAGED_MAX_TOKENS = 4096
 
 
 class MistralLarge5DecoderLayer(nn.Module):
@@ -99,6 +102,17 @@ class MistralLarge5DecoderLayer(nn.Module):
         gdn_sink: list[Any] | None = None,
         expert_reads: ExpertReads | None = None,
     ) -> tuple[mx.array, _SharedTopK]:
+        if self.spec.is_moe:
+            staged = (
+                not self.training
+                and cache is not None
+                and streams.shape[0] * streams.shape[1] <= _STAGED_MAX_TOKENS
+                and mx.default_device() == mx.gpu
+                and not self.mlp.switch_mlp.offloaded
+            )
+            return self._forward(
+                streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads, staged
+            )
         if (
             self.is_linear_attention
             and not self.training
@@ -111,8 +125,6 @@ class MistralLarge5DecoderLayer(nn.Module):
             and (gdn_sink is not None or streams.shape[1] == 1)
             and streams.dtype == mx.bfloat16
             and mx.default_device() == mx.gpu
-            # A compiled layer cannot read routes back to the host to fill slots.
-            and not (self.spec.is_moe and self.mlp.switch_mlp.offloaded)
             and not qwen35_verify_qmm.is_row_exact_armed()
         ):
             output = self._verify_gdp(streams, cache, gdn_sink)
@@ -156,7 +168,14 @@ class MistralLarge5DecoderLayer(nn.Module):
         return y
 
     def _prepare_ffn(
-        self, streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads=None
+        self,
+        streams,
+        mask,
+        cache,
+        shared_topk_idx,
+        gdn_sink,
+        expert_reads=None,
+        staged=False,
     ):
         shortcut_in = None
         routes = None
@@ -171,6 +190,9 @@ class MistralLarge5DecoderLayer(nn.Module):
                 self.mlp.shortcut_norm.weight,
                 self.input_layernorm.eps,
             )
+            if staged:
+                # mlx: in one eval, reading an earlier output is a full encoder barrier
+                mx.async_eval(mixer_in, shortcut_in)
             switch = self.mlp.switch_mlp
             if (
                 expert_reads is not None
@@ -223,18 +245,27 @@ class MistralLarge5DecoderLayer(nn.Module):
             ffn_in = self.ffn_wide_residual.read_normed(
                 streams, self.post_attention_layernorm
             )
+            if staged:
+                mx.async_eval(ffn_in)
         return streams, next_topk, ffn_in, shortcut_in, routes
 
     def _forward(
-        self, streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads=None
+        self,
+        streams,
+        mask,
+        cache,
+        shared_topk_idx,
+        gdn_sink,
+        expert_reads=None,
+        staged=False,
     ):
         streams, next_topk, ffn_in, shortcut_in, routes = self._prepare_ffn(
-            streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads
+            streams, mask, cache, shared_topk_idx, gdn_sink, expert_reads, staged
         )
         if self.mlp is not None:
             if isinstance(self.mlp, MistralLatentMoE):
                 assert shortcut_in is not None
-                ffn_out = self.mlp(ffn_in, shortcut_in, routes)
+                ffn_out = self.mlp(ffn_in, shortcut_in, routes, staged)
             else:
                 ffn_out = self.mlp(ffn_in)
             streams = self.ffn_wide_residual.write(streams, ffn_out)
@@ -338,17 +369,21 @@ class MistralLarge5Model(nn.Module):
                     gdn_sink=gdn_sink,
                     expert_reads=expert_reads,
                 )
+                staged_moe = (
+                    layer.spec.is_moe
+                    and not self.training
+                    and layer_cache is not None
+                    and streams.shape[0] * streams.shape[1] <= _STAGED_MAX_TOKENS
+                    and mx.default_device() == mx.gpu
+                    and not layer.mlp.switch_mlp.offloaded
+                )
                 if prefill and layer is not self.layers[-1]:
                     mx.async_eval(streams, layer_cache.state)
-                elif (
-                    submit
-                    and not layer.is_linear_attention
-                    or (
-                        cache is not None
-                        and not prefill
-                        and expert_reads.slots is None
-                        and (layer.layer_idx + 1) % _DECODE_HAND_OFF_LAYERS == 0
-                    )
+                elif (submit and not layer.is_linear_attention and not staged_moe) or (
+                    cache is not None
+                    and not prefill
+                    and expert_reads.slots is None
+                    and (layer.layer_idx + 1) % _DECODE_HAND_OFF_LAYERS == 0
                 ):
                     mx.async_eval(streams)
                 if capture_layer_ids and layer.layer_idx in capture_layer_ids:

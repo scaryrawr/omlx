@@ -36,6 +36,7 @@ const browserWindow = {
     t: key => key,
     location: {search: '?tab=models&modelsTab=uploader', hash: ''},
     addEventListener: (name, callback) => {windowEvents[name] = callback;},
+    scrollTo: () => {},
 };
 const state = vm.runInNewContext(source + '\n dashboard;', {
     localStorage: {getItem: () => null, removeItem: () => {}},

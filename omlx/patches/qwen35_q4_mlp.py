@@ -769,6 +769,7 @@ def apply_qwen35_q4_lm_prefill_linear_patch() -> bool:
         # Must match the stock body, which decode and short chunks still use.
         normalize_qk = getattr(gdn_module, "normalize_qk", None)
 
+        @wraps(orig_gdn)
         def patched_gdn(self, inputs, mask=None, cache=None, n_confirmed: int = 0):
             # n_confirmed is the Native-MTP draft/verify split (patches/mlx_lm_mtp).
             # Verify forwards are always far below min_tokens, so this wrapper
