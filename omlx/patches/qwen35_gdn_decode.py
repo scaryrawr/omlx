@@ -13,8 +13,6 @@ import mlx.nn as nn
 logger = logging.getLogger(__name__)
 
 _ENABLED = False
-_LM_PATCHED = False
-_VLM_PATCHED = False
 _KERNEL = None
 
 _SOURCE = r"""
@@ -106,7 +104,6 @@ def try_fused_conv_silu(
 
 
 def _patch_lm() -> bool:
-    global _LM_PATCHED
     try:
         from mlx.nn.layers.distributed import sum_gradients
         from mlx_lm.models import qwen3_5 as q35
@@ -116,12 +113,10 @@ def _patch_lm() -> bool:
 
     cls = q35.GatedDeltaNet
     if getattr(cls.__call__, "_omlx_fused_decode_conv", False):
-        _LM_PATCHED = True
         return True
     # The native-MTP patch owns this method but calls try_fused_conv_silu
     # directly from its shared chunk helper.
     if getattr(cls.__call__, "_omlx_mtp_call_marker", False):
-        _LM_PATCHED = True
         return True
 
     def call(self, inputs, mask=None, cache=None):
@@ -197,12 +192,10 @@ def _patch_lm() -> bool:
     call._omlx_fused_decode_conv = True
     call._omlx_original = cls.__call__
     cls.__call__ = call
-    _LM_PATCHED = True
     return True
 
 
 def _patch_vlm() -> bool:
-    global _VLM_PATCHED
     try:
         from mlx_vlm.models.qwen3_5 import language as q35
     except ImportError:
@@ -210,7 +203,6 @@ def _patch_vlm() -> bool:
 
     cls = q35.Qwen3_5GatedDeltaNet
     if getattr(cls.__call__, "_omlx_fused_decode_conv", False):
-        _VLM_PATCHED = True
         return True
     original = cls.__call__
 
@@ -299,7 +291,6 @@ def _patch_vlm() -> bool:
     call._omlx_fused_decode_conv = True
     call._omlx_original = original
     cls.__call__ = call
-    _VLM_PATCHED = True
     return True
 
 
