@@ -107,8 +107,6 @@ def try_fused_conv_silu(
 
 def _patch_lm() -> bool:
     global _LM_PATCHED
-    if _LM_PATCHED:
-        return True
     try:
         from mlx.nn.layers.distributed import sum_gradients
         from mlx_lm.models import qwen3_5 as q35
@@ -205,8 +203,6 @@ def _patch_lm() -> bool:
 
 def _patch_vlm() -> bool:
     global _VLM_PATCHED
-    if _VLM_PATCHED:
-        return True
     try:
         from mlx_vlm.models.qwen3_5 import language as q35
     except ImportError:
