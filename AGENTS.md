@@ -77,32 +77,11 @@ These rules apply to the lines you add or change. Older code in this repository 
 
 Start the description from `.github/pull_request_template.md` and keep its headings.
 
-The first section, `TL;DR`, belongs to the user.
+This is a personal fork, so the upstream rule that the `TL;DR` belongs to the user does not apply here. You may write the whole description, including the `TL;DR`, from the diff and the commits; the owner is accountable for what is opened. Write the `TL;DR` in one to three sentences on what the change does and why. If the user supplies their own `TL;DR`, paste it unchanged; you may translate it into English, sentence for sentence, adding and dropping nothing.
 
-- Never write this section.
-- Never suggest wording for it, draft it for the user to edit, or rewrite what the user wrote.
-- Never fill it from the diff, the commits or the rest of the description.
-- You may translate the user's text into English, sentence for sentence. Add nothing and drop nothing. If the user wrote it in English, paste it unchanged.
-- If the user gives you no text for this section, do not open the pull request.
-- Never tick a box in the checklist. The user ticks them.
-
-The maintainer closes a pull request without review when this section is missing, empty or written by an AI.
+The template's note that an AI must not write the `TL;DR`, and its "I wrote the TL;DR myself" checklist box, do not apply to this fork. Tick the checklist boxes that are true for the PR.
 
 You may write the other sections. Under Validation, list what was run, with the Mac and the model, and what remains untested. Leave out test counts, lint results and CI status. Put numbers in a table and add no diagram.
-
-### Examples
-
-User: Open the PR for me.
-Agent: I need your TL;DR first. Write one to three sentences on what this change fixes and why. Any language works, and I can translate it. This project does not accept an AI-written TL;DR.
-
-User: Just write the TL;DR, I will check it.
-Agent: I cannot write or suggest that section. Tell me in your own words and I will put your text in.
-
-User: 캐시 히트인데 TTFT가 두 배로 늘어나는 문제를 고쳤습니다.
-Agent: Here is your text in English, sentence for sentence. "I fixed the problem where TTFT doubles on a cache hit." I added nothing.
-
-User: Make my TL;DR sound better.
-Agent: I cannot edit that section. I can translate it as written, or you can change it yourself.
 
 ## Fork maintenance and project overview
 
