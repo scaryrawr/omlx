@@ -120,7 +120,6 @@ def _assert_vlm_gdn_call_matches_upstream(
     if upstream_call is None:
         upstream_call = q35.Qwen3_5GatedDeltaNet.__call__
     monkeypatch.setattr(q35.Qwen3_5GatedDeltaNet, "__call__", upstream_call)
-    monkeypatch.setattr(patch, "_VLM_PATCHED", False)
     monkeypatch.setattr(patch, "_ENABLED", True)
     assert patch._patch_vlm()
 
@@ -206,7 +205,6 @@ def test_vlm_gdn_preserves_speculative_cache_rollback(monkeypatch, length):
     cls = q35.Qwen3_5GatedDeltaNet
     original = getattr(cls.__call__, "_omlx_original", cls.__call__)
     monkeypatch.setattr(cls, "__call__", original)
-    monkeypatch.setattr(patch, "_VLM_PATCHED", False)
     assert patch._patch_vlm()
     module = cls(_qwen35_config())
     module.set_dtype(mx.bfloat16)
